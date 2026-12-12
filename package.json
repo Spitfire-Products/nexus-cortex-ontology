@@ -1,0 +1,50 @@
+{
+  "name": "@nexus-cortex/ontology",
+  "version": "0.1.0",
+  "description": "Ask your databases in plain language: a semantic layer (entities, dimensions, metrics, time, governance) between business words and tables. Structured, explainable answers; read-only; ambiguity and unanswerable are first-class results. MCP server (data_describe / data_query / data_sql), CLI (`nexus-ontology ask`).",
+  "type": "module",
+  "main": "./dist/index.js",
+  "exports": {
+    ".": "./dist/index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "examples",
+    "LICENSE",
+    "LICENSE-COMMERCIAL.md",
+    "NOTICE",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && node build.mjs",
+    "clean": "rm -rf dist",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "license": "(AGPL-3.0-only OR LicenseRef-Spitfire-Commercial)",
+  "engines": {
+    "node": ">=20"
+  },
+  "peerDependencies": {
+    "zod": "^3.25.0 || ^4.0.0",
+    "@modelcontextprotocol/sdk": "^1.0.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "vitest": "^1.6.1",
+    "typescript": "^5.9.3",
+    "@types/node": "^20.19.25"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Spitfire-Products/nexus-cortex-ontology.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "bin": {
+    "nexus-ontology": "./dist/cli.js",
+    "nexus-ontology-mcp": "./dist/server.js"
+  }
+}

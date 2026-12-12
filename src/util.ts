@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Spitfire-Commercial
+// Copyright (c) 2025-2026 Spitfire Products. See LICENSE and LICENSE-COMMERCIAL.md.
+/** Small shared helpers: tokenising, normalising, SQL rendering of pushed-down SELECTs, where evaluation. */
+import type { Row, WhereClause } from './types.js';
+
+export const STOP = new Set(['the', 'a', 'an', 'of', 'in', 'on', 'at', 'for', 'to', 'and', 'or', 'with', 'was', 'were', 'is', 'are', 'be', 'by', 'per', 'what', 'which', 'how', 'much', 'many', 'show', 'me', 'give', 'tell', 'total', 'sum', 'all', 'that', 'those', 'these', 'this', 'than', 'from', 'it', 'our', 'we', 'did', 'do', 'does', 'any', 'have', 'has', 'had', 'there']);
+
+/** "2\"" -> "2 in", "inches" -> "in", thousands separators out. Lower-cased. */
+export function preprocess(q: string): string {
+  return q.toLowerCase().replace(/(\d),(?=\d{3}\b)/g, '$1').replace(/(\d)\s*(?:"|”|″|''|inches|inch)(?![a-z])/g, '$1 in ').replace(/(\d)\s*(?:millimeters?|millimetres?)\b/g, '$1 mm ').replace(/\b(inches|inch)\b/g, 'in').replace(/>=/g, ' at least ').replace(/<=/g, ' at most ').replace(/>/g, ' over ').replace(/</g, ' under ');
+}
+export const tokenize = (s: string): string[] => s.match(/[a-z0-9]+(?:\.[0-9]+)?/g) ?? [];
+export const stem = (t: string): string => (t.length > 3 && t.endsWith('s') && !t.endsWith('ss') ? t.slice(0, -1) : t);
+/** content tokens of a phrase (stop words out, light plural stemming) */
+export const contentTokens = (s: string): string[] => tokenize(s.toLowerCase()).filter((t) => !STOP.has(t)).map(stem);
+/** normalised value key: tokens minus per-dimension strip words, joined. "AISI 4130" -> "4130" when "aisi" is stripped. */
+export function normKey(raw: string, strip: readonly string[] = []): string {
+  const s = new Set(strip.map((x) => x.toLowerCase())); return tokenize(String(raw).toLowerCase()).filter((t) => !s.has(t)).join('');
+}
+/** The one sentence every answer from a not-yet-approved, auto-drafted ontology carries (config entry `reviewed: false`). */
+export const unreviewedWarning = (source: string): string => `These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve ${source}).`;
+export const ident = (s: string): string => { if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(s)) throw new Error(`unsafe identifier: ${s}`); return s; };
+
+export function sqlLiteral(v: unknown): string {
+  if (v === null || v === undefined) return 'NULL';
+  if (typeof v === 'number') { if (!Number.isFinite(v)) throw new Error('non-finite number literal'); return String(v); }
+  if (typeof v === 'boolean') return v ? 'true' : 'false';
+  return `'${String(v).replace(/'/g, "''")}'`;
+}
+const SYM: Record<string, string> = { eq: '=', neq: '<>', gt: '>', gte: '>=', lt: '<', lte: '<=' };
+/** Render one where clause. IN becomes an OR-chain (SpacetimeDB SQL has no portable IN). */
+export function renderWhere(w: WhereClause): string {
+  const c = ident(w.col);
+  if (w.op === 'in') { const vs = w.value as unknown[]; if (!vs.length) return 'false'; return vs.length === 1 ? `${c} = ${sqlLiteral(vs[0])}` : '(' + vs.map((v) => `${c} = ${sqlLiteral(v)}`).join(' OR ') + ')'; }
+  return `${c} ${SYM[w.op]} ${sqlLiteral(w.value)}`;
+}
+export function renderSelect(table: string, columns: string[] | undefined, where: WhereClause[] = [], limit?: number): string {
+  const cols = columns?.length ? columns.map(ident).join(', ') : '*';
+  let s = `SELECT ${cols} FROM ${ident(table)}`; if (where.length) s += ' WHERE ' + where.map(renderWhere).join(' AND ');
+  if (limit !== undefined) s += ` LIMIT ${Math.max(0, Math.floor(limit))}`; return s;
+}
+
+const cmp = (a: unknown, b: unknown): number => (a === b ? 0 : (a as number) < (b as number) ? -1 : 1);
+export function matchesWhere(row: Row, w: WhereClause): boolean {
+  const v = row[w.col];
+  if (v === null || v === undefined) return false;
+  switch (w.op) {
+    case 'eq': return v === w.value || (typeof v === 'number' && typeof w.value === 'number' && v === w.value);
+    case 'neq': return v !== w.value;
+    case 'in': return (w.value as unknown[]).includes(v);
+    case 'gt': return cmp(v, w.value) > 0; case 'gte': return cmp(v, w.value) >= 0;
+    case 'lt': return cmp(v, w.value) < 0; case 'lte': return cmp(v, w.value) <= 0;
+  }
+}
+export const applyWhere = (rows: Row[], where: WhereClause[] = []): Row[] => (where.length ? rows.filter((r) => where.every((w) => matchesWhere(r, w))) : rows);
+export const project = (r: Row, cols?: string[]): Row => { if (!cols?.length) return { ...r }; const o: Row = {}; for (const c of cols) o[c] = r[c]; return o; };
+
+// ───────────── dates (all UTC) ─────────────
+export const isoDate = (d: Date): string => d.toISOString().slice(0, 10);
+export const ymd = (y: number, m: number, d: number): string => isoDate(new Date(Date.UTC(y, m, d)));
+export const addDaysIso = (iso: string, n: number): string => { const d = new Date(`${iso}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return isoDate(d); };
+/** a stored time value (ISO string | epoch ms | Date) -> epoch ms, NaN when unparseable */
+export function toMs(v: unknown): number {
+  if (typeof v === 'number') return v; if (v instanceof Date) return v.getTime();
+  if (typeof v === 'string') { const t = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(v) ? `${v}T00:00:00Z` : v); return t; }
+  return NaN;
+}

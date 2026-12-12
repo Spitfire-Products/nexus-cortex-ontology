@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Spitfire-Commercial
+// Copyright (c) 2025-2026 Spitfire Products. See LICENSE and LICENSE-COMMERCIAL.md.
+/** Source configuration (~/.cortex/ontology.json or $ONTOLOGY_CONFIG). Credentials never live here: the stdb adapter reads the SpacetimeDB CLI token at runtime; model keys come from an env var NAME. */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { DataSource, Ontology } from './types.js';
+import { OntologyEngine } from './engine.js';
+import { loadOntology } from './ontology.js';
+import { MemorySource } from './source.js';
+import { MultiSource } from './multi.js';
+import { SqliteSource } from './sqlite.js';
+import { StdbHttpSource } from './stdb.js';
+import { FIXTURE_NOW, PLANT_ONTOLOGY, buildPlant, fixtureTableColumns } from './fixture.js';
+import { ModelPlanner, RulePlanner, type Planner } from './planner.js';
+
+export type SourceSpec = { type: 'fixture' } | { type: 'sqlite'; path: string } | { type: 'stdb'; database: string; host?: string; tables?: string[] } | { type: 'multi'; parts: SourceSpec[] };
+export interface SourceEntry {
+  ontology?: string; source: SourceSpec; now?: string;
+  /** Written by `connect`: false = the ontology file is an auto-drafted one nobody approved (every answer says so); true = approved. ABSENT (hand-written configs, fixtures) = no review state, answers carry no mark. */
+  reviewed?: boolean; reviewedAt?: string; addedAt?: string;
+  /** Written by `connect` for file sources: the directory of the database. A question asked from inside it prefers this source. */
+  root?: string;
+}
+export interface OntologyConfig { sources: Record<string, SourceEntry>; default?: string; planner?: { type: 'model'; baseUrl: string; model: string; apiKeyEnv?: string } | { type: 'rules' }; auditFile?: string; }
+
+const homeOf = (env: NodeJS.ProcessEnv): string => /* CORTEX_HOME = the parent of .cortex, as in the harness and the librarian */ env['CORTEX_HOME'] || env['HOME'] || os.homedir();
+/** `ONTOLOGY_NO_DEMO=1` (or true): no config means NO sources — the built-in synthetic demo is never offered. The harness sets it for the agent's in-process server. */
+export const isNoDemo = (env: NodeJS.ProcessEnv = process.env): boolean => /^(1|true|yes|on)$/i.test(String(env['ONTOLOGY_NO_DEMO'] ?? '').trim());
+export const configFiles = (env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): string[] => [env['ONTOLOGY_CONFIG'], path.join(cwd, '.cortex', 'ontology.json'), path.join(homeOf(env), '.cortex', 'ontology.json')].filter((x): x is string => !!x);
+export function loadConfig(file?: string, env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): OntologyConfig {
+  for (const f of file ? [file] : configFiles(env, cwd)) {
+    try {
+      if (!fs.existsSync(f)) continue; const cfg = JSON.parse(fs.readFileSync(f, 'utf8')) as OntologyConfig;
+      for (const e of Object.values(cfg.sources ?? {})) if (e.ontology && !path.isAbsolute(e.ontology)) e.ontology = path.resolve(path.dirname(path.resolve(f)), e.ontology); // relative to the config file
+      return cfg;
+    } catch (e) { throw new Error(`bad config ${f}: ${(e as Error).message}`); }
+  }
+  if (isNoDemo(env)) return { sources: {} };
+  return { sources: { demo: { source: { type: 'fixture' } } }, default: 'demo' };
+}
+const canon = (p: string): string => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+const inside = (outer: string, inner: string): boolean => { const r = path.relative(outer, inner); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
+/**
+ * Which source a question uses when none is named: a source whose `root` contains `cwd` (the nearest root first), else the configured `default`,
+ * else the first source. A config without any `root` (every hand-written one) therefore behaves exactly as before.
+ */
+export function pickSource(cfg: OntologyConfig, cwd: string = process.cwd()): { name: string | undefined; reason: 'directory' | 'default' | 'first' | 'none' } {
+  const here = canon(cwd); let best: { name: string; len: number } | undefined;
+  for (const [name, e] of Object.entries(cfg.sources ?? {})) { if (!e.root) continue; const r = canon(e.root); if (inside(r, here) && (!best || r.length > best.len)) best = { name, len: r.length }; }
+  if (best) return { name: best.name, reason: 'directory' };
+  if (cfg.default) return { name: cfg.default, reason: 'default' };
+  const first = Object.keys(cfg.sources ?? {})[0]; return first ? { name: first, reason: 'first' } : { name: undefined, reason: 'none' };
+}
+export async function openSource(spec: SourceSpec): Promise<{ source: DataSource; ontology?: Ontology; now?: Date }> {
+  if (spec.type === 'fixture') { const data = buildPlant(); return { source: new MemorySource(data, fixtureTableColumns(data)), ontology: PLANT_ONTOLOGY, now: FIXTURE_NOW }; }
+  if (spec.type === 'sqlite') return { source: await SqliteSource.open(spec.path) };
+  if (spec.type === 'multi') { if (!spec.parts?.length) throw new Error('multi source needs at least one part'); return { source: new MultiSource((await Promise.all(spec.parts.map((p) => openSource(p)))).map((x) => x.source)) }; }
+  return { source: new StdbHttpSource({ database: spec.database, ...(spec.host ? { host: spec.host } : {}), ...(spec.tables ? { tables: spec.tables } : {}) }) };
+}
+export function plannerFromConfig(cfg: OntologyConfig): Planner {
+  const p = cfg.planner; if (p?.type !== 'model') return new RulePlanner();
+  const key = p.apiKeyEnv ? process.env[p.apiKeyEnv] : undefined; return new ModelPlanner({ baseUrl: p.baseUrl, model: p.model, ...(key ? { apiKey: key } : {}) });
+}
+export async function openEngine(name?: string, cfg: OntologyConfig = loadConfig(), o: { cwd?: string } = {}): Promise<OntologyEngine> {
+  const id = name ?? pickSource(cfg, o.cwd).name; const entry = id ? cfg.sources[id] : undefined; if (!id || !entry) throw new Error(`unknown data source "${name ?? ''}"; configured: ${Object.keys(cfg.sources).join(', ') || '(none)'}${Object.keys(cfg.sources).length ? '' : ' — connect one with: nexus-ontology connect --sqlite <file> | --stdb <database>'}`);
+  const src = await openSource(entry.source); const ontology = entry.ontology ? loadOntology(entry.ontology) : src.ontology; if (!ontology) throw new Error(`source "${id}" needs an "ontology" file`);
+  const now = entry.now ? new Date(entry.now) : src.now;
+  return new OntologyEngine({ ontology, source: src.source, planner: plannerFromConfig(cfg), ...(now ? { now } : {}), ...(cfg.auditFile ? { auditFile: cfg.auditFile } : {}), ...(entry.reviewed === false ? { unreviewed: { source: id } } : {}) });
+}

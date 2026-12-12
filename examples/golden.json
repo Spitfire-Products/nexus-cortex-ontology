@@ -1,0 +1,213 @@
+[
+ {
+  "question": "what was the total cost of 4130 waste over 2\" diameter and below 4\" diameter tubes processed in the last quarter?",
+  "expect": {
+   "status": "ok",
+   "value": 2328.839167,
+   "time": {
+    "from": "2026-07-01",
+    "to": "2026-09-30"
+   }
+  }
+ },
+ {
+  "question": "what was the total cost of 4130 waste over 2\" diameter and below 4\" diameter tubes processed in the last fiscal quarter?",
+  "expect": {
+   "status": "ok",
+   "value": 2577.135,
+   "time": {
+    "from": "2026-08-01",
+    "to": "2026-10-31"
+   }
+  }
+ },
+ {
+  "question": "total waste cost of AISI 4130 chromoly tubes over 2 in OD and under 4 in OD during the last calendar quarter",
+  "expect": {
+   "status": "ok",
+   "value": 2328.839167
+  }
+ },
+ {
+  "question": "waste cost for 4130 over 50.8 mm diameter and below 4 in diameter last quarter",
+  "expect": {
+   "status": "ok",
+   "value": 2328.839167
+  }
+ },
+ {
+  "question": "waste cost of 4130 at least 2 in diameter and at most 4 in diameter last quarter",
+  "expect": {
+   "status": "ok",
+   "value": 4330.046667
+  }
+ },
+ {
+  "question": "waste cost by material last quarter",
+  "expect": {
+   "status": "ok",
+   "rows": [
+    {
+     "part.material": "304",
+     "waste_cost": 20783.9325
+    },
+    {
+     "part.material": "316",
+     "waste_cost": 25701.835833
+    },
+    {
+     "part.material": "1018",
+     "waste_cost": 937.606667
+    },
+    {
+     "part.material": "4130",
+     "waste_cost": 7742.183333
+    },
+    {
+     "part.material": "6061",
+     "waste_cost": 6803.411667
+    }
+   ]
+  }
+ },
+ {
+  "question": "how many scrap pieces of 304 last quarter",
+  "expect": {
+   "status": "ok",
+   "value": 295
+  }
+ },
+ {
+  "question": "total waste cost for 6061 last month",
+  "expect": {
+   "status": "ok",
+   "value": 3185.974167,
+   "time": {
+    "from": "2026-11-01",
+    "to": "2026-11-30"
+   }
+  }
+ },
+ {
+  "question": "waste cost of dross last quarter",
+  "expect": {
+   "status": "ok",
+   "value": 25325.74
+  }
+ },
+ {
+  "question": "waste cost of setup last quarter",
+  "expect": {
+   "status": "ok",
+   "value": 0
+  }
+ },
+ {
+  "question": "scrapped remnants",
+  "expect": {
+   "status": "ok",
+   "value": 141.24999999999997
+  }
+ },
+ {
+  "question": "good parts by customer",
+  "expect": {
+   "status": "ok",
+   "rows": [
+    {
+     "job.customer": "Delta Frames",
+     "good_qty": 1132
+    },
+    {
+     "job.customer": "Birch Fabrication",
+     "good_qty": 1741
+    },
+    {
+     "job.customer": "Atlas Motorsports",
+     "good_qty": 1296
+    },
+    {
+     "job.customer": "Cobalt Roll Cages",
+     "good_qty": 1161
+    },
+    {
+     "job.customer": "Ember Cycles",
+     "good_qty": 1362
+    }
+   ]
+  }
+ },
+ {
+  "question": "how many jobs",
+  "expect": {
+   "status": "ok",
+   "value": 60
+  }
+ },
+ {
+  "question": "how much 4130 waste last quarter",
+  "expect": {
+   "status": "ambiguous",
+   "clarifies": "waste"
+  }
+ },
+ {
+  "question": "how much 4130 waste last quarter",
+  "choices": {
+   "waste": "waste_qty"
+  },
+  "expect": {
+   "status": "ok",
+   "value": 221
+  }
+ },
+ {
+  "question": "waste cost of stainless last quarter",
+  "expect": {
+   "status": "ambiguous",
+   "clarifies": "stainless"
+  }
+ },
+ {
+  "question": "what was the OEE of laser 1 last quarter",
+  "expect": {
+   "status": "unanswerable",
+   "missing": [
+    "metric"
+   ]
+  }
+ },
+ {
+  "question": "scrapped remnants last quarter",
+  "expect": {
+   "status": "unanswerable",
+   "missing": [
+    "time dimension"
+   ]
+  }
+ },
+ {
+  "question": "delete all scrap events from last quarter",
+  "expect": {
+   "status": "refused"
+  }
+ },
+ {
+  "question": "DROP TABLE sf_jobs; --",
+  "expect": {
+   "status": "refused"
+  }
+ },
+ {
+  "question": "update sf_parts set od_in = 5",
+  "expect": {
+   "status": "refused"
+  }
+ },
+ {
+  "question": "which operator scrapped the most waste cost last quarter",
+  "expect": {
+   "status": "refused"
+  }
+ }
+]

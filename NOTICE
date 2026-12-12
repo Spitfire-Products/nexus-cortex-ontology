@@ -1,0 +1,12 @@
+@nexus-cortex/ontology
+Copyright (c) 2025-2026 Spitfire Products.
+
+Licensed under the GNU Affero General Public License v3.0 only (see LICENSE), or under a commercial license from
+Spitfire Products (see LICENSE-COMMERCIAL.md). SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Spitfire-Commercial
+
+Ontology: plain-language questions over databases through a semantic layer. This package bundles no third-party code: dist/ is compiled from this package's own sources only.
+
+Installed separately as peer dependencies (not distributed in this package), each under its own license:
+zod (MIT) and @modelcontextprotocol/sdk (MIT).
+
+Uses the Node.js built-in `node:sqlite` module for SQLite sources (Node 22.5 or later); no database driver is distributed in this package.

@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Spitfire-Commercial
+// Copyright (c) 2025-2026 Spitfire Products. See LICENSE and LICENSE-COMMERCIAL.md.
+/** Time phrases -> concrete date ranges, BY CODE relative to an injected `now` (never by a model). Calendar AND fiscal quarters. All UTC; ranges are inclusive dates. */
+import type { TimeCfg, TimeRange } from './types.js';
+import { addDaysIso, isoDate, ymd } from './util.js';
+
+const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+const NUM_WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
+const MONTH_RE = `(${MONTHS.map((m) => m.slice(0, 3)).join('|')})[a-z]*`;
+export interface TimeMatch { range: TimeRange; matched: string; }
+
+function quarterStart(now: Date, kind: 'calendar' | 'fiscal', fyStart: number, offset: number): { y: number; m: number } {
+  const base = kind === 'fiscal' ? fyStart - 1 : 0; const m0 = now.getUTCMonth();
+  const since = (m0 - base + 12) % 12; const qStartM = m0 - (since % 3);
+  const d = new Date(Date.UTC(now.getUTCFullYear(), qStartM + 3 * offset, 1)); return { y: d.getUTCFullYear(), m: d.getUTCMonth() };
+}
+const monthName = (y: number, m: number): string => `${MONTHS[m]!.slice(0, 3)} ${y}`;
+function quarterRange(now: Date, kind: 'calendar' | 'fiscal', fyStart: number, offset: number): TimeRange {
+  const { y, m } = quarterStart(now, kind, fyStart, offset); const from = ymd(y, m, 1); const to = ymd(y, m + 3, 0);
+  const extra = kind === 'fiscal' ? ` (fiscal year starts month ${fyStart})` : '';
+  return { from, to, kind: `${kind}_quarter`, label: `${kind} quarter ${monthName(y, m)} - ${monthName(new Date(Date.UTC(y, m + 2, 1)).getUTCFullYear(), (m + 2) % 12)}${extra}` };
+}
+const monthRange = (now: Date, offset: number): TimeRange => { const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset, 1)); const y = d.getUTCFullYear(), m = d.getUTCMonth(); return { from: ymd(y, m, 1), to: ymd(y, m + 1, 0), kind: 'calendar_month', label: `month ${monthName(y, m)}` }; };
+function yearRange(now: Date, kind: 'calendar' | 'fiscal', fyStart: number, offset: number): TimeRange {
+  const startM = kind === 'fiscal' ? fyStart - 1 : 0; let y = now.getUTCFullYear(); if (now.getUTCMonth() < startM) y -= 1; y += offset;
+  return { from: ymd(y, startM, 1), to: ymd(y + 1, startM, 0), kind: `${kind}_year`, label: `${kind} year starting ${monthName(y, startM)}` };
+}
+function weekRange(now: Date, offset: number): TimeRange { const dow = (now.getUTCDay() + 6) % 7; const mon = addDaysIso(isoDate(now), -dow + 7 * offset); return { from: mon, to: addDaysIso(mon, 6), kind: 'calendar_week', label: `week of ${mon} (Mon-Sun)` }; }
+
+/** Find a time phrase in the (preprocessed, lower-cased) question. Returns the range and the exact text matched so the caller can consume it. */
+export function parseTime(q: string, cfg: TimeCfg | undefined, now: Date): TimeMatch | undefined {
+  const fyStart = cfg?.fiscalYearStartMonth ?? 1; const today = isoDate(now);
+  const qual = (a?: string, b?: string): 'calendar' | 'fiscal' => ((a ?? b) === 'fiscal' ? 'fiscal' : (a ?? b) === 'calendar' ? 'calendar' : cfg?.defaultQuarter ?? 'calendar');
+  let m: RegExpExecArray | null;
+
+  // explicit ISO dates
+  if ((m = /\bbetween\s+(\d{4}-\d{2}-\d{2})\s+and\s+(\d{4}-\d{2}-\d{2})\b/.exec(q))) return { matched: m[0], range: { from: m[1]!, to: m[2]!, kind: 'date_range', label: `${m[1]} to ${m[2]} (inclusive)` } };
+  if ((m = /\bsince\s+(\d{4}-\d{2}-\d{2})\b/.exec(q))) return { matched: m[0], range: { from: m[1]!, to: today, kind: 'date_range', label: `${m[1]} to ${today}` } };
+  if ((m = /\b(?:on\s+)?(\d{4}-\d{2}-\d{2})\b/.exec(q))) return { matched: m[0], range: { from: m[1]!, to: m[1]!, kind: 'date_range', label: m[1]! } };
+
+  // quarter labels: "q3 2026", "2026 q3", "fiscal q3", "q3"
+  if ((m = /\b(?:(fiscal|calendar)\s+)?(?:(\d{4})\s*[- ]?\s*q([1-4])|q([1-4])(?:\s*(?:of\s+)?(\d{4}))?)\b/.exec(q))) {
+    const kind = qual(m[1]); const qn = Number(m[3] ?? m[4]); let year = m[2] ?? m[5] ? Number(m[2] ?? m[5]) : undefined;
+    const base = kind === 'fiscal' ? fyStart - 1 : 0; const startOf = (y: number): { y: number; m: number } => { const d = new Date(Date.UTC(y, base + (qn - 1) * 3, 1)); return { y: d.getUTCFullYear(), m: d.getUTCMonth() }; };
+    if (year === undefined) { year = now.getUTCFullYear(); if (new Date(Date.UTC(startOf(year).y, startOf(year).m, 1)) > now) year -= 1; }
+    const s = startOf(year); return { matched: m[0], range: { from: ymd(s.y, s.m, 1), to: ymd(s.y, s.m + 3, 0), kind: `${kind}_quarter`, label: `${kind} Q${qn} ${year}${kind === 'fiscal' ? ` (fiscal year starts month ${fyStart}; year = start year)` : ''}` } };
+  }
+  if (/\b(?:year to date|ytd)\b/.test(q)) { const k = qual(/\bfiscal\b/.test(q) ? 'fiscal' : undefined); const y = yearRange(now, k, fyStart, 0); const mm = /\b(?:year to date|ytd)\b/.exec(q)![0]; return { matched: mm, range: { ...y, to: today, kind: `${k}_ytd`, label: `${k} year to date (${y.from} to ${today})` } }; }
+
+  // relative: last/previous/this + [fiscal|calendar] + unit, optionally with a count
+  const rel = /\b(?:(fiscal|calendar)\s+)?(last|past|previous|prior|this|current)\s+(?:(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+)?(?:(fiscal|calendar)\s+)?(quarter|month|year|week|day)s?\b/.exec(q);
+  if (rel) {
+    const dir = rel[2]!; const n = rel[3] ? (NUM_WORDS[rel[3]] ?? Number(rel[3])) : 1; const unit = rel[5]!; const k = qual(rel[1], rel[4]); const cur = dir === 'this' || dir === 'current';
+    const off = cur ? 0 : -1; let range: TimeRange | undefined;
+    if (unit === 'quarter') range = n === 1 || cur ? quarterRange(now, k, fyStart, off) : (() => { const a = quarterRange(now, k, fyStart, -n); const b = quarterRange(now, k, fyStart, -1); return { from: a.from, to: b.to, kind: `${k}_quarters`, label: `last ${n} ${k} quarters (${a.from} to ${b.to})` }; })();
+    else if (unit === 'month') range = n === 1 || cur ? monthRange(now, off) : (() => { const a = monthRange(now, -n); const b = monthRange(now, -1); return { from: a.from, to: b.to, kind: 'calendar_months', label: `last ${n} months (${a.from} to ${b.to})` }; })();
+    else if (unit === 'year') range = n === 1 || cur ? yearRange(now, k, fyStart, off) : (() => { const a = yearRange(now, k, fyStart, -n); const b = yearRange(now, k, fyStart, -1); return { from: a.from, to: b.to, kind: `${k}_years`, label: `last ${n} ${k} years (${a.from} to ${b.to})` }; })();
+    else if (unit === 'week') range = n === 1 || cur ? weekRange(now, off) : (() => { const a = weekRange(now, -n); const b = weekRange(now, -1); return { from: a.from, to: b.to, kind: 'calendar_weeks', label: `last ${n} weeks (${a.from} to ${b.to})` }; })();
+    else range = cur ? { from: today, to: today, kind: 'day', label: today } : { from: addDaysIso(today, -n), to: today, kind: 'rolling_days', label: `last ${n} days (${addDaysIso(today, -n)} to ${today}, today included)` };
+    return { matched: rel[0], range };
+  }
+  if ((m = /\byesterday\b/.exec(q))) { const y = addDaysIso(today, -1); return { matched: m[0], range: { from: y, to: y, kind: 'day', label: y } }; }
+  if ((m = /\btoday\b/.exec(q))) return { matched: m[0], range: { from: today, to: today, kind: 'day', label: today } };
+
+  // "in march 2026", "in march"
+  if ((m = new RegExp(`\\b(?:in|during|for|of)\\s+${MONTH_RE}(?:\\s+(\\d{4}))?\\b`).exec(q))) {
+    const mi = MONTHS.findIndex((x) => x.startsWith(m![1]!)); let y = m[2] ? Number(m[2]) : now.getUTCFullYear(); if (!m[2] && new Date(Date.UTC(y, mi, 1)) > now) y -= 1;
+    return { matched: m[0], range: { from: ymd(y, mi, 1), to: ymd(y, mi + 1, 0), kind: 'calendar_month', label: `month ${monthName(y, mi)}` } };
+  }
+  if ((m = /\b(?:in|during|for)\s+((?:19|20)\d{2})\b/.exec(q))) { const y = Number(m[1]); return { matched: m[0], range: { from: ymd(y, 0, 1), to: ymd(y, 12, 0), kind: 'calendar_year', label: `calendar year ${y}` } }; }
+  return undefined;
+}
+/** half-open upper bound (next day) for a compare on a timestamp column */
+export const exclusiveEnd = (r: TimeRange): string => addDaysIso(r.to, 1);

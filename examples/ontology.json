@@ -1,0 +1,578 @@
+{
+ "version": 1,
+ "name": "synthetic-tube-shop",
+ "description": "SYNTHETIC tube / CNC job shop. Waste = scrap events with reason dross, bad_bend, material_defect or drop_off (setup scrap is NOT waste).",
+ "entities": {
+  "scrap_event": {
+   "table": "sf_scrap_events",
+   "primaryKey": "id",
+   "description": "one scrap occurrence on an operation",
+   "synonyms": [
+    "scrap",
+    "waste"
+   ]
+  },
+  "part": {
+   "table": "sf_parts",
+   "primaryKey": "part",
+   "description": "part master: material and tube size per part",
+   "synonyms": [
+    "tube",
+    "tubes",
+    "part",
+    "parts"
+   ]
+  },
+  "material_cost": {
+   "table": "eb_material_costs",
+   "primaryKey": "material,od_in,wall_in,effective_from",
+   "description": "price per foot of tube by material and size, with effective dates"
+  },
+  "job": {
+   "table": "sf_jobs",
+   "primaryKey": "id",
+   "description": "production job",
+   "synonyms": [
+    "job",
+    "jobs"
+   ]
+  },
+  "operation": {
+   "table": "sf_operations",
+   "primaryKey": "id",
+   "description": "one routing step of a job"
+  },
+  "remnant": {
+   "table": "sf_remnants",
+   "primaryKey": "id",
+   "description": "leftover tube pieces in the yard",
+   "synonyms": [
+    "remnant",
+    "remnants",
+    "offcut"
+   ]
+  },
+  "cost_line": {
+   "table": "so_cost_lines",
+   "primaryKey": "id",
+   "description": "cost ledger line per work centre and period"
+  }
+ },
+ "joins": {
+  "scrap_part": {
+   "from": "scrap_event",
+   "to": "part",
+   "on": [
+    {
+     "left": "part",
+     "right": "part"
+    }
+   ],
+   "cardinality": "many_to_one"
+  },
+  "part_cost": {
+   "from": "part",
+   "to": "material_cost",
+   "on": [
+    {
+     "left": "material",
+     "right": "material",
+     "normalize": "part.material"
+    },
+    {
+     "left": "od_in",
+     "right": "od_in"
+    },
+    {
+     "left": "wall_in",
+     "right": "wall_in"
+    }
+   ],
+   "cardinality": "one_to_many",
+   "asof": {
+    "right": "effective_from",
+    "left": "scrap_event.occurred_at"
+   },
+   "description": "price effective on the scrap date"
+  },
+  "scrap_job": {
+   "from": "scrap_event",
+   "to": "job",
+   "on": [
+    {
+     "left": "job_id",
+     "right": "id"
+    }
+   ],
+   "cardinality": "many_to_one"
+  },
+  "op_job": {
+   "from": "operation",
+   "to": "job",
+   "on": [
+    {
+     "left": "job_id",
+     "right": "id"
+    }
+   ],
+   "cardinality": "many_to_one"
+  }
+ },
+ "dimensions": {
+  "part.material": {
+   "entity": "part",
+   "column": "material",
+   "type": "string",
+   "synonyms": [
+    "material",
+    "alloy",
+    "grade"
+   ],
+   "values": {
+    "canonical": {
+     "304": [
+      "304 stainless",
+      "AISI 304",
+      "304 SS",
+      "stainless"
+     ],
+     "316": [
+      "316 stainless",
+      "AISI 316",
+      "316L",
+      "316 SS",
+      "stainless"
+     ],
+     "1018": [
+      "mild steel",
+      "A36",
+      "1018 steel"
+     ],
+     "4130": [
+      "AISI 4130",
+      "4130 CrMo",
+      "4130 chromoly"
+     ],
+     "6061": [
+      "6061-T6",
+      "6061 aluminum",
+      "6061 aluminium"
+     ]
+    },
+    "sample": true,
+    "normalize": {
+     "strip": [
+      "aisi",
+      "sae",
+      "astm",
+      "grade",
+      "chromoly",
+      "chrome",
+      "moly",
+      "crmo",
+      "ss",
+      "aluminum",
+      "aluminium",
+      "t6",
+      "t651"
+     ]
+    }
+   }
+  },
+  "part.od_in": {
+   "entity": "part",
+   "column": "od_in",
+   "type": "number",
+   "unit": "in",
+   "synonyms": [
+    "diameter",
+    "od",
+    "outside diameter",
+    "dia"
+   ],
+   "description": "tube outside diameter"
+  },
+  "part.wall_in": {
+   "entity": "part",
+   "column": "wall_in",
+   "type": "number",
+   "unit": "in",
+   "synonyms": [
+    "wall",
+    "wall thickness",
+    "thickness"
+   ],
+   "description": "tube wall thickness"
+  },
+  "scrap_event.reason": {
+   "entity": "scrap_event",
+   "column": "reason",
+   "type": "string",
+   "synonyms": [
+    "reason",
+    "cause"
+   ],
+   "values": {
+    "canonical": {
+     "dross": [],
+     "bad_bend": [
+      "bad bend",
+      "bend defect"
+     ],
+     "setup": [
+      "setup scrap",
+      "set up"
+     ],
+     "material_defect": [
+      "material defect"
+     ],
+     "drop_off": [
+      "drop off",
+      "dropoff"
+     ]
+    },
+    "sample": false
+   }
+  },
+  "scrap_event.occurred_at": {
+   "entity": "scrap_event",
+   "column": "occurred_at",
+   "type": "date",
+   "synonyms": [
+    "processed",
+    "when",
+    "date",
+    "occurred"
+   ],
+   "format": "iso"
+  },
+  "job.customer": {
+   "entity": "job",
+   "column": "customer",
+   "type": "string",
+   "synonyms": [
+    "customer",
+    "client"
+   ],
+   "values": {
+    "sample": true
+   }
+  },
+  "job.status": {
+   "entity": "job",
+   "column": "status",
+   "type": "string",
+   "synonyms": [
+    "status"
+   ],
+   "values": {
+    "canonical": {
+     "open": [],
+     "in_progress": [
+      "in progress",
+      "wip"
+     ],
+     "complete": [
+      "completed",
+      "done"
+     ]
+    },
+    "sample": false
+   }
+  },
+  "job.due_at": {
+   "entity": "job",
+   "column": "due_at",
+   "type": "date",
+   "synonyms": [
+    "due"
+   ],
+   "format": "iso"
+  },
+  "remnant.material": {
+   "entity": "remnant",
+   "column": "material",
+   "type": "string",
+   "synonyms": [
+    "material",
+    "alloy",
+    "grade"
+   ],
+   "values": {
+    "canonical": {
+     "304": [
+      "304 stainless",
+      "AISI 304",
+      "304 SS",
+      "stainless"
+     ],
+     "316": [
+      "316 stainless",
+      "AISI 316",
+      "316L",
+      "316 SS",
+      "stainless"
+     ],
+     "1018": [
+      "mild steel",
+      "A36",
+      "1018 steel"
+     ],
+     "4130": [
+      "AISI 4130",
+      "4130 CrMo",
+      "4130 chromoly"
+     ],
+     "6061": [
+      "6061-T6",
+      "6061 aluminum",
+      "6061 aluminium"
+     ]
+    },
+    "sample": true,
+    "normalize": {
+     "strip": [
+      "aisi",
+      "sae",
+      "astm",
+      "grade",
+      "chromoly",
+      "chrome",
+      "moly",
+      "crmo",
+      "ss",
+      "aluminum",
+      "aluminium",
+      "t6",
+      "t651"
+     ]
+    }
+   }
+  },
+  "remnant.od_in": {
+   "entity": "remnant",
+   "column": "od_in",
+   "type": "number",
+   "unit": "in",
+   "synonyms": [
+    "diameter",
+    "od",
+    "outside diameter",
+    "dia"
+   ]
+  },
+  "remnant.wall_in": {
+   "entity": "remnant",
+   "column": "wall_in",
+   "type": "number",
+   "unit": "in",
+   "synonyms": [
+    "wall",
+    "wall thickness",
+    "thickness"
+   ]
+  },
+  "remnant.length_in": {
+   "entity": "remnant",
+   "column": "length_in",
+   "type": "number",
+   "unit": "in",
+   "synonyms": [
+    "length",
+    "long"
+   ]
+  },
+  "remnant.status": {
+   "entity": "remnant",
+   "column": "status",
+   "type": "string",
+   "synonyms": [
+    "status"
+   ],
+   "values": {
+    "canonical": {
+     "available": [],
+     "reserved": [],
+     "scrapped": [
+      "scrap"
+     ]
+    },
+    "sample": false
+   }
+  },
+  "cost_line.category": {
+   "entity": "cost_line",
+   "column": "category",
+   "type": "string",
+   "synonyms": [
+    "category"
+   ],
+   "values": {
+    "sample": true
+   }
+  }
+ },
+ "metrics": {
+  "waste_cost": {
+   "label": "Waste cost",
+   "description": "Material cost of scrapped tube: scrapped pieces x scrapped length (ft) x price per foot effective on the scrap date, for reasons dross, bad_bend, material_defect, drop_off (not setup).",
+   "base": "scrap_event",
+   "agg": "sum",
+   "expr": {
+    "mul": [
+     "scrap_event.qty",
+     {
+      "div": [
+       "scrap_event.length_in",
+       12
+      ]
+     },
+     "material_cost.cost_per_ft"
+    ]
+   },
+   "unit": "USD",
+   "synonyms": [
+    "waste cost",
+    "cost of waste",
+    "scrap cost",
+    "cost of scrap",
+    "scrap value"
+   ],
+   "joins": [
+    "scrap_part",
+    "part_cost"
+   ],
+   "where": [
+    {
+     "dimension": "scrap_event.reason",
+     "op": "in",
+     "value": [
+      "dross",
+      "bad_bend",
+      "material_defect",
+      "drop_off"
+     ]
+    }
+   ],
+   "time": "scrap_event.occurred_at"
+  },
+  "waste_qty": {
+   "label": "Waste pieces",
+   "description": "Number of scrapped pieces (reasons dross, bad_bend, material_defect, drop_off).",
+   "base": "scrap_event",
+   "agg": "sum",
+   "expr": "scrap_event.qty",
+   "unit": "pieces",
+   "synonyms": [
+    "waste",
+    "scrap",
+    "scrap pieces",
+    "pieces scrapped",
+    "scrap quantity",
+    "waste quantity"
+   ],
+   "where": [
+    {
+     "dimension": "scrap_event.reason",
+     "op": "in",
+     "value": [
+      "dross",
+      "bad_bend",
+      "material_defect",
+      "drop_off"
+     ]
+    }
+   ],
+   "time": "scrap_event.occurred_at"
+  },
+  "remnant_waste_ft": {
+   "label": "Scrapped remnant length",
+   "description": "Total length of yard remnants with status scrapped.",
+   "base": "remnant",
+   "agg": "sum",
+   "expr": {
+    "div": [
+     "remnant.length_in",
+     12
+    ]
+   },
+   "unit": "ft",
+   "synonyms": [
+    "waste",
+    "scrap",
+    "scrapped remnants",
+    "remnant waste",
+    "remnants scrapped"
+   ],
+   "where": [
+    {
+     "dimension": "remnant.status",
+     "op": "eq",
+     "value": "scrapped"
+    }
+   ]
+  },
+  "good_qty": {
+   "label": "Good pieces",
+   "base": "operation",
+   "agg": "sum",
+   "expr": "operation.qty_good",
+   "unit": "pieces",
+   "synonyms": [
+    "good parts",
+    "good pieces",
+    "good quantity",
+    "yield quantity"
+   ],
+   "joins": [
+    "op_job"
+   ]
+  },
+  "job_count": {
+   "label": "Jobs",
+   "base": "job",
+   "agg": "count",
+   "unit": "jobs",
+   "synonyms": [
+    "jobs",
+    "job count",
+    "number of jobs"
+   ],
+   "time": "job.due_at"
+  },
+  "cost_line_amount": {
+   "label": "Cost ledger amount",
+   "base": "cost_line",
+   "agg": "sum",
+   "expr": "cost_line.amount",
+   "unit": "USD",
+   "synonyms": [
+    "cost lines",
+    "cost line amount",
+    "burden cost",
+    "labour cost",
+    "overhead cost"
+   ]
+  }
+ },
+ "time": {
+  "defaultQuarter": "calendar",
+  "fiscalYearStartMonth": 2
+ },
+ "governance": {
+  "excludeColumns": [
+   "sf_operations.operator_id",
+   "sf_jobs.contact_email"
+  ],
+  "excludeTerms": [
+   "operator",
+   "operators",
+   "contact email",
+   "email",
+   "salary"
+  ],
+  "maxRows": 50000,
+  "timeoutMs": 15000,
+  "owner": "plant-ops (synthetic)"
+ }
+}
