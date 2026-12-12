@@ -1,5 +1,5 @@
 // src/version.ts
-var VERSION = "0.1.3";
+var VERSION = "0.1.4";
 
 // src/introspect.ts
 var SECRET = /(token|secret|password|passwd|credential|api_?key|private_?key|ssn|salt|hash)/i;
@@ -122,7 +122,8 @@ function introspect(schema, opts = {}) {
         }
       }
       dims[`${eid}.${c.name}`] = dim;
-      if (k === "number" && RATE.test(c.name)) {
+      if (k === "number" && /(^|_)id$/i.test(c.name)) {
+      } else if (k === "number" && RATE.test(c.name)) {
         const mid = `${eid}_${c.name}_avg`;
         const ws = words(c.name);
         mets[mid] = { label: `average ${ws.join(" ")} of ${eid.replace(/_/g, " ")}`, base: eid, agg: "avg", expr: `${eid}.${c.name}`, ...dim.unit ? { unit: dim.unit } : {}, synonyms: [`average ${ws.join(" ")}`, `avg ${ws.join(" ")}`, `mean ${ws.join(" ")}`] };
@@ -132,7 +133,7 @@ function introspect(schema, opts = {}) {
         const ws = words(c.name);
         mets[mid] = { label: `total ${ws.join(" ")} of ${eid.replace(/_/g, " ")}`, base: eid, agg: "sum", expr: `${eid}.${c.name}`, ...dim.unit ? { unit: dim.unit } : {}, synonyms: [`total ${ws.join(" ")}`, `${ws.join(" ")} of ${eid.replace(/_/g, " ")}`] };
       }
-      if (k === "number" && !RATE.test(c.name)) {
+      if (k === "number" && !RATE.test(c.name) && !/(^|_)id$/i.test(c.name)) {
         const ws = words(c.name);
         const label = ws.join(" ");
         const short = ws.filter((w) => !["in", "ft", "mm", "cm", "deg", "min", "pct", "usd"].includes(w)).join(" ");
@@ -209,4 +210,4 @@ export {
   introspect,
   schemaFromSource
 };
-//# sourceMappingURL=chunk-A4ZJBUXB.js.map
+//# sourceMappingURL=chunk-OWI2CHDH.js.map

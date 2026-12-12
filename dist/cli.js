@@ -18,17 +18,17 @@ import {
   isReadOnly,
   listSources,
   removeSource
-} from "./chunk-ZIQ6IFUW.js";
+} from "./chunk-XA44AU2W.js";
 import {
   VERSION
-} from "./chunk-A4ZJBUXB.js";
+} from "./chunk-OWI2CHDH.js";
 import {
   StdbHttpSource,
   formatValue,
   loadConfig,
   openEngine,
   unreviewedWarning
-} from "./chunk-3RUPL27Y.js";
+} from "./chunk-ZPJQUTUH.js";
 
 // src/cli.ts
 import fs from "node:fs";
@@ -175,8 +175,8 @@ try {
     const id = flag("--source") ?? cfg.default ?? Object.keys(cfg.sources)[0];
     const entry = id ? cfg.sources[id] : void 0;
     if (!id || !entry) throw new Error("no data source configured for introspect");
-    const { introspect, schemaFromSource } = await import("./introspect-WDMPYDIR.js");
-    const { openSource } = await import("./config-2MXYYJVL.js");
+    const { introspect, schemaFromSource } = await import("./introspect-SVAOQRII.js");
+    const { openSource } = await import("./config-RGW4VY7U.js");
     const { ontology, report } = introspect(await schemaFromSource((await openSource(entry.source)).source), { name: flag("--name") ?? flag("--source") ?? "draft" });
     const out = flag("--out");
     if (out) fs.writeFileSync(out, JSON.stringify(ontology, null, 2) + "\n");

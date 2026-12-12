@@ -47,3 +47,16 @@ describe.runIf(sqlite)('"how much <total> and where" groups by the location-like
 describe('table figures use the headline rule', () => {
   it('formatValue trims a long average and keeps small figures', () => { expect(formatValue(1482.972222)).toBe('1,482.97'); expect(formatValue(1100.003333)).toBe('1,100'); expect(formatValue(0.097)).toBe('0.097'); });
 });
+
+describe('0.1.4: key columns are not measures', () => {
+  it('a numeric column named id or ending in _id gets a dimension but no total / average / min / max metric', async () => {
+    const { introspect } = await import('../src/introspect.js');
+    const { ontology } = introspect({ tables: [
+      { name: 'orders', columns: [{ name: 'id', type: 'i64' }, { name: 'customer_id', type: 'i64' }, { name: 'amount', type: 'f64' }] },
+      { name: 'customers', columns: [{ name: 'id', type: 'i64' }, { name: 'customer_id', type: 'i64' }, { name: 'name', type: 'String' }] },
+    ] } as never) as unknown as { ontology: { metrics: Record<string, unknown>; dimensions: Record<string, unknown> } };
+    const ids = Object.keys(ontology.metrics);
+    expect(ids.filter((m) => /customer_id|_id_(avg|min|max|total)$/.test(m))).toEqual([]);
+    expect(ids.some((m) => /amount/.test(m))).toBe(true);
+  });
+});

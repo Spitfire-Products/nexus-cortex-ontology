@@ -73,7 +73,9 @@ export function introspect(schema: SchemaInfo, opts: IntrospectOptions = {}): { 
       if (k === 'date' && !/^(Timestamp|DateTime)/.test(base(c.type ?? ''))) { dim.format = 'epoch_ms'; notes.push(`${t.name}.${c.name}: read as epoch milliseconds (name pattern)`); }
       if (k === 'number') { const u = UNITS.find(([re]) => re.test(c.name)); if (u) { dim.unit = u[1]; notes.push(`${t.name}.${c.name}: unit "${u[1]}" from the name suffix`); } }
       dims[`${eid}.${c.name}`] = dim;
-      if (k === 'number' && RATE.test(c.name)) {
+      if (k === 'number' && /(^|_)id$/i.test(c.name)) {
+        // a key or a reference to another table (customer_id, parent_id): a dimension to filter and join on, never a measure — no total / average / min / max (0.1.4, field report)
+      } else if (k === 'number' && RATE.test(c.name)) {
         const mid = `${eid}_${c.name}_avg`; const ws = words(c.name);
         mets[mid] = { label: `average ${ws.join(' ')} of ${eid.replace(/_/g, ' ')}`, base: eid, agg: 'avg', expr: `${eid}.${c.name}`, ...(dim.unit ? { unit: dim.unit } : {}), synonyms: [`average ${ws.join(' ')}`, `avg ${ws.join(' ')}`, `mean ${ws.join(' ')}`] };
         notes.push(`${t.name}.${c.name}: looks like a rate — averaged, not summed`);
@@ -82,7 +84,7 @@ export function introspect(schema: SchemaInfo, opts: IntrospectOptions = {}): { 
         mets[mid] = { label: `total ${ws.join(' ')} of ${eid.replace(/_/g, ' ')}`, base: eid, agg: 'sum', expr: `${eid}.${c.name}`, ...(dim.unit ? { unit: dim.unit } : {}), synonyms: [`total ${ws.join(' ')}`, `${ws.join(' ')} of ${eid.replace(/_/g, ' ')}`] };
       }
       // every numeric measure can be averaged and bounded ("average springback", "maximum wall"): field report 2026-12-11, a draft with only counts and sums could not answer them
-      if (k === 'number' && !RATE.test(c.name)) {
+      if (k === 'number' && !RATE.test(c.name) && !/(^|_)id$/i.test(c.name)) {
         const ws = words(c.name); const label = ws.join(' '); const short = ws.filter((w) => !['in', 'ft', 'mm', 'cm', 'deg', 'min', 'pct', 'usd'].includes(w)).join(' ');
         for (const [agg, names] of [['avg', ['average', 'avg', 'mean']], ['min', ['minimum', 'min', 'lowest', 'smallest']], ['max', ['maximum', 'max', 'highest', 'largest']]] as const) {
           const mid = `${eid}_${c.name}_${agg}`; if (mets[mid]) continue;
