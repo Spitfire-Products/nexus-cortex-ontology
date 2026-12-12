@@ -18,16 +18,17 @@ import {
   isReadOnly,
   listSources,
   removeSource
-} from "./chunk-Y4NOKLTM.js";
+} from "./chunk-ZIQ6IFUW.js";
 import {
   VERSION
-} from "./chunk-6MO6D5RI.js";
+} from "./chunk-A4ZJBUXB.js";
 import {
   StdbHttpSource,
+  formatValue,
   loadConfig,
   openEngine,
   unreviewedWarning
-} from "./chunk-VDGI7ZEI.js";
+} from "./chunk-3RUPL27Y.js";
 
 // src/cli.ts
 import fs from "node:fs";
@@ -88,7 +89,10 @@ function show(a) {
   if (a.unreviewed || unreviewed) L.push("", `!! UNREVIEWED: ${unreviewed ?? unreviewedWarning("<name>")}`);
   if (a.rows.length) {
     const cols = a.columns.map((c) => c.name);
-    L.push("", cols.join("	"), ...a.rows.slice(0, 40).map((r) => cols.map((c) => String(r[c] ?? "")).join("	")));
+    L.push("", cols.join("	"), ...a.rows.slice(0, 40).map((r) => cols.map((c) => {
+      const v = r[c];
+      return typeof v === "number" && !Number.isInteger(v) ? formatValue(v) : String(v ?? "");
+    }).join("	")));
   }
   if (a.clarifications?.length) for (const c of a.clarifications) L.push("", `? ${c.question}`, ...c.interpretations.map((i) => `   [${i.id}] ${i.label}${i.definition ? "  = " + i.definition : ""}`), `   re-ask with --choose "${c.mention}=<id>"`);
   if (a.missing?.length) L.push("", "missing: " + a.missing.join(", "));
@@ -171,8 +175,8 @@ try {
     const id = flag("--source") ?? cfg.default ?? Object.keys(cfg.sources)[0];
     const entry = id ? cfg.sources[id] : void 0;
     if (!id || !entry) throw new Error("no data source configured for introspect");
-    const { introspect, schemaFromSource } = await import("./introspect-H24FWVW3.js");
-    const { openSource } = await import("./config-T675FLR4.js");
+    const { introspect, schemaFromSource } = await import("./introspect-WDMPYDIR.js");
+    const { openSource } = await import("./config-2MXYYJVL.js");
     const { ontology, report } = introspect(await schemaFromSource((await openSource(entry.source)).source), { name: flag("--name") ?? flag("--source") ?? "draft" });
     const out = flag("--out");
     if (out) fs.writeFileSync(out, JSON.stringify(ontology, null, 2) + "\n");

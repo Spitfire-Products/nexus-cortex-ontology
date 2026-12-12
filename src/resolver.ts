@@ -56,7 +56,7 @@ function dimWords(ont: Ontology, id: string): string[] { const d = ont.dimension
 /** a column that holds a quantity on hand / an amount (never a key: `*_id` is excluded) */
 const QTY = /(^|_)(qty|quantity|on_?hand|onhand|amount|stock|balance)($|_)|count_on_hand/i;
 /** a column that says where something is */
-const LOC = /(^|_)(location|bin|warehouse|site|rack|shelf|area)s?($|_)/i;
+const LOC = /(^|_)(location|bin|warehouse|site|rack|shelf|area|region|zone|territory|city|county|country|plant|store|depot|branch)s?($|_)/i;
 interface HowMuch { metric?: string; clarification?: Clarification; unanswerable?: string; where?: { dimension?: string; clarification?: Clarification; note?: string } }
 /** For "how much <entity> …" resolved to the row count `countId`: the sum metric of the ONE quantity-like numeric column of that entity (else the person chooses), and the ONE location-like column when the question also says "where". Exported for tests. */
 export function howMuch(ont: Ontology, countId: string, q: string, choices: Record<string, string>): HowMuch {
@@ -75,15 +75,18 @@ export function howMuch(ont: Ontology, countId: string, q: string, choices: Reco
       interpretations: [...ids.map((id) => ({ id, label: ont.metrics[id]!.label ?? humanize(id), definition: metricText(ont, id) })), { id: countId, label: `${ont.metrics[countId]!.label ?? humanize(countId)} (a row count)`, definition: metricText(ont, countId) }] };
     return out;
   }
-  if (/(?<![a-z0-9])where(?![a-z0-9])/.test(q)) {
-    const loc = Object.entries(ont.dimensions).filter(([, d]) => d.entity === base && d.type !== 'date' && LOC.test(d.column)).map(([id]) => id);
-    const wpick = choices['where'];
-    if (wpick && loc.includes(wpick)) out.where = { dimension: wpick };
-    else if (loc.length === 1) out.where = { dimension: loc[0]! };
-    else if (loc.length > 1) out.where = { clarification: { kind: 'dimension', mention: 'where', question: `"where" could mean more than one column of ${base}. Group by which?`, interpretations: loc.map((d) => ({ id: d, label: d })) } };
-    else out.where = { note: `"where" was not used: ${base} has no location-like column (location, bin, warehouse, site, rack, shelf, area) to group by` };
-  }
+  const w = whereOf(ont, base, q, choices); if (w) out.where = w;
   return out;
+}
+/** "where" in a "how much …" question: the ONE location-like column of the metric's entity to group by, a clarification when there are several, a note when there is none; undefined when the question has no "where". Exported for tests. */
+export function whereOf(ont: Ontology, base: string, q: string, choices: Record<string, string>): HowMuch['where'] {
+  if (!/(?<![a-z0-9])where(?![a-z0-9])/.test(q)) return undefined;
+  const loc = Object.entries(ont.dimensions).filter(([, d]) => d.entity === base && d.type !== 'date' && LOC.test(d.column)).map(([id]) => id);
+  const wpick = choices['where'];
+  if (wpick && loc.includes(wpick)) return { dimension: wpick };
+  if (loc.length === 1) return { dimension: loc[0]! };
+  if (loc.length > 1) return { clarification: { kind: 'dimension', mention: 'where', question: `"where" could mean more than one column of ${base}. Group by which?`, interpretations: loc.map((d) => ({ id: d, label: d })) } };
+  return { note: `"where" was not used: ${base} has no location-like column (location, region, site, warehouse, bin, rack, shelf, area, zone, city, country, plant, store, depot, branch) to group by` };
 }
 
 // ───────────── the resolver ─────────────
@@ -138,6 +141,11 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
     if (hm.metric) { out.interpretation.push(`"how much" asks for a quantity: ${hm.metric} (${metricText(ont, hm.metric)}) instead of the row count ${metricId} ("how many" would count rows)`); metricId = hm.metric; metric = ont.metrics[metricId]!; }
     if (hm.where?.clarification) return { ...out, status: 'ambiguous', reason: 'ambiguous_where', clarifications: [hm.where.clarification], interpretation: out.interpretation };
     if (hm.where?.dimension) whereGroup = hm.where.dimension; else if (hm.where?.note) out.interpretation.push(hm.where.note);
+  } else if (/(?<![a-z0-9])how much(?![a-z0-9])/.test(s) && !/(?<![a-z0-9])how many(?![a-z0-9])/.test(s)) {
+    // "how much total amount and where": the question already named a quantity metric (a sum, an average …), so only "where" is left to settle (0.1.3, field report 12-12)
+    const w = whereOf(ont, metric.base, s, choices);
+    if (w?.clarification) return { ...out, status: 'ambiguous', reason: 'ambiguous_where', clarifications: [w.clarification], interpretation: out.interpretation };
+    if (w?.dimension) whereGroup = w.dimension; else if (w?.note) out.interpretation.push(w.note);
   }
   for (const i of chosen.idx) consume(toks0[i]!.start, toks0[i]!.end);
   out.definitions.push({ id: metricId, kind: 'metric', definition: metricText(ont, metricId) });

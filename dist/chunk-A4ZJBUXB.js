@@ -1,5 +1,5 @@
 // src/version.ts
-var VERSION = "0.1.2";
+var VERSION = "0.1.3";
 
 // src/introspect.ts
 var SECRET = /(token|secret|password|passwd|credential|api_?key|private_?key|ssn|salt|hash)/i;
@@ -209,4 +209,4 @@ export {
   introspect,
   schemaFromSource
 };
-//# sourceMappingURL=chunk-6MO6D5RI.js.map
+//# sourceMappingURL=chunk-A4ZJBUXB.js.map

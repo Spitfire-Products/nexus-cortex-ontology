@@ -712,7 +712,7 @@ function dimWords(ont, id) {
   return [...d.synonyms ?? [], ...d.bands ? [] : [humanize(d.column).replace(/ (in|mm|cm|ft)$/, "")]].map((x) => x.toLowerCase());
 }
 var QTY = /(^|_)(qty|quantity|on_?hand|onhand|amount|stock|balance)($|_)|count_on_hand/i;
-var LOC = /(^|_)(location|bin|warehouse|site|rack|shelf|area)s?($|_)/i;
+var LOC = /(^|_)(location|bin|warehouse|site|rack|shelf|area|region|zone|territory|city|county|country|plant|store|depot|branch)s?($|_)/i;
 function howMuch(ont, countId, q, choices) {
   const base = ont.metrics[countId].base;
   const out = {};
@@ -739,15 +739,18 @@ function howMuch(ont, countId, q, choices) {
     };
     return out;
   }
-  if (/(?<![a-z0-9])where(?![a-z0-9])/.test(q)) {
-    const loc = Object.entries(ont.dimensions).filter(([, d]) => d.entity === base && d.type !== "date" && LOC.test(d.column)).map(([id]) => id);
-    const wpick = choices["where"];
-    if (wpick && loc.includes(wpick)) out.where = { dimension: wpick };
-    else if (loc.length === 1) out.where = { dimension: loc[0] };
-    else if (loc.length > 1) out.where = { clarification: { kind: "dimension", mention: "where", question: `"where" could mean more than one column of ${base}. Group by which?`, interpretations: loc.map((d) => ({ id: d, label: d })) } };
-    else out.where = { note: `"where" was not used: ${base} has no location-like column (location, bin, warehouse, site, rack, shelf, area) to group by` };
-  }
+  const w = whereOf(ont, base, q, choices);
+  if (w) out.where = w;
   return out;
+}
+function whereOf(ont, base, q, choices) {
+  if (!/(?<![a-z0-9])where(?![a-z0-9])/.test(q)) return void 0;
+  const loc = Object.entries(ont.dimensions).filter(([, d]) => d.entity === base && d.type !== "date" && LOC.test(d.column)).map(([id]) => id);
+  const wpick = choices["where"];
+  if (wpick && loc.includes(wpick)) return { dimension: wpick };
+  if (loc.length === 1) return { dimension: loc[0] };
+  if (loc.length > 1) return { clarification: { kind: "dimension", mention: "where", question: `"where" could mean more than one column of ${base}. Group by which?`, interpretations: loc.map((d) => ({ id: d, label: d })) } };
+  return { note: `"where" was not used: ${base} has no location-like column (location, region, site, warehouse, bin, rack, shelf, area, zone, city, country, plant, store, depot, branch) to group by` };
 }
 function resolve(question, ont, linker, opts) {
   const out = { status: "resolved", clarifications: [], missing: [], interpretation: [], definitions: [], ignored: [] };
@@ -829,6 +832,11 @@ function resolve(question, ont, linker, opts) {
     if (hm.where?.clarification) return { ...out, status: "ambiguous", reason: "ambiguous_where", clarifications: [hm.where.clarification], interpretation: out.interpretation };
     if (hm.where?.dimension) whereGroup = hm.where.dimension;
     else if (hm.where?.note) out.interpretation.push(hm.where.note);
+  } else if (/(?<![a-z0-9])how much(?![a-z0-9])/.test(s) && !/(?<![a-z0-9])how many(?![a-z0-9])/.test(s)) {
+    const w = whereOf(ont, metric.base, s, choices);
+    if (w?.clarification) return { ...out, status: "ambiguous", reason: "ambiguous_where", clarifications: [w.clarification], interpretation: out.interpretation };
+    if (w?.dimension) whereGroup = w.dimension;
+    else if (w?.note) out.interpretation.push(w.note);
   }
   for (const i of chosen.idx) consume(toks0[i].start, toks0[i].end);
   out.definitions.push({ id: metricId, kind: "metric", definition: metricText(ont, metricId) });
@@ -2128,7 +2136,7 @@ async function openEngine(name, cfg = loadConfig(), o = {}) {
   const id = name ?? pickSource(cfg, o.cwd).name;
   const entry = id ? cfg.sources[id] : void 0;
   if (!id || !entry) throw new Error(`unknown data source "${name ?? ""}"; configured: ${Object.keys(cfg.sources).join(", ") || "(none)"}${Object.keys(cfg.sources).length ? "" : " \u2014 connect one with: nexus-ontology connect --sqlite <file> | --stdb <database>"}`);
-  const stale = typeof entry.reviewed === "boolean" && entry.ontology ? await (await import("./setup-7QSBMFWM.js")).refreshStaleDraft(id, entry, { env: o.env ?? process.env, ...o.cwd ? { cwd: o.cwd } : {} }) : {};
+  const stale = typeof entry.reviewed === "boolean" && entry.ontology ? await (await import("./setup-IXIK6ZJD.js")).refreshStaleDraft(id, entry, { env: o.env ?? process.env, ...o.cwd ? { cwd: o.cwd } : {} }) : {};
   const src = await openSource(entry.source);
   const ontology = entry.ontology ? loadOntology(entry.ontology) : src.ontology;
   if (!ontology) throw new Error(`source "${id}" needs an "ontology" file`);
@@ -2180,4 +2188,4 @@ export {
   plannerFromConfig,
   openEngine
 };
-//# sourceMappingURL=chunk-VDGI7ZEI.js.map
+//# sourceMappingURL=chunk-3RUPL27Y.js.map

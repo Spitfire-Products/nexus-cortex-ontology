@@ -7,7 +7,7 @@ import {
 } from "./chunk-VZLALH5B.js";
 import {
   createOntologyMCP
-} from "./chunk-DW3EULVT.js";
+} from "./chunk-K4T66RUX.js";
 import {
   CATEGORICAL_MAX_VALUES,
   DETECT_MAX_DEPTH,
@@ -36,11 +36,11 @@ import {
   staleDraftNotice,
   validateDbFile,
   validateDir
-} from "./chunk-Y4NOKLTM.js";
+} from "./chunk-ZIQ6IFUW.js";
 import {
   introspect,
   schemaFromSource
-} from "./chunk-6MO6D5RI.js";
+} from "./chunk-A4ZJBUXB.js";
 import {
   FIXTURE_NOW,
   GuardedSource,
@@ -83,7 +83,7 @@ import {
   validateOntology,
   validatePlan,
   validateSemanticQuery
-} from "./chunk-VDGI7ZEI.js";
+} from "./chunk-3RUPL27Y.js";
 export {
   CATEGORICAL_MAX_VALUES,
   DETECT_MAX_DEPTH,

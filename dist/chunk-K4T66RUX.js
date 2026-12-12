@@ -9,15 +9,15 @@ import {
   formatRemove,
   isReadOnly,
   removeSource
-} from "./chunk-Y4NOKLTM.js";
+} from "./chunk-ZIQ6IFUW.js";
 import {
   VERSION
-} from "./chunk-6MO6D5RI.js";
+} from "./chunk-A4ZJBUXB.js";
 import {
   loadConfig,
   openEngine,
   pickSource
-} from "./chunk-VDGI7ZEI.js";
+} from "./chunk-3RUPL27Y.js";
 
 // src/mcp.ts
 import fs from "node:fs";
@@ -171,4 +171,4 @@ function createOntologyMCP(cfg, open, opts = {}) {
 export {
   createOntologyMCP
 };
-//# sourceMappingURL=chunk-DW3EULVT.js.map
+//# sourceMappingURL=chunk-K4T66RUX.js.map
