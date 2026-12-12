@@ -189,7 +189,20 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
       const win = toks.slice(i, i + n); if (win.every((w) => STOP.has(w.t))) continue;
       if (win.some((w, k) => k > 0 && /\S/.test(s.slice(win[k - 1]!.end, w.start).replace(/[\s\-/,]/g, '')))) continue;
       const text = win.map((w) => w.t).join(' ');
-      const hits = valueDims.flatMap((d) => linker.lookup(d, text).map((cl) => ({ d, cl }))); if (!hits.length) continue;
+      let hits = valueDims.flatMap((d) => linker.lookup(d, text).map((cl) => ({ d, cl })));
+      if (!hits.length) {   // no spelling EQUALS the words: values that CONTAIN all of them ("304 tube" -> every stock item with 304 and tube in it) — one IN filter when they sit in one dimension
+        const part = valueDims.flatMap((d) => linker.lookupPartial(d, text).map((cl) => ({ d, cl }))); if (!part.length) continue;
+        if (new Set(part.map((h) => h.d)).size === 1) {
+          const d = part[0]!.d; const labels = [...new Set(part.map((h) => h.cl.label))];
+          for (let k = i; k < i + n; k++) taken[k] = true; consume(win[0]!.start, win[n - 1]!.end);
+          const f = filters.find((x) => x.dimension === d && (x.op === 'eq' || x.op === 'in') && typeof (Array.isArray(x.value) ? x.value[0] : x.value) === 'string');
+          if (f) { f.value = [...new Set([...(Array.isArray(f.value) ? f.value : [f.value]), ...labels])]; f.op = 'in'; } else filters.push({ dimension: d, op: labels.length === 1 ? 'eq' : 'in', value: labels.length === 1 ? labels[0]! : labels });
+          out.interpretation.push(`"${text}" -> ${d} in [${labels.slice(0, 6).join(', ')}${labels.length > 6 ? ', …' : ''}] (${labels.length} value${labels.length === 1 ? '' : 's'} containing ${win.length > 1 ? 'all of these words' : 'this word'}, not an exact match)`);
+          out.definitions.push({ id: `${d}~${text}`, kind: 'value', definition: `${d} values containing "${text}": ${labels.slice(0, 8).join(', ')}` });
+          continue;
+        }
+        hits = part;
+      }
       for (let k = i; k < i + n; k++) taken[k] = true; consume(win[0]!.start, win[n - 1]!.end);
       let pick = hits.length === 1 ? hits[0] : hits.find((h) => `${h.d}=${h.cl.label}` === choices[text]);
       if (!pick) { out.clarifications.push({ kind: 'value', mention: text, question: `"${text}" matches more than one value. Which do you mean?`, interpretations: hits.map((h) => ({ id: `${h.d}=${h.cl.label}`, label: `${h.cl.label} (${h.d})` })) }); continue; }

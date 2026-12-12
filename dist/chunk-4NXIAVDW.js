@@ -1,5 +1,6 @@
 import {
   SetupError,
+  VERSION,
   approveDraft,
   connectSource,
   detectSources,
@@ -9,12 +10,12 @@ import {
   formatRemove,
   isReadOnly,
   removeSource
-} from "./chunk-EB2WK7OX.js";
+} from "./chunk-WRSEVEIW.js";
 import {
   loadConfig,
   openEngine,
   pickSource
-} from "./chunk-6YTUHUKP.js";
+} from "./chunk-G4CBWKJA.js";
 
 // src/mcp.ts
 import fs from "node:fs";
@@ -42,7 +43,7 @@ function noSource(readOnly) {
 function createOntologyMCP(cfg, open, opts = {}) {
   const env = opts.env ?? process.env;
   const readOnly = opts.readOnly ?? isReadOnly(env);
-  const server = new McpServer({ name: "nexus-ontology", version: "0.1.0" });
+  const server = new McpServer({ name: "nexus-ontology", version: VERSION });
   const live = () => cfg ?? loadConfig(void 0, env);
   const cache = /* @__PURE__ */ new Map();
   const stamp = (f) => {
@@ -76,7 +77,7 @@ function createOntologyMCP(cfg, open, opts = {}) {
   };
   const noSources = () => !open && !Object.keys(live().sources ?? {}).length;
   server.registerTool("data_describe", {
-    description: "Describe a data source: its entities, dimensions (with units and synonyms), metrics (with definitions, and whether each is answerable on this source), time rules and governance. Call this before data_query to learn what can be asked. If the result says unreviewed, the definitions were drafted automatically and the figures are provisional.",
+    description: `Say what can be asked of the user's database: its entities, dimensions (with units and synonyms), metrics (with definitions, and whether each is answerable) and time rules. Call it BEFORE data_query when you do not know the metric or dimension names, or the user asks "what data do you have". If the result says unreviewed, the definitions were drafted automatically and the figures are provisional.`,
     inputSchema: { source: z.string().optional() }
   }, async ({ source }) => {
     if (noSources()) return json(noSource(readOnly));
@@ -87,7 +88,7 @@ function createOntologyMCP(cfg, open, opts = {}) {
     }
   });
   server.registerTool("data_query", {
-    description: 'Answer a natural-language question about a database as a STRUCTURED result via the semantic layer. Returns status ok|ambiguous|unanswerable|refused, rows, units, the exact pushed-down SELECTs + in-code steps (explain), the definitions used and how "last quarter"/ranges were interpreted. Ambiguity returns clarifications; answer them via `choices` {mention: interpretationId}. Read-only. When the result carries unreviewed: true, its definitions were drafted automatically and nobody approved them yet: tell the user the figures are provisional.',
+    description: 'Get a NUMBER or table from the user\'s own database by asking in plain language ("how many orders for the west region", "total amount by region last month"): use it for any question about their figures, instead of guessing or writing SQL. Read-only, answered through the semantic layer. Returns status ok|ambiguous|unanswerable|refused, rows, units, the exact queries run (explain), the definitions used and how "last quarter"/ranges were read: quote the figure together with that query/explain so the user can check it. Ambiguity returns clarifications; answer them via `choices` {mention: interpretationId}. When the result carries unreviewed: true, its definitions were drafted automatically and nobody approved them yet: tell the user the figures are provisional. If no database is connected the result says so: offer data_detect, then data_connect.',
     inputSchema: { question: z.string().min(3), source: z.string().optional(), choices: z.record(z.string(), z.string()).optional() }
   }, async ({ question, source, choices }) => {
     if (noSources()) return json(noSource(readOnly));
@@ -98,7 +99,7 @@ function createOntologyMCP(cfg, open, opts = {}) {
     }
   });
   server.registerTool("data_sql", {
-    description: "Run a SemanticQuery (JSON over the semantic layer, NOT SQL): {metric, filters:[{dimension,op,value}], groupBy:[dimension], time:{from,to}, orderBy, limit}. Validated against the ontology; read-only.",
+    description: "Run a structured query when you already know the exact metric and dimension names (from data_describe): a SemanticQuery in JSON, NOT SQL: {metric, filters:[{dimension,op,value}], groupBy:[dimension], time:{from,to}, orderBy, limit}. Validated against the ontology; read-only. For a plain-language question use data_query.",
     inputSchema: { semantic_query: z.object({ metric: z.string(), filters: z.array(filterSchema).optional(), groupBy: z.array(z.string()).optional(), time: timeSchema.optional(), orderBy: z.enum(["value_desc", "value_asc", "group"]).optional(), limit: z.number().int().optional() }), source: z.string().optional() }
   }, async ({ semantic_query, source }) => {
     if (noSources()) return json(noSource(readOnly));
@@ -109,7 +110,7 @@ function createOntologyMCP(cfg, open, opts = {}) {
     }
   });
   server.registerTool("data_detect", {
-    description: "Look in a directory (default: the working directory) for data sources: SQLite files, SpacetimeDB modules, and the NAMES of connection variables in .env files. It only looks: it connects to nothing and never reads or returns a secret value. Use it when the user asks what data is here or wants to connect a database.",
+    description: 'Find databases the user could connect ("connect a database", "what data is here"): looks in a folder (directory; default: the working directory) for databases: SQLite files, SpacetimeDB modules, and the NAMES of connection variables in .env files. It only looks: it connects to nothing and never reads or returns a secret value. Follow it with data_connect only if the user says yes.',
     inputSchema: { dir: z.string().optional().describe("Directory to look in (absolute, or relative to the working directory); default: the working directory") }
   }, async ({ dir }) => {
     try {
@@ -121,7 +122,7 @@ function createOntologyMCP(cfg, open, opts = {}) {
   });
   if (readOnly) return server;
   server.registerTool("data_connect", {
-    description: `Connect a database READ-ONLY so data_query can answer from it (kind "sqlite" with a file path, or "stdb" with a SpacetimeDB database name). NEVER connect without the user's explicit yes. ALWAYS call it first with dry_run: true and show the user what it found (tables, the drafted definitions, excluded secret-looking columns); only connect for real after they agree. Never ask the user to paste a password or connection string into the chat: none is accepted. The drafted definitions are provisional until the user approves them.`,
+    description: `Connect a database READ-ONLY so data_query can answer from it ("connect this database"; kind "sqlite" with a file path, or "stdb" with a SpacetimeDB database name). NEVER connect without the user's explicit yes. ALWAYS call it first with dry_run: true and show the user what it found (tables, the drafted definitions, excluded secret-looking columns); only connect for real after they agree. Never ask the user to paste a password or connection string into the chat: none is accepted. The drafted definitions are provisional until the user approves them.`,
     inputSchema: {
       kind: z.enum(["sqlite", "stdb"]),
       path: z.string().optional().describe("sqlite: the database file"),
@@ -141,7 +142,7 @@ function createOntologyMCP(cfg, open, opts = {}) {
     }
   });
   server.registerTool("data_approve", {
-    description: "Mark a connected source's drafted definitions as reviewed. Only after the user has looked at the draft (they may edit the draft file first) and said to approve it; an invalid file is refused with the problems listed. Until then every answer from that source is marked provisional.",
+    description: "Approve a connected source's drafted definitions (mark them reviewed). Only after the user has looked at the draft (they may edit the draft file first) and said to approve it; an invalid file is refused with the problems listed. Until then every answer from that source is marked provisional.",
     inputSchema: { name: z.string().min(1) }
   }, async ({ name }) => {
     try {
@@ -168,4 +169,4 @@ function createOntologyMCP(cfg, open, opts = {}) {
 export {
   createOntologyMCP
 };
-//# sourceMappingURL=chunk-CUX6ONUS.js.map
+//# sourceMappingURL=chunk-4NXIAVDW.js.map

@@ -428,6 +428,19 @@ var Linker = class {
     const k = normKey(mention, ix.strip);
     return k ? ix.byKey.get(k) ?? [] : [];
   }
+  /** Clusters one of whose spellings CONTAINS every word of the mention ("304 tube" -> "304 tube 2.0x0.083", "304 tube 1.5x0.065"). Only used when no spelling equals the mention; empty when it would be too vague (more than 25 clusters). */
+  lookupPartial(dim, mention) {
+    const ix = this.idx.get(dim);
+    if (!ix) return [];
+    const want = [...new Set(tokenize(String(mention).toLowerCase()).filter((t) => !ix.strip.includes(t)))];
+    if (!want.length) return [];
+    if (want.length === 1 && want[0].length < 3 && !/\d/.test(want[0])) return [];
+    const out = ix.clusters.filter((c) => [...c.raws, c.label].some((r) => {
+      const have = new Set(tokenize(String(r).toLowerCase()));
+      return want.every((w) => have.has(w));
+    }));
+    return out.length > 25 ? [] : out;
+  }
   byLabel(dim, label) {
     return this.idx.get(dim)?.clusters.find((c) => c.label === label) ?? this.lookup(dim, label)[0];
   }
@@ -908,8 +921,26 @@ function resolve(question, ont, linker, opts) {
       if (win.every((w) => STOP.has(w.t))) continue;
       if (win.some((w, k) => k > 0 && /\S/.test(s.slice(win[k - 1].end, w.start).replace(/[\s\-/,]/g, "")))) continue;
       const text = win.map((w) => w.t).join(" ");
-      const hits = valueDims.flatMap((d) => linker.lookup(d, text).map((cl) => ({ d, cl })));
-      if (!hits.length) continue;
+      let hits = valueDims.flatMap((d) => linker.lookup(d, text).map((cl) => ({ d, cl })));
+      if (!hits.length) {
+        const part = valueDims.flatMap((d) => linker.lookupPartial(d, text).map((cl) => ({ d, cl })));
+        if (!part.length) continue;
+        if (new Set(part.map((h) => h.d)).size === 1) {
+          const d = part[0].d;
+          const labels = [...new Set(part.map((h) => h.cl.label))];
+          for (let k = i; k < i + n; k++) taken[k] = true;
+          consume(win[0].start, win[n - 1].end);
+          const f2 = filters.find((x) => x.dimension === d && (x.op === "eq" || x.op === "in") && typeof (Array.isArray(x.value) ? x.value[0] : x.value) === "string");
+          if (f2) {
+            f2.value = [.../* @__PURE__ */ new Set([...Array.isArray(f2.value) ? f2.value : [f2.value], ...labels])];
+            f2.op = "in";
+          } else filters.push({ dimension: d, op: labels.length === 1 ? "eq" : "in", value: labels.length === 1 ? labels[0] : labels });
+          out.interpretation.push(`"${text}" -> ${d} in [${labels.slice(0, 6).join(", ")}${labels.length > 6 ? ", \u2026" : ""}] (${labels.length} value${labels.length === 1 ? "" : "s"} containing ${win.length > 1 ? "all of these words" : "this word"}, not an exact match)`);
+          out.definitions.push({ id: `${d}~${text}`, kind: "value", definition: `${d} values containing "${text}": ${labels.slice(0, 8).join(", ")}` });
+          continue;
+        }
+        hits = part;
+      }
       for (let k = i; k < i + n; k++) taken[k] = true;
       consume(win[0].start, win[n - 1].end);
       let pick = hits.length === 1 ? hits[0] : hits.find((h) => `${h.d}=${h.cl.label}` === choices[text]);
@@ -1448,6 +1479,11 @@ var OntologyEngine = class {
       const flt = (sq.filters ?? []).map((f) => `${f.dimension} ${{ eq: "=", in: "in", gt: ">", gte: ">=", lt: "<", lte: "<=" }[f.op]} ${JSON.stringify(f.value)}`).join(", ");
       const scope = `${flt ? ` where ${flt}` : ""}${sq.time ? ` during ${sq.time.from}..${sq.time.to} (${sq.time.kind})` : ""}`;
       base.summary = gdims.length ? `${label}${scope}, by ${gdims.join(", ")}: ${base.rows.length} group(s)${base.rows[0] ? `; highest ${gdims.map((d) => String(base.rows[0][d])).join(" / ")} = ${formatValue(groups[0].value, unit)}` : ""}.` : `${label}${scope} = ${formatValue(groups[0]?.value ?? null, unit)} (from ${res.rowsJoined} row(s)).`;
+      if (r.ignored.length) {
+        base.partial = true;
+        base.ignored = [...r.ignored];
+        base.warnings = [`PARTIAL: these words of the question were not used by any definition: ${r.ignored.join(", ")}. The figure answers the question without them; rephrase, or check the interpretation.`, ...base.warnings];
+      }
       return this.record(question, base, before);
     } catch (e) {
       if (e instanceof PlanRefusal) return this.record(question, { ...base, status: e.status, reason: e.reason, missing: e.missing, summary: e.status === "unanswerable" ? `Cannot answer: missing ${e.missing.join(", ")}. ${e.message}` : `Refused: ${e.message}` }, before);
@@ -2061,4 +2097,4 @@ export {
   plannerFromConfig,
   openEngine
 };
-//# sourceMappingURL=chunk-6YTUHUKP.js.map
+//# sourceMappingURL=chunk-G4CBWKJA.js.map

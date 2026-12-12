@@ -1,6 +1,6 @@
 {
   "name": "@nexus-cortex/ontology",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Ask your databases in plain language: a semantic layer (entities, dimensions, metrics, time, governance) between business words and tables. Structured, explainable answers; read-only; ambiguity and unanswerable are first-class results. MCP server (data_describe / data_query / data_sql), CLI (`nexus-ontology ask`).",
   "type": "module",
   "main": "./dist/index.js",

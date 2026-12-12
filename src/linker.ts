@@ -5,7 +5,7 @@
  * `4130 CrMo` and `4130 chromoly` are ONE value. Canonical labels + aliases come from the ontology; spellings found in the data join the same cluster.
  */
 import type { DataSource, Ontology } from './types.js';
-import { normKey } from './util.js';
+import { normKey, tokenize } from './util.js';
 import { maxRows } from './ontology.js';
 
 export interface Cluster { dimension: string; label: string; raws: Set<string>; }
@@ -44,6 +44,14 @@ export class Linker {
   clusters(dim: string): Cluster[] { return this.idx.get(dim)?.clusters ?? []; }
   /** clusters whose normalised key equals the normalised mention (may be 2+ = value ambiguity) */
   lookup(dim: string, mention: string): Cluster[] { const ix = this.idx.get(dim); if (!ix) return []; const k = normKey(mention, ix.strip); return k ? ix.byKey.get(k) ?? [] : []; }
+  /** Clusters one of whose spellings CONTAINS every word of the mention ("304 tube" -> "304 tube 2.0x0.083", "304 tube 1.5x0.065"). Only used when no spelling equals the mention; empty when it would be too vague (more than 25 clusters). */
+  lookupPartial(dim: string, mention: string): Cluster[] {
+    const ix = this.idx.get(dim); if (!ix) return [];
+    const want = [...new Set(tokenize(String(mention).toLowerCase()).filter((t) => !ix.strip.includes(t)))]; if (!want.length) return [];
+    if (want.length === 1 && want[0]!.length < 3 && !/\d/.test(want[0]!)) return [];
+    const out = ix.clusters.filter((c) => [...c.raws, c.label].some((r) => { const have = new Set(tokenize(String(r).toLowerCase())); return want.every((w) => have.has(w)); }));
+    return out.length > 25 ? [] : out;
+  }
   byLabel(dim: string, label: string): Cluster | undefined { return this.idx.get(dim)?.clusters.find((c) => c.label === label) ?? this.lookup(dim, label)[0]; }
   /** every raw spelling that belongs to a label (for the pushed-down IN list) */
   rawsFor(dim: string, label: string): string[] { if (this.ont.dimensions[dim]?.values?.sample === false) return [label]; /* enum: stored values ARE the labels; aliases only help mentions */ const c = this.byLabel(dim, label); return c ? [...c.raws] : [label]; }

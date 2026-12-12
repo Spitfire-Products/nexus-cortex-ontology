@@ -12,11 +12,11 @@ import {
   readSqliteHeader,
   sqliteAvailable,
   validateOntology
-} from "./chunk-6YTUHUKP.js";
+} from "./chunk-G4CBWKJA.js";
 import {
   introspect,
   schemaFromSource
-} from "./chunk-U2TFYMQR.js";
+} from "./chunk-HJIJCA43.js";
 
 // src/setup.ts
 import fs from "node:fs";
@@ -491,7 +491,7 @@ var fingerprint = (file) => {
     return "gone";
   }
 };
-var NOT_CATEGORICAL = /(^|_)(id|uuid|guid|hash|token|url|uri|path|email|phone|address|description|notes?|comments?|message|body|text|content|title|json|payload)$/i;
+var NOT_CATEGORICAL = /(^|_)(uuid|guid|hash|token|url|uri|path|email|phone|address|description|notes?|comments?|message|body|text|content|title|json|payload)$/i;
 var CATEGORICAL_MAX_VALUES = 40;
 async function markCategoricalDimensions(source, ont, notes) {
   let probed = 0;
@@ -796,6 +796,7 @@ function listSources(o = {}) {
     where: whereOf(e.source),
     reviewed: typeof e.reviewed === "boolean" ? e.reviewed : null,
     default: cfg.default === name,
+    readOnly: true,
     inScope: !!e.root && inside(canon(e.root), here),
     ...e.root ? { root: e.root } : {},
     ...e.addedAt ? { addedAt: e.addedAt } : {},
@@ -803,7 +804,7 @@ function listSources(o = {}) {
   }));
   const demo = !file && !isNoDemo(env);
   const message = !sources.length ? demo ? "No data source is configured." : "No data source is connected yet." : pick.reason === "directory" ? `From ${cwd}, a question uses "${pick.name}" (its folder contains this directory).` : pick.reason === "default" ? `From ${cwd}, a question uses the default source "${pick.name}".` : `From ${cwd}, a question uses "${pick.name}" (the first source; no default is set).`;
-  return { configFile: file, demo, sources: demo ? [{ name: "demo", kind: "fixture", where: "built-in synthetic demo data", reviewed: null, default: true, inScope: false }] : sources, scope: { cwd, source: demo ? "demo" : pick.name ?? null, reason: demo ? "default" : pick.reason }, message: demo ? "No config file: only the built-in synthetic demo exists (it is never offered to the agent)." : message };
+  return { configFile: file, demo, sources: demo ? [{ name: "demo", kind: "fixture", where: "built-in synthetic demo data", reviewed: null, default: true, readOnly: true, inScope: false }] : sources, scope: { cwd, source: demo ? "demo" : pick.name ?? null, reason: demo ? "default" : pick.reason }, message: demo ? "No config file: only the built-in synthetic demo exists (it is never offered to the agent). Connect your own: nexus-ontology connect --sqlite <file> | --stdb <database>." : message };
 }
 function describeScope(cwd = process.cwd(), o = {}) {
   const r = listSources({ ...o, cwd });
@@ -822,7 +823,7 @@ function formatDetect(r) {
 function formatConnect(s) {
   const L = [
     s.dryRun ? `Preview (nothing written): "${s.name}" would connect ${s.kind} ${s.where}` : `Connected "${s.name}" (${s.kind}) ${s.where}`,
-    `  ${s.tables.length} table${s.tables.length === 1 ? "" : "s"}: ${s.tables.slice(0, 12).map((t) => `${t.name} (${t.columns})`).join(", ")}${s.tables.length > 12 ? `, \u2026 +${s.tables.length - 12}` : ""}`,
+    `  ${s.tables.length} table${s.tables.length === 1 ? "" : "s"}: ${s.tables.slice(0, 12).map((t) => `${t.name} (${t.columns} column${t.columns === 1 ? "" : "s"})`).join(", ")}${s.tables.length > 12 ? `, \u2026 +${s.tables.length - 12}` : ""}`,
     `  drafted ontology: ${s.drafted.entities} entities, ${s.drafted.dimensions} dimensions, ${s.drafted.metrics} metrics, ${s.drafted.joins} joins`,
     `  ${s.excludedColumns.length} secret-looking column${s.excludedColumns.length === 1 ? "" : "s"} excluded${s.excludedColumns.length ? ": " + s.excludedColumns.slice(0, 10).join(", ") : ""} (their values are never read)`,
     `  access: read-only. ${s.access.method}. ${s.access.check}`,
@@ -833,17 +834,25 @@ function formatConnect(s) {
   if (s.reviewNotes.length) L.push("  review notes:", ...s.reviewNotes.slice(0, 25).map((n) => `    - ${n}`), ...s.reviewNotes.length > 25 ? [`    \u2026 +${s.reviewNotes.length - 25} more (all of them are in the draft's report: nexus-ontology introspect)`] : []);
   for (const n of s.notes) L.push(`  ${n}`);
   L.push(s.dryRun ? `  The draft is usable at once, but every answer from it says its definitions are UNREVIEWED until you approve it (nexus-ontology approve ${s.name}).` : `  Answers from "${s.name}" are marked UNREVIEWED until you approve the draft (edit ${s.draftFile} first if you like, then: nexus-ontology approve ${s.name}).`);
+  L.push(s.dryRun ? "  Next: run it again without --dry-run to connect for real." : `  Next: 1. look at the draft (${s.draftFile})  2. nexus-ontology approve ${s.name}  3. ask: nexus-ontology ask "<question>"   (from the harness: cortex data "<question>")`);
   return L.join("\n");
 }
 function formatApprove(s) {
-  return s.alreadyApproved ? `"${s.name}" is already approved${s.reviewedAt ? ` (${s.reviewedAt})` : ""}.` : `Approved "${s.name}": ${s.counts.entities} entities, ${s.counts.dimensions} dimensions, ${s.counts.metrics} metrics, ${s.counts.joins} joins from ${s.ontologyFile}. Answers from it are no longer marked unreviewed.`;
+  return s.alreadyApproved ? `"${s.name}" is already approved${s.reviewedAt ? ` (${s.reviewedAt})` : ""}.` : `Approved "${s.name}": ${s.counts.entities} entities, ${s.counts.dimensions} dimensions, ${s.counts.metrics} metrics, ${s.counts.joins} joins from ${s.ontologyFile}. Answers from it are no longer marked unreviewed. Ask with: nexus-ontology ask "<question>"   (from the harness: cortex data "<question>").`;
 }
 function formatRemove(s) {
   return `Removed "${s.name}" from ${s.configFile}${s.draftDeleted ? " and deleted its draft file" : ""}. The database itself was not touched.${s.newDefault ? ` The default source is now "${s.newDefault}".` : ""}${s.remaining.length ? "" : " No sources remain."}`;
 }
 function formatSources(r) {
-  return [r.message, ...r.sources.map((s) => `  ${s.default ? "*" : " "} ${s.name}${s.inScope ? " (in scope here)" : ""}  ${s.kind}  ${s.where}  ${s.reviewed === false ? "UNREVIEWED draft" : s.reviewed === true ? "reviewed" : ""}`.trimEnd()), ...r.configFile ? [`  config: ${r.configFile}`] : []].join("\n");
+  const flags = (s) => [s.default ? "default" : "", s.reviewed === false ? "UNREVIEWED draft" : s.reviewed === true ? "reviewed" : "hand-written (no review state)", "read-only", s.inScope ? "in scope here" : ""].filter(Boolean).join(" \xB7 ");
+  const L = [r.message, ...r.sources.map((s) => `  ${s.default ? "*" : " "} ${s.name}  ${s.kind}  ${s.where}  [${flags(s)}]`), ...r.configFile ? [`  config: ${r.configFile}`] : []];
+  if (!r.sources.length || r.demo && r.sources.length === 1) L.push("Next: nexus-ontology detect [dir]   to look for databases, then: nexus-ontology connect --sqlite <file> | --stdb <database>   (from the harness: cortex ontology connect \u2026)");
+  for (const s of r.sources.filter((x) => x.reviewed === false)) L.push(`Next: look at the draft${s.ontology ? ` (${s.ontology})` : ""}, then: nexus-ontology approve ${s.name}   (answers from "${s.name}" say UNREVIEWED until then)`);
+  return L.join("\n");
 }
+
+// src/version.ts
+var VERSION = "0.1.1";
 
 export {
   SetupError,
@@ -867,6 +876,7 @@ export {
   formatConnect,
   formatApprove,
   formatRemove,
-  formatSources
+  formatSources,
+  VERSION
 };
-//# sourceMappingURL=chunk-EB2WK7OX.js.map
+//# sourceMappingURL=chunk-WRSEVEIW.js.map

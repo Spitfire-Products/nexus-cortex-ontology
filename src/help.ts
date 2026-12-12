@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Spitfire-Commercial
+// Copyright (c) 2025-2026 Spitfire Products. See LICENSE and LICENSE-COMMERCIAL.md.
+import { VERSION } from './version.js';
+
+/** `nexus-ontology --help`: every verb with one example. stdout + exit 0 for --help / -h / no arguments; stderr + exit 2 for an unknown verb. */
+export const HELP = `nexus-ontology ${VERSION} — plain-language questions over your databases, answered through reviewed definitions. Access is READ-ONLY; no password or connection string is ever accepted or stored.
+
+Connect a database (the first time):
+  detect [dir]                  nexus-ontology detect ~/projects/shop        look for SQLite files, SpacetimeDB modules and the NAMES of connection variables (it only looks)
+  connect --sqlite <file> | --stdb <database> [--host url] [--tables a,b] [--name x] [--project] [--dry-run]
+      nexus-ontology connect --sqlite ~/projects/shop/shop.db --dry-run     preview: tables, drafted definitions, excluded secret-looking columns
+      nexus-ontology connect --sqlite ~/projects/shop/shop.db               connect read-only; writes a DRAFT ontology (answers say UNREVIEWED until you approve)
+  approve <name>                nexus-ontology approve shop                  after you looked at the draft (edit the file first if you like)
+  sources                       nexus-ontology sources                       each source: default, reviewed or UNREVIEWED, read-only, in scope here
+  remove <name> [--delete-draft]  nexus-ontology remove shop                disconnect; the database is never touched
+
+Ask:
+  ask <question>                nexus-ontology ask "total amount by region last month"
+      options: --source <name>, --choose <mention>=<id> (answer an "ambiguous" result), --json
+  describe                      nexus-ontology describe                      the entities, dimensions and metrics you can ask about
+  query <semantic.json>         nexus-ontology query q.json                  run a structured semantic query (JSON, not SQL)
+  eval <golden.json>            nexus-ontology eval shop.golden.json         check answers against expected results
+  introspect [--out draft.json] nexus-ontology introspect --out draft.json   draft an ontology for the default source
+
+Other: --version (-v), --help (-h). The agent server is nexus-ontology-mcp. From the nexus-cortex harness the same commands are: cortex ontology detect, cortex ontology connect --sqlite <file>, cortex ontology approve <name>, cortex ontology sources, cortex ontology remove <name>, and cortex data "<question>".
+Environment: ONTOLOGY_CONFIG (use this file), ONTOLOGY_READONLY=1 (refuse connect / approve / remove), ONTOLOGY_NO_DEMO=1 (never use the built-in synthetic demo). With no config the demo is used so you can try it.
+First time: nexus-ontology connect --sqlite <file>   (or --stdb <database>)
+Exit codes: 0 ok · 1 error or the question was not answered · 2 usage.`;

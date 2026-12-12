@@ -337,7 +337,8 @@ function normalizeHost(host: string | undefined): string | undefined {
 }
 const siblings = (file: string): string => { const dir = path.dirname(file); const base = path.basename(file); try { return fs.readdirSync(dir).filter((n) => n === base || n.startsWith(base + '-') || n.startsWith(base + '.')).sort().join('\n'); } catch { return ''; } };
 const fingerprint = (file: string): string => { try { const s = fs.statSync(file); return `${s.size}:${s.mtimeMs}:${s.ino}`; } catch { return 'gone'; } };
-const NOT_CATEGORICAL = /(^|_)(id|uuid|guid|hash|token|url|uri|path|email|phone|address|description|notes?|comments?|message|body|text|content|title|json|payload)$/i;
+// (`id` is NOT excluded: a text column such as machine_id / job_id with a few distinct values is a CODE people say in questions ("M-TB1", "J103"); the cardinality cap below keeps real keys out)
+const NOT_CATEGORICAL = /(^|_)(uuid|guid|hash|token|url|uri|path|email|phone|address|description|notes?|comments?|message|body|text|content|title|json|payload)$/i;
 export const CATEGORICAL_MAX_VALUES = 40;
 /** Give low-cardinality string dimensions `values: { sample: true }` so the value linker can resolve words like "west" (exported for tests). */
 export async function markCategoricalDimensions(source: DataSource, ont: Ontology, notes: string[]): Promise<void> {
@@ -543,7 +544,7 @@ export async function removeSource(name: string, o: Common & { deleteDraft?: boo
 }
 
 export interface SourceListing {
-  name: string; kind: string; where: string; reviewed: boolean | null; default: boolean; inScope: boolean; root?: string; addedAt?: string; ontology?: string;
+  name: string; kind: string; where: string; reviewed: boolean | null; default: boolean; inScope: boolean; /** every connection is opened read-only: the package has no way to write to a source */ readOnly: true; root?: string; addedAt?: string; ontology?: string;
 }
 export interface SourcesResult { configFile: string | null; demo: boolean; sources: SourceListing[]; scope: { cwd: string; source: string | null; reason: 'directory' | 'default' | 'first' | 'none' }; message: string }
 const whereOf = (s: SourceSpec | undefined): string => (!s ? '?' : s.type === 'sqlite' ? s.path : s.type === 'stdb' ? `${s.database}@${s.host ?? 'https://maincloud.spacetimedb.com'}` : s.type === 'multi' ? `${s.parts?.length ?? 0} parts` : 'built-in demo data');
@@ -554,14 +555,14 @@ export function listSources(o: Common = {}): SourcesResult {
   const cfg: OntologyConfig = loadConfig(undefined, env, cwd); const pick = pickSource(cfg, cwd);
   const here = canon(cwd);
   const sources: SourceListing[] = Object.entries(cfg.sources ?? {}).map(([name, e]) => ({
-    name, kind: e.source?.type ?? '?', where: whereOf(e.source), reviewed: typeof e.reviewed === 'boolean' ? e.reviewed : null, default: cfg.default === name,
+    name, kind: e.source?.type ?? '?', where: whereOf(e.source), reviewed: typeof e.reviewed === 'boolean' ? e.reviewed : null, default: cfg.default === name, readOnly: true,
     inScope: !!e.root && inside(canon(e.root), here), ...(e.root ? { root: e.root } : {}), ...(e.addedAt ? { addedAt: e.addedAt } : {}), ...(e.ontology ? { ontology: e.ontology } : {}),
   }));
   const demo = !file && !isNoDemo(env);
   const message = !sources.length ? (demo ? 'No data source is configured.' : 'No data source is connected yet.')
     : pick.reason === 'directory' ? `From ${cwd}, a question uses "${pick.name}" (its folder contains this directory).`
       : pick.reason === 'default' ? `From ${cwd}, a question uses the default source "${pick.name}".` : `From ${cwd}, a question uses "${pick.name}" (the first source; no default is set).`;
-  return { configFile: file, demo, sources: demo ? [{ name: 'demo', kind: 'fixture', where: 'built-in synthetic demo data', reviewed: null, default: true, inScope: false }] : sources, scope: { cwd, source: demo ? 'demo' : pick.name ?? null, reason: demo ? 'default' : pick.reason }, message: demo ? 'No config file: only the built-in synthetic demo exists (it is never offered to the agent).' : message };
+  return { configFile: file, demo, sources: demo ? [{ name: 'demo', kind: 'fixture', where: 'built-in synthetic demo data', reviewed: null, default: true, readOnly: true, inScope: false }] : sources, scope: { cwd, source: demo ? 'demo' : pick.name ?? null, reason: demo ? 'default' : pick.reason }, message: demo ? 'No config file: only the built-in synthetic demo exists (it is never offered to the agent). Connect your own: nexus-ontology connect --sqlite <file> | --stdb <database>.' : message };
 }
 /** What a question asked from `cwd` would use. Same data as listSources().scope with a sentence. */
 export function describeScope(cwd: string = process.cwd(), o: Common = {}): SourcesResult['scope'] & { message: string } { const r = listSources({ ...o, cwd }); return { ...r.scope, message: r.message }; }
@@ -581,7 +582,7 @@ export function formatDetect(r: DetectResult): string {
 }
 export function formatConnect(s: ConnectSummary): string {
   const L = [s.dryRun ? `Preview (nothing written): "${s.name}" would connect ${s.kind} ${s.where}` : `Connected "${s.name}" (${s.kind}) ${s.where}`,
-    `  ${s.tables.length} table${s.tables.length === 1 ? '' : 's'}: ${s.tables.slice(0, 12).map((t) => `${t.name} (${t.columns})`).join(', ')}${s.tables.length > 12 ? `, … +${s.tables.length - 12}` : ''}`,
+    `  ${s.tables.length} table${s.tables.length === 1 ? '' : 's'}: ${s.tables.slice(0, 12).map((t) => `${t.name} (${t.columns} column${t.columns === 1 ? '' : 's'})`).join(', ')}${s.tables.length > 12 ? `, … +${s.tables.length - 12}` : ''}`,
     `  drafted ontology: ${s.drafted.entities} entities, ${s.drafted.dimensions} dimensions, ${s.drafted.metrics} metrics, ${s.drafted.joins} joins`,
     `  ${s.excludedColumns.length} secret-looking column${s.excludedColumns.length === 1 ? '' : 's'} excluded${s.excludedColumns.length ? ': ' + s.excludedColumns.slice(0, 10).join(', ') : ''} (their values are never read)`,
     `  access: read-only. ${s.access.method}. ${s.access.check}`,
@@ -590,10 +591,15 @@ export function formatConnect(s: ConnectSummary): string {
   if (s.reviewNotes.length) L.push('  review notes:', ...s.reviewNotes.slice(0, 25).map((n) => `    - ${n}`), ...(s.reviewNotes.length > 25 ? [`    … +${s.reviewNotes.length - 25} more (all of them are in the draft's report: nexus-ontology introspect)`] : []));
   for (const n of s.notes) L.push(`  ${n}`);
   L.push(s.dryRun ? `  The draft is usable at once, but every answer from it says its definitions are UNREVIEWED until you approve it (nexus-ontology approve ${s.name}).` : `  Answers from "${s.name}" are marked UNREVIEWED until you approve the draft (edit ${s.draftFile} first if you like, then: nexus-ontology approve ${s.name}).`);
+  L.push(s.dryRun ? '  Next: run it again without --dry-run to connect for real.' : `  Next: 1. look at the draft (${s.draftFile})  2. nexus-ontology approve ${s.name}  3. ask: nexus-ontology ask "<question>"   (from the harness: cortex data "<question>")`);
   return L.join('\n');
 }
-export function formatApprove(s: ApproveSummary): string { return s.alreadyApproved ? `"${s.name}" is already approved${s.reviewedAt ? ` (${s.reviewedAt})` : ''}.` : `Approved "${s.name}": ${s.counts.entities} entities, ${s.counts.dimensions} dimensions, ${s.counts.metrics} metrics, ${s.counts.joins} joins from ${s.ontologyFile}. Answers from it are no longer marked unreviewed.`; }
+export function formatApprove(s: ApproveSummary): string { return s.alreadyApproved ? `"${s.name}" is already approved${s.reviewedAt ? ` (${s.reviewedAt})` : ''}.` : `Approved "${s.name}": ${s.counts.entities} entities, ${s.counts.dimensions} dimensions, ${s.counts.metrics} metrics, ${s.counts.joins} joins from ${s.ontologyFile}. Answers from it are no longer marked unreviewed. Ask with: nexus-ontology ask "<question>"   (from the harness: cortex data "<question>").`; }
 export function formatRemove(s: RemoveSummary): string { return `Removed "${s.name}" from ${s.configFile}${s.draftDeleted ? ' and deleted its draft file' : ''}. The database itself was not touched.${s.newDefault ? ` The default source is now "${s.newDefault}".` : ''}${s.remaining.length ? '' : ' No sources remain.'}`; }
 export function formatSources(r: SourcesResult): string {
-  return [r.message, ...r.sources.map((s) => `  ${s.default ? '*' : ' '} ${s.name}${s.inScope ? ' (in scope here)' : ''}  ${s.kind}  ${s.where}  ${s.reviewed === false ? 'UNREVIEWED draft' : s.reviewed === true ? 'reviewed' : ''}`.trimEnd()), ...(r.configFile ? [`  config: ${r.configFile}`] : [])].join('\n');
+  const flags = (s: SourceListing): string => [s.default ? 'default' : '', s.reviewed === false ? 'UNREVIEWED draft' : s.reviewed === true ? 'reviewed' : 'hand-written (no review state)', 'read-only', s.inScope ? 'in scope here' : ''].filter(Boolean).join(' · ');
+  const L = [r.message, ...r.sources.map((s) => `  ${s.default ? '*' : ' '} ${s.name}  ${s.kind}  ${s.where}  [${flags(s)}]`), ...(r.configFile ? [`  config: ${r.configFile}`] : [])];
+  if (!r.sources.length || (r.demo && r.sources.length === 1)) L.push('Next: nexus-ontology detect [dir]   to look for databases, then: nexus-ontology connect --sqlite <file> | --stdb <database>   (from the harness: cortex ontology connect …)');
+  for (const s of r.sources.filter((x) => x.reviewed === false)) L.push(`Next: look at the draft${s.ontology ? ` (${s.ontology})` : ''}, then: nexus-ontology approve ${s.name}   (answers from "${s.name}" say UNREVIEWED until then)`);
+  return L.join('\n');
 }

@@ -12,17 +12,21 @@ import { formatReport, formatTable, loadGolden, runEval, type Oracle } from './e
 import { StdbHttpSource } from './stdb.js';
 import { SetupError, approveDraft, connectSource, detectSources, formatApprove, formatConnect, formatDetect, formatRemove, formatSources, isReadOnly, listSources, removeSource } from './setup.js';
 import { unreviewedWarning } from './util.js';
+import { HELP } from './help.js';
+import { VERSION } from './version.js';
 
 const args = process.argv.slice(2); const cmd = args[0];
+if (cmd === '--version' || cmd === '-v' || cmd === 'version') { console.log(VERSION); process.exit(0); }
+if (cmd === undefined || args.includes('--help') || args.includes('-h') || cmd === 'help') { console.log(HELP); process.exit(0); }
 const flag = (n: string): string | undefined => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
 const flags = (n: string): string[] => args.flatMap((a, i) => (a === n && args[i + 1] ? [args[i + 1]!] : []));
 const has = (n: string): boolean => args.includes(n);
 const valued = new Set(['--source', '--config', '--choose', '--db', '--oracle', '--out', '--name', '--sqlite', '--stdb', '--host', '--tables']);
 const positional = args.slice(1).filter((a, i, all) => !a.startsWith('--') && !valued.has(all[i - 1] ?? ''));
-const usage = (): never => { console.error('usage: nexus-ontology describe | ask <question> | query <semantic.json> | eval <golden.json> | live-smoke   [--source NAME] [--config FILE] [--choose mention=id] [--json]\n       nexus-ontology detect [dir] | connect --sqlite <file> | --stdb <database> [--host url] [--tables a,b] [--name x] [--project] [--dry-run] | approve <name> | remove <name> [--delete-draft] | sources   [--json]\nwith no config the built-in SYNTHETIC tube-shop demo is used (unless ONTOLOGY_NO_DEMO=1).'); return process.exit(2); };
+const usage = (): never => { console.error('(nexus-ontology --help shows every command with an example)\nusage: nexus-ontology describe | ask <question> | query <semantic.json> | eval <golden.json> | live-smoke   [--source NAME] [--config FILE] [--choose mention=id] [--json]\n       nexus-ontology detect [dir] | connect --sqlite <file> | --stdb <database> [--host url] [--tables a,b] [--name x] [--project] [--dry-run] | approve <name> | remove <name> [--delete-draft] | sources   [--json]\nwith no config the built-in SYNTHETIC tube-shop demo is used (unless ONTOLOGY_NO_DEMO=1).'); return process.exit(2); };
 
 function show(a: Answer): string {
-  const L: string[] = [`[${a.status}] ${a.summary}`];
+  const L: string[] = [`[${a.status}${a.partial ? ', partial' : ''}] ${a.summary}`];
   const unreviewed = a.warnings.find((w) => w.startsWith('These definitions were drafted automatically')); if (a.unreviewed || unreviewed) L.push('', `!! UNREVIEWED: ${unreviewed ?? unreviewedWarning('<name>')}`);
   if (a.rows.length) { const cols = a.columns.map((c) => c.name); L.push('', cols.join('\t'), ...a.rows.slice(0, 40).map((r) => cols.map((c) => String(r[c] ?? '')).join('\t'))); }
   if (a.clarifications?.length) for (const c of a.clarifications) L.push('', `? ${c.question}`, ...c.interpretations.map((i) => `   [${i.id}] ${i.label}${i.definition ? '  = ' + i.definition : ''}`), `   re-ask with --choose "${c.mention}=<id>"`);
@@ -81,7 +85,7 @@ try {
     // connect one — the same shape the MCP tools return — instead of an "unknown data source" error.
     if (!Object.keys(cfg.sources ?? {}).length && (cmd === 'ask' || cmd === 'describe' || cmd === 'query')) {
       const a = { status: 'unanswerable' as const, reason: 'no_data_source', columns: [], rows: [], units: {}, explain: [], definitionsUsed: [], interpretation: [], warnings: [], missing: ['a connected data source'],
-        summary: 'No data source is connected yet. Find candidates with: nexus-ontology detect [dir]   and connect one with: nexus-ontology connect --sqlite <file> | --stdb <database>   (or ask the agent to set it up).' };
+        summary: 'No data source is connected yet. Find candidates with: nexus-ontology detect [dir]   and connect one with: nexus-ontology connect --sqlite <file> | --stdb <database>   (from the harness: cortex ontology detect, cortex ontology connect …; or ask the agent to set it up).' };
       console.log(has('--json') ? JSON.stringify(a, null, 2) : show(a as Parameters<typeof show>[0])); process.exitCode = 1;
     } else {
     const engine = await openEngine(flag('--source'), cfg);
@@ -97,5 +101,5 @@ try {
       const r = await runEval(engine, loadGolden(f!), oracle); console.log(has('--json') ? JSON.stringify(r, null, 2) : `${formatTable(r)}\n\n${formatReport(r)}`); process.exitCode = r.results.every((x) => x.pass) ? 0 : 1;
     }
     }
-  } else usage();
+  } else { console.error(`nexus-ontology: unknown command "${cmd}".\n\n${HELP}`); process.exit(2); }
 } catch (e) { console.error(`error: ${(e as Error).message}`); process.exit(1); }

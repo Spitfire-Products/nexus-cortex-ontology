@@ -7,6 +7,7 @@ import {
 } from "./chunk-VZLALH5B.js";
 import {
   SetupError,
+  VERSION,
   approveDraft,
   connectSource,
   detectSources,
@@ -18,21 +19,56 @@ import {
   isReadOnly,
   listSources,
   removeSource
-} from "./chunk-EB2WK7OX.js";
+} from "./chunk-WRSEVEIW.js";
 import {
   StdbHttpSource,
   loadConfig,
   openEngine,
   unreviewedWarning
-} from "./chunk-6YTUHUKP.js";
-import "./chunk-U2TFYMQR.js";
+} from "./chunk-G4CBWKJA.js";
+import "./chunk-HJIJCA43.js";
 
 // src/cli.ts
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import path from "node:path";
+
+// src/help.ts
+var HELP = `nexus-ontology ${VERSION} \u2014 plain-language questions over your databases, answered through reviewed definitions. Access is READ-ONLY; no password or connection string is ever accepted or stored.
+
+Connect a database (the first time):
+  detect [dir]                  nexus-ontology detect ~/projects/shop        look for SQLite files, SpacetimeDB modules and the NAMES of connection variables (it only looks)
+  connect --sqlite <file> | --stdb <database> [--host url] [--tables a,b] [--name x] [--project] [--dry-run]
+      nexus-ontology connect --sqlite ~/projects/shop/shop.db --dry-run     preview: tables, drafted definitions, excluded secret-looking columns
+      nexus-ontology connect --sqlite ~/projects/shop/shop.db               connect read-only; writes a DRAFT ontology (answers say UNREVIEWED until you approve)
+  approve <name>                nexus-ontology approve shop                  after you looked at the draft (edit the file first if you like)
+  sources                       nexus-ontology sources                       each source: default, reviewed or UNREVIEWED, read-only, in scope here
+  remove <name> [--delete-draft]  nexus-ontology remove shop                disconnect; the database is never touched
+
+Ask:
+  ask <question>                nexus-ontology ask "total amount by region last month"
+      options: --source <name>, --choose <mention>=<id> (answer an "ambiguous" result), --json
+  describe                      nexus-ontology describe                      the entities, dimensions and metrics you can ask about
+  query <semantic.json>         nexus-ontology query q.json                  run a structured semantic query (JSON, not SQL)
+  eval <golden.json>            nexus-ontology eval shop.golden.json         check answers against expected results
+  introspect [--out draft.json] nexus-ontology introspect --out draft.json   draft an ontology for the default source
+
+Other: --version (-v), --help (-h). The agent server is nexus-ontology-mcp. From the nexus-cortex harness the same commands are: cortex ontology detect, cortex ontology connect --sqlite <file>, cortex ontology approve <name>, cortex ontology sources, cortex ontology remove <name>, and cortex data "<question>".
+Environment: ONTOLOGY_CONFIG (use this file), ONTOLOGY_READONLY=1 (refuse connect / approve / remove), ONTOLOGY_NO_DEMO=1 (never use the built-in synthetic demo). With no config the demo is used so you can try it.
+First time: nexus-ontology connect --sqlite <file>   (or --stdb <database>)
+Exit codes: 0 ok \xB7 1 error or the question was not answered \xB7 2 usage.`;
+
+// src/cli.ts
 var args = process.argv.slice(2);
 var cmd = args[0];
+if (cmd === "--version" || cmd === "-v" || cmd === "version") {
+  console.log(VERSION);
+  process.exit(0);
+}
+if (cmd === void 0 || args.includes("--help") || args.includes("-h") || cmd === "help") {
+  console.log(HELP);
+  process.exit(0);
+}
 var flag = (n) => {
   const i = args.indexOf(n);
   return i >= 0 ? args[i + 1] : void 0;
@@ -42,11 +78,11 @@ var has = (n) => args.includes(n);
 var valued = /* @__PURE__ */ new Set(["--source", "--config", "--choose", "--db", "--oracle", "--out", "--name", "--sqlite", "--stdb", "--host", "--tables"]);
 var positional = args.slice(1).filter((a, i, all) => !a.startsWith("--") && !valued.has(all[i - 1] ?? ""));
 var usage = () => {
-  console.error("usage: nexus-ontology describe | ask <question> | query <semantic.json> | eval <golden.json> | live-smoke   [--source NAME] [--config FILE] [--choose mention=id] [--json]\n       nexus-ontology detect [dir] | connect --sqlite <file> | --stdb <database> [--host url] [--tables a,b] [--name x] [--project] [--dry-run] | approve <name> | remove <name> [--delete-draft] | sources   [--json]\nwith no config the built-in SYNTHETIC tube-shop demo is used (unless ONTOLOGY_NO_DEMO=1).");
+  console.error("(nexus-ontology --help shows every command with an example)\nusage: nexus-ontology describe | ask <question> | query <semantic.json> | eval <golden.json> | live-smoke   [--source NAME] [--config FILE] [--choose mention=id] [--json]\n       nexus-ontology detect [dir] | connect --sqlite <file> | --stdb <database> [--host url] [--tables a,b] [--name x] [--project] [--dry-run] | approve <name> | remove <name> [--delete-draft] | sources   [--json]\nwith no config the built-in SYNTHETIC tube-shop demo is used (unless ONTOLOGY_NO_DEMO=1).");
   return process.exit(2);
 };
 function show(a) {
-  const L = [`[${a.status}] ${a.summary}`];
+  const L = [`[${a.status}${a.partial ? ", partial" : ""}] ${a.summary}`];
   const unreviewed = a.warnings.find((w) => w.startsWith("These definitions were drafted automatically"));
   if (a.unreviewed || unreviewed) L.push("", `!! UNREVIEWED: ${unreviewed ?? unreviewedWarning("<name>")}`);
   if (a.rows.length) {
@@ -134,8 +170,8 @@ try {
     const id = flag("--source") ?? cfg.default ?? Object.keys(cfg.sources)[0];
     const entry = id ? cfg.sources[id] : void 0;
     if (!id || !entry) throw new Error("no data source configured for introspect");
-    const { introspect, schemaFromSource } = await import("./introspect-XIIBPVYE.js");
-    const { openSource } = await import("./config-CP3BYVMA.js");
+    const { introspect, schemaFromSource } = await import("./introspect-LD5PDYQD.js");
+    const { openSource } = await import("./config-6FGBNZUV.js");
     const { ontology, report } = introspect(await schemaFromSource((await openSource(entry.source)).source), { name: flag("--name") ?? flag("--source") ?? "draft" });
     const out = flag("--out");
     if (out) fs.writeFileSync(out, JSON.stringify(ontology, null, 2) + "\n");
@@ -157,7 +193,7 @@ REVIEW NOTES:
         interpretation: [],
         warnings: [],
         missing: ["a connected data source"],
-        summary: "No data source is connected yet. Find candidates with: nexus-ontology detect [dir]   and connect one with: nexus-ontology connect --sqlite <file> | --stdb <database>   (or ask the agent to set it up)."
+        summary: "No data source is connected yet. Find candidates with: nexus-ontology detect [dir]   and connect one with: nexus-ontology connect --sqlite <file> | --stdb <database>   (from the harness: cortex ontology detect, cortex ontology connect \u2026; or ask the agent to set it up)."
       };
       console.log(has("--json") ? JSON.stringify(a, null, 2) : show(a));
       process.exitCode = 1;
@@ -192,7 +228,12 @@ ${formatReport(r)}`);
         process.exitCode = r.results.every((x) => x.pass) ? 0 : 1;
       }
     }
-  } else usage();
+  } else {
+    console.error(`nexus-ontology: unknown command "${cmd}".
+
+${HELP}`);
+    process.exit(2);
+  }
 } catch (e) {
   console.error(`error: ${e.message}`);
   process.exit(1);

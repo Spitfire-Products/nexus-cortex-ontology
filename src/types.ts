@@ -75,4 +75,6 @@ export interface Answer {
   clarifications?: Clarification[]; missing?: string[]; reason?: string; semanticQuery?: SemanticQuery;
   /** true when the source's ontology is an auto-drafted one nobody has approved yet (config entry `reviewed: false`); `warnings` then carries the fixed sentence. Absent for every other source. */
   unreviewed?: true;
+  /** true when words of the question were not used by any definition (they may have been a filter): the figure answers the question WITHOUT them. `ignored` lists them; `warnings` says so. */
+  partial?: true; ignored?: string[];
 }
