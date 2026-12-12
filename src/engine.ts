@@ -14,20 +14,27 @@ import { unreviewedWarning } from './util.js';
 
 export interface EngineOptions { ontology: Ontology; source: DataSource; planner?: Planner; now?: Date | (() => Date); /** JSONL audit trail (question, statements, row count) */ auditFile?: string;
   /** the source's ontology is an unapproved auto-draft: every answer (and describe) carries the unreviewed warning. Absent = behaves exactly as before. */
-  unreviewed?: { source: string }; }
+  unreviewed?: { source: string };
+  /** sentences added to the `warnings` of EVERY answer (and of describe()); a warning, never a change of status. Example: "definitions were drafted by 0.1.0 …" for an approved draft that predates the package. */
+  notices?: string[];
+  /** sentences added to the warnings of the FIRST answer only (e.g. "an unreviewed draft was re-drafted automatically …"). */
+  onceNotices?: string[]; }
 export interface AuditEntry { at: string; question: string | null; statements: string[]; rows: number; status: Answer['status']; }
 
 const empty = (): Pick<Answer, 'columns' | 'rows' | 'units' | 'explain' | 'definitionsUsed' | 'interpretation' | 'warnings'> => ({ columns: [], rows: [], units: {}, explain: [], definitionsUsed: [], interpretation: [], warnings: [] });
 const money = (n: number): string => '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+/** Decimals shown for a non-integer: 2, and more when the figure is small so that three significant digits survive (0.097 stays 0.097, 2.54 stays 2.54, 1234.5 stays 1,234.5). 0.1.0/0.1.1 always rounded to 2 and showed 0.097 as 0.1. */
+export const fractionDigits = (v: number): number => { const a = Math.abs(v); if (!a || !Number.isFinite(a)) return 2; return Math.min(6, Math.max(2, 2 - Math.floor(Math.log10(a)))); };
 export function formatValue(v: number | null, unit?: string): string {
   if (v === null) return 'no data'; if (unit === 'USD') return money(v);
-  return `${Number.isInteger(v) ? v.toLocaleString('en-US') : v.toLocaleString('en-US', { maximumFractionDigits: 2 })}${unit ? ' ' + unit : ''}`;
+  return `${Number.isInteger(v) ? v.toLocaleString('en-US') : v.toLocaleString('en-US', { maximumFractionDigits: fractionDigits(v) })}${unit ? ' ' + unit : ''}`;
 }
 
 export class OntologyEngine {
   readonly ontology: Ontology; readonly guarded: GuardedSource; readonly linker: Linker; readonly audit: AuditEntry[] = [];
-  private readonly planner: Planner; private ready: Promise<void> | undefined;
+  private readonly planner: Planner; private ready: Promise<void> | undefined; private pendingOnce: string[];
   constructor(private readonly o: EngineOptions) {
+    this.pendingOnce = [...(o.onceNotices ?? [])];
     this.ontology = o.ontology; this.guarded = new GuardedSource(o.source, o.ontology); this.linker = new Linker(o.ontology); this.planner = o.planner ?? new RulePlanner();
   }
   private nowOverride: Date | undefined;
@@ -39,6 +46,7 @@ export class OntologyEngine {
   private init(): Promise<void> { this.ready ??= this.linker.build(this.guarded); return this.ready; }
   private record(question: string | null, a: Answer, before: number): Answer {
     if (this.o.unreviewed) { const w = unreviewedWarning(this.o.unreviewed.source); a.warnings = [w, ...a.warnings.filter((x) => x !== w)]; a.unreviewed = true; }
+    const extra = [...(this.o.notices ?? []), ...this.pendingOnce.splice(0)]; if (extra.length) a.warnings = [...a.warnings, ...extra.filter((x) => !a.warnings.includes(x))];
     const e: AuditEntry = { at: new Date().toISOString(), question, statements: this.guarded.log.slice(before).map((l) => l.sql), rows: a.rows.length, status: a.status }; this.audit.push(e);
     if (this.o.auditFile) { try { fs.appendFileSync(this.o.auditFile, JSON.stringify(e) + '\n'); } catch { /* audit is best effort */ } }
     return a;
@@ -73,9 +81,15 @@ export class OntologyEngine {
     const base: Answer = { ...empty(), status: 'ok', ...(question ? { question } : {}), interpretation: r.interpretation, definitionsUsed: [...r.definitions], semanticQuery: sq, summary: '' };
     try {
       const plan = await compile(ont, sq, this.guarded, this.linker); base.explain = plan.explain;
-      for (const s of plan.steps) if (s.kind === 'join') { const j = ont.joins![s.join]!; base.definitionsUsed.push({ id: s.join, kind: 'join', definition: `${j.from} -> ${j.to} on ${j.on.map((x) => `${x.left}=${x.right}`).join(',')}${j.asof ? ` as-of ${j.asof.right}` : ''}` }); }
+      const unrevJoins: string[] = [];
+      for (const s of plan.steps) if (s.kind === 'join') {
+        const j = ont.joins![s.join]!; const keys = j.on.map((x) => `${x.left}=${x.right}`).join(',');
+        base.definitionsUsed.push({ id: s.join, kind: 'join', definition: `${j.from} -> ${j.to} on ${keys}${j.asof ? ` as-of ${j.asof.right}` : ''}${j.unreviewed ? ' (PROPOSED by the draft, UNREVIEWED)' : ''}` });
+        if (j.unreviewed) unrevJoins.push(`${j.from} -> ${j.to} on ${keys}`);
+      }
       const bad = validatePlan(ont, plan); if (bad.length) return this.record(question, { ...base, status: 'refused', reason: 'plan_rejected', summary: `Plan rejected: ${bad.join('; ')}` }, before);
       const res = await execute(ont, plan, this.guarded, this.linker); base.warnings = [...res.warnings, ...this.linker.problems];
+      if (unrevJoins.length) { base.unreviewedJoins = unrevJoins; base.warnings.unshift(`UNREVIEWED JOIN: this answer uses ${unrevJoins.length === 1 ? 'a join' : 'joins'} the draft proposed from a shared column and nobody has confirmed (${unrevJoins.join('; ')}). If the key repeats in the joined table the figure can count rows more than once. Check it in the draft and delete the "unreviewed": true line from the join once it is right.`); }
       const gdims = sq.groupBy ?? []; const unit = m.unit;
       let groups = res.groups; const ord = sq.orderBy ?? (gdims.length ? 'value_desc' : undefined);
       if (ord === 'value_desc') groups = [...groups].sort((a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity)); else if (ord === 'value_asc') groups = [...groups].sort((a, b) => (a.value ?? Infinity) - (b.value ?? Infinity)); else if (ord === 'group') groups = [...groups].sort((a, b) => JSON.stringify(a.key).localeCompare(JSON.stringify(b.key)));
@@ -105,7 +119,7 @@ export class OntologyEngine {
     }
     return {
       name: ont.name, description: ont.description ?? null, source: this.o.source.kind,
-      ...(this.o.unreviewed ? { sourceName: this.o.unreviewed.source, unreviewed: true, warnings: [unreviewedWarning(this.o.unreviewed.source)] } : {}),
+      ...(this.o.unreviewed || this.o.notices?.length ? { ...(this.o.unreviewed ? { sourceName: this.o.unreviewed.source, unreviewed: true } : {}), warnings: [...(this.o.unreviewed ? [unreviewedWarning(this.o.unreviewed.source)] : []), ...(this.o.notices ?? [])] } : {}),
       entities: Object.entries(ont.entities).map(([id, e]) => ({ id, table: e.table, primaryKey: e.primaryKey, description: e.description ?? null })),
       dimensions: Object.entries(ont.dimensions).map(([id, d]) => ({ id, type: d.type, unit: d.unit ?? null, synonyms: d.synonyms ?? [], values: d.values ? Object.keys(d.values.canonical ?? {}) : undefined })),
       metrics, time: ont.time ?? {}, governance: { excludedTables: ont.governance?.excludeTables ?? [], excludedColumns: ont.governance?.excludeColumns ?? [], maxRows: ont.governance?.maxRows ?? null, timeoutMs: ont.governance?.timeoutMs ?? null },

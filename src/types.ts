@@ -26,6 +26,8 @@ export interface JoinDef {
   /** as-of join: among matching right rows take the latest `right` value that is <= the `left` value (a "entity.column" ref in the joined row; omitted = latest overall) */
   asof?: { right: string; left?: string };
   description?: string;
+  /** 0.1.2: a join the DRAFT proposed (a shared key column, no declared relationship) that nobody has confirmed: an answer that uses it says so. Delete the field once the join is checked. */
+  unreviewed?: true;
 }
 export interface NormalizeCfg { strip?: string[]; }
 export interface DimensionValues { canonical?: Record<string, string[]>; sample?: boolean; normalize?: NormalizeCfg; }
@@ -43,6 +45,8 @@ export interface TimeCfg { defaultQuarter?: 'calendar' | 'fiscal'; fiscalYearSta
 export interface Governance { excludeTables?: string[]; excludeColumns?: string[]; excludeTerms?: string[]; maxRows?: number; timeoutMs?: number; owner?: string; }
 export interface Ontology {
   version: 1; name: string; description?: string;
+  /** the package version that wrote this draft (set by `connect`); absent in a hand-written ontology and in drafts made before 0.1.2 */
+  draftedBy?: string;
   entities: Record<string, Entity>; joins?: Record<string, JoinDef>;
   dimensions: Record<string, Dimension>; metrics: Record<string, Metric>;
   time?: TimeCfg; governance?: Governance;
@@ -77,4 +81,6 @@ export interface Answer {
   unreviewed?: true;
   /** true when words of the question were not used by any definition (they may have been a filter): the figure answers the question WITHOUT them. `ignored` lists them; `warnings` says so. */
   partial?: true; ignored?: string[];
+  /** joins this answer used that the draft PROPOSED and nobody confirmed (`unreviewed: true` on the join); the sentence is in `warnings` */
+  unreviewedJoins?: string[];
 }

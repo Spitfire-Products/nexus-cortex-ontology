@@ -7,7 +7,6 @@ import {
 } from "./chunk-VZLALH5B.js";
 import {
   SetupError,
-  VERSION,
   approveDraft,
   connectSource,
   detectSources,
@@ -19,14 +18,16 @@ import {
   isReadOnly,
   listSources,
   removeSource
-} from "./chunk-WRSEVEIW.js";
+} from "./chunk-Y4NOKLTM.js";
+import {
+  VERSION
+} from "./chunk-6MO6D5RI.js";
 import {
   StdbHttpSource,
   loadConfig,
   openEngine,
   unreviewedWarning
-} from "./chunk-G4CBWKJA.js";
-import "./chunk-HJIJCA43.js";
+} from "./chunk-VDGI7ZEI.js";
 
 // src/cli.ts
 import fs from "node:fs";
@@ -82,7 +83,7 @@ var usage = () => {
   return process.exit(2);
 };
 function show(a) {
-  const L = [`[${a.status}${a.partial ? ", partial" : ""}] ${a.summary}`];
+  const L = [`[${a.status}${a.partial ? `, partial${a.ignored?.length ? ` \u2014 not used: ${a.ignored.join(", ")}` : ""}` : ""}] ${a.summary}`];
   const unreviewed = a.warnings.find((w) => w.startsWith("These definitions were drafted automatically"));
   if (a.unreviewed || unreviewed) L.push("", `!! UNREVIEWED: ${unreviewed ?? unreviewedWarning("<name>")}`);
   if (a.rows.length) {
@@ -170,8 +171,8 @@ try {
     const id = flag("--source") ?? cfg.default ?? Object.keys(cfg.sources)[0];
     const entry = id ? cfg.sources[id] : void 0;
     if (!id || !entry) throw new Error("no data source configured for introspect");
-    const { introspect, schemaFromSource } = await import("./introspect-LD5PDYQD.js");
-    const { openSource } = await import("./config-6FGBNZUV.js");
+    const { introspect, schemaFromSource } = await import("./introspect-H24FWVW3.js");
+    const { openSource } = await import("./config-T675FLR4.js");
     const { ontology, report } = introspect(await schemaFromSource((await openSource(entry.source)).source), { name: flag("--name") ?? flag("--source") ?? "draft" });
     const out = flag("--out");
     if (out) fs.writeFileSync(out, JSON.stringify(ontology, null, 2) + "\n");

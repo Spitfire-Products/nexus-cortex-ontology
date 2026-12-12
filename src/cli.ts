@@ -26,7 +26,7 @@ const positional = args.slice(1).filter((a, i, all) => !a.startsWith('--') && !v
 const usage = (): never => { console.error('(nexus-ontology --help shows every command with an example)\nusage: nexus-ontology describe | ask <question> | query <semantic.json> | eval <golden.json> | live-smoke   [--source NAME] [--config FILE] [--choose mention=id] [--json]\n       nexus-ontology detect [dir] | connect --sqlite <file> | --stdb <database> [--host url] [--tables a,b] [--name x] [--project] [--dry-run] | approve <name> | remove <name> [--delete-draft] | sources   [--json]\nwith no config the built-in SYNTHETIC tube-shop demo is used (unless ONTOLOGY_NO_DEMO=1).'); return process.exit(2); };
 
 function show(a: Answer): string {
-  const L: string[] = [`[${a.status}${a.partial ? ', partial' : ''}] ${a.summary}`];
+  const L: string[] = [`[${a.status}${a.partial ? `, partial${a.ignored?.length ? ` — not used: ${a.ignored.join(', ')}` : ''}` : ''}] ${a.summary}`];
   const unreviewed = a.warnings.find((w) => w.startsWith('These definitions were drafted automatically')); if (a.unreviewed || unreviewed) L.push('', `!! UNREVIEWED: ${unreviewed ?? unreviewedWarning('<name>')}`);
   if (a.rows.length) { const cols = a.columns.map((c) => c.name); L.push('', cols.join('\t'), ...a.rows.slice(0, 40).map((r) => cols.map((c) => String(r[c] ?? '')).join('\t'))); }
   if (a.clarifications?.length) for (const c of a.clarifications) L.push('', `? ${c.question}`, ...c.interpretations.map((i) => `   [${i.id}] ${i.label}${i.definition ? '  = ' + i.definition : ''}`), `   re-ask with --choose "${c.mention}=<id>"`);

@@ -8,6 +8,7 @@ import fs2 from "node:fs";
 
 // src/util.ts
 var STOP = /* @__PURE__ */ new Set(["the", "a", "an", "of", "in", "on", "at", "for", "to", "and", "or", "with", "was", "were", "is", "are", "be", "by", "per", "what", "which", "how", "much", "many", "show", "me", "give", "tell", "total", "sum", "all", "that", "those", "these", "this", "than", "from", "it", "our", "we", "did", "do", "does", "any", "have", "has", "had", "there"]);
+var FILLER = /* @__PURE__ */ new Set(["done", "made", "did", "do", "does", "have", "has", "had", "there", "any", "all", "please", "show", "give", "list", "tell", "ever", "so", "far", "now", "currently", "can", "could", "would", "you", "we", "i", "there", "been", "being", "get", "got", "find", "need", "want", "know", "let"]);
 function preprocess(q) {
   return q.toLowerCase().replace(/(\d),(?=\d{3}\b)/g, "$1").replace(/(\d)\s*(?:"|”|″|''|inches|inch)(?![a-z])/g, "$1 in ").replace(/(\d)\s*(?:millimeters?|millimetres?)\b/g, "$1 mm ").replace(/\b(inches|inch)\b/g, "in").replace(/>=/g, " at least ").replace(/<=/g, " at most ").replace(/>/g, " over ").replace(/</g, " under ");
 }
@@ -513,25 +514,26 @@ function joinPath(ont, metricId, extra = []) {
   }
   return { joins: order, unreachable };
 }
-function reachableEntities(ont, metricId) {
+function reachableEntities(ont, metricId, o = {}) {
   const m = ont.metrics[metricId];
   const out = /* @__PURE__ */ new Set([m.base]);
   for (const jn of m.joins ?? []) {
     out.add(ont.joins[jn].from);
     out.add(ont.joins[jn].to);
   }
+  const usable = Object.values(ont.joins ?? {}).filter((j) => !(o.reviewedOnly && j.unreviewed));
   let grew = true;
   while (grew) {
     grew = false;
-    for (const j of Object.values(ont.joins ?? {})) if (out.has(j.from) && !out.has(j.to)) {
+    for (const j of usable) if (out.has(j.from) && !out.has(j.to)) {
       out.add(j.to);
       grew = true;
     }
   }
   return out;
 }
-var reachableDimensions = (ont, metricId) => {
-  const r = reachableEntities(ont, metricId);
+var reachableDimensions = (ont, metricId, o = {}) => {
+  const r = reachableEntities(ont, metricId, o);
   return Object.entries(ont.dimensions).filter(([, d]) => r.has(d.entity)).map(([id]) => id);
 };
 
@@ -709,6 +711,44 @@ function dimWords(ont, id) {
   const d = ont.dimensions[id];
   return [...d.synonyms ?? [], ...d.bands ? [] : [humanize(d.column).replace(/ (in|mm|cm|ft)$/, "")]].map((x) => x.toLowerCase());
 }
+var QTY = /(^|_)(qty|quantity|on_?hand|onhand|amount|stock|balance)($|_)|count_on_hand/i;
+var LOC = /(^|_)(location|bin|warehouse|site|rack|shelf|area)s?($|_)/i;
+function howMuch(ont, countId, q, choices) {
+  const base = ont.metrics[countId].base;
+  const out = {};
+  const qty = Object.entries(ont.dimensions).filter(([, d]) => d.entity === base && d.type === "number" && !/_id$/i.test(d.column) && QTY.test(d.column));
+  const sumOf = (dimId) => {
+    const d = ont.dimensions[dimId];
+    const ms = Object.entries(ont.metrics).filter(([, m]) => m.agg === "sum" && m.base === base && m.expr === `${d.entity}.${d.column}` && !m.joins?.length && !m.where?.length).map(([id]) => id);
+    return ms.find((x) => /_total$/.test(x)) ?? ms[0];
+  };
+  const pick = choices["how much"] ?? choices["metric"];
+  const options = qty.map(([id]) => ({ dim: id, metric: sumOf(id) })).filter((x) => !!x.metric);
+  if (pick && (pick === countId || options.some((o) => o.metric === pick))) {
+    if (pick !== countId) out.metric = pick;
+  } else if (qty.length === 1 && options.length === 1) out.metric = options[0].metric;
+  else if (qty.length === 1) out.unanswerable = `a metric that sums ${base}.${ont.dimensions[qty[0][0]].column} (the one quantity column of ${base}); add a sum metric to the definitions, or ask "how many" for a row count`;
+  else {
+    const others = Object.entries(ont.metrics).filter(([id, m]) => m.agg === "sum" && m.base === base && id !== countId && !options.some((o) => o.metric === id)).map(([id]) => id);
+    const ids = [...options.map((o) => o.metric), ...options.length ? [] : others];
+    out.clarification = {
+      kind: "metric",
+      mention: "how much",
+      question: qty.length ? `"how much" asks for a quantity, and ${base} has ${qty.length} quantity-like columns (${qty.map(([, d]) => d.column).join(", ")}). Which do you want, or do you want the row count?` : `"how much" asks for a quantity, but ${base} has no quantity-like column (qty, quantity, on_hand, amount, stock, balance). Which do you want, or do you want the row count?`,
+      interpretations: [...ids.map((id) => ({ id, label: ont.metrics[id].label ?? humanize(id), definition: metricText(ont, id) })), { id: countId, label: `${ont.metrics[countId].label ?? humanize(countId)} (a row count)`, definition: metricText(ont, countId) }]
+    };
+    return out;
+  }
+  if (/(?<![a-z0-9])where(?![a-z0-9])/.test(q)) {
+    const loc = Object.entries(ont.dimensions).filter(([, d]) => d.entity === base && d.type !== "date" && LOC.test(d.column)).map(([id]) => id);
+    const wpick = choices["where"];
+    if (wpick && loc.includes(wpick)) out.where = { dimension: wpick };
+    else if (loc.length === 1) out.where = { dimension: loc[0] };
+    else if (loc.length > 1) out.where = { clarification: { kind: "dimension", mention: "where", question: `"where" could mean more than one column of ${base}. Group by which?`, interpretations: loc.map((d) => ({ id: d, label: d })) } };
+    else out.where = { note: `"where" was not used: ${base} has no location-like column (location, bin, warehouse, site, rack, shelf, area) to group by` };
+  }
+  return out;
+}
 function resolve(question, ont, linker, opts) {
   const out = { status: "resolved", clarifications: [], missing: [], interpretation: [], definitions: [], ignored: [] };
   const ref = checkRefusal(question, ont);
@@ -774,8 +814,22 @@ function resolve(question, ont, linker, opts) {
     if (!chosen) out.clarifications.push({ kind: "metric", mention, question: `"${mention}" can mean more than one thing here. Which do you want?`, interpretations: tied.map((c) => ({ id: c.id, label: ont.metrics[c.id].label ?? humanize(c.id), definition: metricText(ont, c.id) })) });
   }
   if (!chosen) return { ...out, status: "ambiguous", reason: "ambiguous_metric" };
-  const metricId = chosen.id;
-  const metric = ont.metrics[metricId];
+  let metricId = chosen.id;
+  let metric = ont.metrics[metricId];
+  let whereGroup;
+  if (/(?<![a-z0-9])how much(?![a-z0-9])/.test(s) && !/(?<![a-z0-9])how many(?![a-z0-9])/.test(s) && metric.agg === "count" && !metric.joins?.length) {
+    const hm = howMuch(ont, metricId, s, choices);
+    if (hm.clarification) return { ...out, status: "ambiguous", reason: "ambiguous_how_much", clarifications: [hm.clarification], interpretation: out.interpretation };
+    if (hm.unanswerable) return { ...out, status: "unanswerable", reason: "no_sum_metric", missing: [hm.unanswerable], interpretation: out.interpretation };
+    if (hm.metric) {
+      out.interpretation.push(`"how much" asks for a quantity: ${hm.metric} (${metricText(ont, hm.metric)}) instead of the row count ${metricId} ("how many" would count rows)`);
+      metricId = hm.metric;
+      metric = ont.metrics[metricId];
+    }
+    if (hm.where?.clarification) return { ...out, status: "ambiguous", reason: "ambiguous_where", clarifications: [hm.where.clarification], interpretation: out.interpretation };
+    if (hm.where?.dimension) whereGroup = hm.where.dimension;
+    else if (hm.where?.note) out.interpretation.push(hm.where.note);
+  }
   for (const i of chosen.idx) consume(toks0[i].start, toks0[i].end);
   out.definitions.push({ id: metricId, kind: "metric", definition: metricText(ont, metricId) });
   if (tied.length > 1) out.interpretation.push(`"${mention}" interpreted as metric ${metricId} (your choice)`);
@@ -783,8 +837,20 @@ function resolve(question, ont, linker, opts) {
   if (others.length) out.interpretation.push(`also matched but not used (one metric per question): ${others.map((c) => c.id).join(", ")}`);
   const reach = reachableDimensions(ont, metricId);
   const dimOf = (id) => ont.dimensions[id];
+  const sure = new Set(reachableDimensions(ont, metricId, { reviewedOnly: true }));
+  const prefer = (xs, id) => {
+    const f = xs.filter((x) => sure.has(id(x)));
+    return f.length ? f : xs;
+  };
   const filters = [];
   const groupBy = [];
+  if (whereGroup) {
+    groupBy.push(whereGroup);
+    const wi = s.search(/(?<![a-z0-9])where(?![a-z0-9])/);
+    if (wi >= 0) consume(wi, wi + 5);
+    out.interpretation.push(`"where" -> grouped by ${whereGroup}`);
+    out.definitions.push({ id: whereGroup, kind: "dimension", definition: `${dimOf(whereGroup).entity}.${dimOf(whereGroup).column}` });
+  }
   if (time) {
     if (!metric.time) return { ...out, status: "unanswerable", reason: "no_time_dimension", missing: [`a time dimension for metric ${metricId} (its source has no date column)`], interpretation: out.interpretation };
     time = { ...time, dimension: metric.time };
@@ -835,7 +901,7 @@ function resolve(question, ont, linker, opts) {
     }
     cons.sort((x, y) => x.start - y.start);
   }
-  for (const c of cons) if (c.dimWord) c.dims = numDims.filter((id) => wordsOf.get(id).includes(c.dimWord));
+  for (const c of cons) if (c.dimWord) c.dims = prefer(numDims.filter((id) => wordsOf.get(id).includes(c.dimWord)), (x) => x);
   const unreachableWord = (w) => numDimsAll.find((id) => !numDims.includes(id) && wordsOf.get(id).includes(w));
   for (const [i, c] of cons.entries()) {
     if (c.dims?.length) continue;
@@ -845,7 +911,7 @@ function resolve(question, ont, linker, opts) {
       continue;
     }
     const unitOk = numDims.filter((id) => !c.unit || dimOf(id).unit && UNIT_M[dimOf(id).unit] !== void 0);
-    c.dims = unitOk;
+    c.dims = prefer(unitOk, (x) => x);
   }
   for (const c of cons) {
     const dims = c.dims ?? [];
@@ -896,7 +962,7 @@ function resolve(question, ont, linker, opts) {
       const v = view();
       const re = new RegExp(`(?<![a-z0-9])(?:grouped by|group by|split by|broken down by|broken out by|for each|for every|by each|by|per|each|every)\\s+(${all.map(escRe).join("|")})(?![a-z0-9])`, "g");
       for (const m of v.matchAll(re)) {
-        const hits = gdims.filter((id) => gwords.get(id).includes(m[1]));
+        const hits = prefer(gdims.filter((id) => gwords.get(id).includes(m[1])), (x) => x);
         consume(m.index, m.index + m[0].length);
         let g = hits.length === 1 ? hits[0] : hits.find((d) => d === (choices[m[1]] ?? choices[`by ${m[1]}`]));
         if (!g) {
@@ -921,9 +987,9 @@ function resolve(question, ont, linker, opts) {
       if (win.every((w) => STOP.has(w.t))) continue;
       if (win.some((w, k) => k > 0 && /\S/.test(s.slice(win[k - 1].end, w.start).replace(/[\s\-/,]/g, "")))) continue;
       const text = win.map((w) => w.t).join(" ");
-      let hits = valueDims.flatMap((d) => linker.lookup(d, text).map((cl) => ({ d, cl })));
+      let hits = prefer(valueDims.flatMap((d) => linker.lookup(d, text).map((cl) => ({ d, cl }))), (h) => h.d);
       if (!hits.length) {
-        const part = valueDims.flatMap((d) => linker.lookupPartial(d, text).map((cl) => ({ d, cl })));
+        const part = prefer(valueDims.flatMap((d) => linker.lookupPartial(d, text).map((cl) => ({ d, cl }))), (h) => h.d);
         if (!part.length) continue;
         if (new Set(part.map((h) => h.d)).size === 1) {
           const d = part[0].d;
@@ -960,7 +1026,7 @@ function resolve(question, ont, linker, opts) {
   if (out.clarifications.length) return { ...out, status: "ambiguous", reason: "ambiguous_" + out.clarifications[0].kind };
   const entityWords = new Set(Object.values(ont.entities).flatMap((e) => contentTokens([e.table, ...e.synonyms ?? []].join(" "))));
   const dimWordSet = new Set(Object.keys(ont.dimensions).flatMap((id) => contentTokens(dimWords(ont, id).join(" "))));
-  out.ignored = [...new Set(tokOffsets(view()).map((t) => t.t).filter((t) => !STOP.has(t) && !/^\d/.test(t) && !entityWords.has(stem(t)) && !dimWordSet.has(stem(t)) && !["tube", "tubes", "part", "parts", "cost", "costs"].includes(t)))];
+  out.ignored = [...new Set(tokOffsets(view()).map((t) => t.t).filter((t) => !STOP.has(t) && !/^\d/.test(t) && !FILLER.has(t) && !entityWords.has(stem(t)) && !dimWordSet.has(stem(t)) && !["tube", "tubes", "part", "parts", "cost", "costs"].includes(t)))];
   if (out.ignored.length) out.interpretation.push(`ignored words (not part of any definition): ${out.ignored.join(", ")}`);
   out.query = { metric: metricId, ...filters.length ? { filters } : {}, ...groupBy.length ? { groupBy } : {}, ...time ? { time } : {} };
   return out;
@@ -1352,14 +1418,20 @@ async function execute(ont, plan, source, linker) {
 // src/engine.ts
 var empty = () => ({ columns: [], rows: [], units: {}, explain: [], definitionsUsed: [], interpretation: [], warnings: [] });
 var money = (n) => "$" + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+var fractionDigits = (v) => {
+  const a = Math.abs(v);
+  if (!a || !Number.isFinite(a)) return 2;
+  return Math.min(6, Math.max(2, 2 - Math.floor(Math.log10(a))));
+};
 function formatValue(v, unit) {
   if (v === null) return "no data";
   if (unit === "USD") return money(v);
-  return `${Number.isInteger(v) ? v.toLocaleString("en-US") : v.toLocaleString("en-US", { maximumFractionDigits: 2 })}${unit ? " " + unit : ""}`;
+  return `${Number.isInteger(v) ? v.toLocaleString("en-US") : v.toLocaleString("en-US", { maximumFractionDigits: fractionDigits(v) })}${unit ? " " + unit : ""}`;
 }
 var OntologyEngine = class {
   constructor(o) {
     this.o = o;
+    this.pendingOnce = [...o.onceNotices ?? []];
     this.ontology = o.ontology;
     this.guarded = new GuardedSource(o.source, o.ontology);
     this.linker = new Linker(o.ontology);
@@ -1371,6 +1443,7 @@ var OntologyEngine = class {
   audit = [];
   planner;
   ready;
+  pendingOnce;
   nowOverride;
   /** pin `now` (golden cases carry their own clock); undefined restores the configured one */
   setNow(d) {
@@ -1395,6 +1468,8 @@ var OntologyEngine = class {
       a.warnings = [w, ...a.warnings.filter((x) => x !== w)];
       a.unreviewed = true;
     }
+    const extra = [...this.o.notices ?? [], ...this.pendingOnce.splice(0)];
+    if (extra.length) a.warnings = [...a.warnings, ...extra.filter((x) => !a.warnings.includes(x))];
     const e = { at: (/* @__PURE__ */ new Date()).toISOString(), question, statements: this.guarded.log.slice(before).map((l) => l.sql), rows: a.rows.length, status: a.status };
     this.audit.push(e);
     if (this.o.auditFile) {
@@ -1448,14 +1523,21 @@ var OntologyEngine = class {
     try {
       const plan = await compile(ont, sq, this.guarded, this.linker);
       base.explain = plan.explain;
+      const unrevJoins = [];
       for (const s of plan.steps) if (s.kind === "join") {
         const j = ont.joins[s.join];
-        base.definitionsUsed.push({ id: s.join, kind: "join", definition: `${j.from} -> ${j.to} on ${j.on.map((x) => `${x.left}=${x.right}`).join(",")}${j.asof ? ` as-of ${j.asof.right}` : ""}` });
+        const keys = j.on.map((x) => `${x.left}=${x.right}`).join(",");
+        base.definitionsUsed.push({ id: s.join, kind: "join", definition: `${j.from} -> ${j.to} on ${keys}${j.asof ? ` as-of ${j.asof.right}` : ""}${j.unreviewed ? " (PROPOSED by the draft, UNREVIEWED)" : ""}` });
+        if (j.unreviewed) unrevJoins.push(`${j.from} -> ${j.to} on ${keys}`);
       }
       const bad = validatePlan(ont, plan);
       if (bad.length) return this.record(question, { ...base, status: "refused", reason: "plan_rejected", summary: `Plan rejected: ${bad.join("; ")}` }, before);
       const res = await execute(ont, plan, this.guarded, this.linker);
       base.warnings = [...res.warnings, ...this.linker.problems];
+      if (unrevJoins.length) {
+        base.unreviewedJoins = unrevJoins;
+        base.warnings.unshift(`UNREVIEWED JOIN: this answer uses ${unrevJoins.length === 1 ? "a join" : "joins"} the draft proposed from a shared column and nobody has confirmed (${unrevJoins.join("; ")}). If the key repeats in the joined table the figure can count rows more than once. Check it in the draft and delete the "unreviewed": true line from the join once it is right.`);
+      }
       const gdims = sq.groupBy ?? [];
       const unit = m.unit;
       let groups = res.groups;
@@ -1514,7 +1596,7 @@ var OntologyEngine = class {
       name: ont.name,
       description: ont.description ?? null,
       source: this.o.source.kind,
-      ...this.o.unreviewed ? { sourceName: this.o.unreviewed.source, unreviewed: true, warnings: [unreviewedWarning(this.o.unreviewed.source)] } : {},
+      ...this.o.unreviewed || this.o.notices?.length ? { ...this.o.unreviewed ? { sourceName: this.o.unreviewed.source, unreviewed: true } : {}, warnings: [...this.o.unreviewed ? [unreviewedWarning(this.o.unreviewed.source)] : [], ...this.o.notices ?? []] } : {},
       entities: Object.entries(ont.entities).map(([id, e]) => ({ id, table: e.table, primaryKey: e.primaryKey, description: e.description ?? null })),
       dimensions: Object.entries(ont.dimensions).map(([id, d]) => ({ id, type: d.type, unit: d.unit ?? null, synonyms: d.synonyms ?? [], values: d.values ? Object.keys(d.values.canonical ?? {}) : void 0 })),
       metrics,
@@ -2046,11 +2128,12 @@ async function openEngine(name, cfg = loadConfig(), o = {}) {
   const id = name ?? pickSource(cfg, o.cwd).name;
   const entry = id ? cfg.sources[id] : void 0;
   if (!id || !entry) throw new Error(`unknown data source "${name ?? ""}"; configured: ${Object.keys(cfg.sources).join(", ") || "(none)"}${Object.keys(cfg.sources).length ? "" : " \u2014 connect one with: nexus-ontology connect --sqlite <file> | --stdb <database>"}`);
+  const stale = typeof entry.reviewed === "boolean" && entry.ontology ? await (await import("./setup-7QSBMFWM.js")).refreshStaleDraft(id, entry, { env: o.env ?? process.env, ...o.cwd ? { cwd: o.cwd } : {} }) : {};
   const src = await openSource(entry.source);
   const ontology = entry.ontology ? loadOntology(entry.ontology) : src.ontology;
   if (!ontology) throw new Error(`source "${id}" needs an "ontology" file`);
   const now = entry.now ? new Date(entry.now) : src.now;
-  return new OntologyEngine({ ontology, source: src.source, planner: plannerFromConfig(cfg), ...now ? { now } : {}, ...cfg.auditFile ? { auditFile: cfg.auditFile } : {}, ...entry.reviewed === false ? { unreviewed: { source: id } } : {} });
+  return new OntologyEngine({ ontology, source: src.source, planner: plannerFromConfig(cfg), ...now ? { now } : {}, ...cfg.auditFile ? { auditFile: cfg.auditFile } : {}, ...entry.reviewed === false ? { unreviewed: { source: id } } : {}, ...stale.notice ? { notices: [stale.notice] } : {}, ...stale.once ? { onceNotices: [stale.once] } : {} });
 }
 
 export {
@@ -2097,4 +2180,4 @@ export {
   plannerFromConfig,
   openEngine
 };
-//# sourceMappingURL=chunk-G4CBWKJA.js.map
+//# sourceMappingURL=chunk-VDGI7ZEI.js.map

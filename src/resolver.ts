@@ -10,7 +10,7 @@ import type { Linker } from './linker.js';
 import { reachableDimensions } from './graph.js';
 import { metricText } from './ontology.js';
 import { parseTime } from './time.js';
-import { STOP, contentTokens, preprocess, stem } from './util.js';
+import { FILLER, STOP, contentTokens, preprocess, stem } from './util.js';
 
 export interface Resolution {
   status: 'resolved' | 'ambiguous' | 'unanswerable' | 'refused';
@@ -50,6 +50,41 @@ interface Constraint { start: number; end: number; op: 'gt' | 'gte' | 'lt' | 'lt
 const escRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 function dimWords(ont: Ontology, id: string): string[] { const d = ont.dimensions[id]!; return [...(d.synonyms ?? []), ...(d.bands ? [] : [humanize(d.column).replace(/ (in|mm|cm|ft)$/, '')])].map((x) => x.toLowerCase()); }
+
+
+// ───────────── "how much" ─────────────
+/** a column that holds a quantity on hand / an amount (never a key: `*_id` is excluded) */
+const QTY = /(^|_)(qty|quantity|on_?hand|onhand|amount|stock|balance)($|_)|count_on_hand/i;
+/** a column that says where something is */
+const LOC = /(^|_)(location|bin|warehouse|site|rack|shelf|area)s?($|_)/i;
+interface HowMuch { metric?: string; clarification?: Clarification; unanswerable?: string; where?: { dimension?: string; clarification?: Clarification; note?: string } }
+/** For "how much <entity> …" resolved to the row count `countId`: the sum metric of the ONE quantity-like numeric column of that entity (else the person chooses), and the ONE location-like column when the question also says "where". Exported for tests. */
+export function howMuch(ont: Ontology, countId: string, q: string, choices: Record<string, string>): HowMuch {
+  const base = ont.metrics[countId]!.base; const out: HowMuch = {};
+  const qty = Object.entries(ont.dimensions).filter(([, d]) => d.entity === base && d.type === 'number' && !/_id$/i.test(d.column) && QTY.test(d.column));
+  const sumOf = (dimId: string): string | undefined => { const d = ont.dimensions[dimId]!; const ms = Object.entries(ont.metrics).filter(([, m]) => m.agg === 'sum' && m.base === base && m.expr === `${d.entity}.${d.column}` && !m.joins?.length && !m.where?.length).map(([id]) => id); return ms.find((x) => /_total$/.test(x)) ?? ms[0]; };
+  const pick = choices['how much'] ?? choices['metric'];
+  const options = qty.map(([id]) => ({ dim: id, metric: sumOf(id) })).filter((x): x is { dim: string; metric: string } => !!x.metric);
+  if (pick && (pick === countId || options.some((o) => o.metric === pick))) { if (pick !== countId) out.metric = pick; }
+  else if (qty.length === 1 && options.length === 1) out.metric = options[0]!.metric;
+  else if (qty.length === 1) out.unanswerable = `a metric that sums ${base}.${ont.dimensions[qty[0]![0]]!.column} (the one quantity column of ${base}); add a sum metric to the definitions, or ask "how many" for a row count`;
+  else {
+    const others = Object.entries(ont.metrics).filter(([id, m]) => m.agg === 'sum' && m.base === base && id !== countId && !options.some((o) => o.metric === id)).map(([id]) => id);
+    const ids = [...options.map((o) => o.metric), ...(options.length ? [] : others)];
+    out.clarification = { kind: 'metric', mention: 'how much', question: qty.length ? `"how much" asks for a quantity, and ${base} has ${qty.length} quantity-like columns (${qty.map(([, d]) => d.column).join(', ')}). Which do you want, or do you want the row count?` : `"how much" asks for a quantity, but ${base} has no quantity-like column (qty, quantity, on_hand, amount, stock, balance). Which do you want, or do you want the row count?`,
+      interpretations: [...ids.map((id) => ({ id, label: ont.metrics[id]!.label ?? humanize(id), definition: metricText(ont, id) })), { id: countId, label: `${ont.metrics[countId]!.label ?? humanize(countId)} (a row count)`, definition: metricText(ont, countId) }] };
+    return out;
+  }
+  if (/(?<![a-z0-9])where(?![a-z0-9])/.test(q)) {
+    const loc = Object.entries(ont.dimensions).filter(([, d]) => d.entity === base && d.type !== 'date' && LOC.test(d.column)).map(([id]) => id);
+    const wpick = choices['where'];
+    if (wpick && loc.includes(wpick)) out.where = { dimension: wpick };
+    else if (loc.length === 1) out.where = { dimension: loc[0]! };
+    else if (loc.length > 1) out.where = { clarification: { kind: 'dimension', mention: 'where', question: `"where" could mean more than one column of ${base}. Group by which?`, interpretations: loc.map((d) => ({ id: d, label: d })) } };
+    else out.where = { note: `"where" was not used: ${base} has no location-like column (location, bin, warehouse, site, rack, shelf, area) to group by` };
+  }
+  return out;
+}
 
 // ───────────── the resolver ─────────────
 export function resolve(question: string, ont: Ontology, linker: Linker, opts: ResolveOptions): Resolution {
@@ -92,14 +127,29 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
     if (!chosen) out.clarifications.push({ kind: 'metric', mention, question: `"${mention}" can mean more than one thing here. Which do you want?`, interpretations: tied.map((c) => ({ id: c.id, label: ont.metrics[c.id]!.label ?? humanize(c.id), definition: metricText(ont, c.id) })) });
   }
   if (!chosen) return { ...out, status: 'ambiguous', reason: 'ambiguous_metric' };
-  const metricId = chosen.id; const metric = ont.metrics[metricId]!;
+  let metricId = chosen.id; let metric = ont.metrics[metricId]!;
+  // 2b. "how much <thing> (is in stock) (and where)": a QUANTITY question. "how many <thing>" keeps counting rows; "how much" over a plain row count looks for the one quantity-like column
+  // of that entity and sums it, and "where" groups by the one location-like column. Zero or several candidates is an ambiguity the person settles, never a guess (0.1.2, field report 12-11 / 12-12).
+  let whereGroup: string | undefined;
+  if (/(?<![a-z0-9])how much(?![a-z0-9])/.test(s) && !/(?<![a-z0-9])how many(?![a-z0-9])/.test(s) && metric.agg === 'count' && !metric.joins?.length) {
+    const hm = howMuch(ont, metricId, s, choices);
+    if (hm.clarification) return { ...out, status: 'ambiguous', reason: 'ambiguous_how_much', clarifications: [hm.clarification], interpretation: out.interpretation };
+    if (hm.unanswerable) return { ...out, status: 'unanswerable', reason: 'no_sum_metric', missing: [hm.unanswerable], interpretation: out.interpretation };
+    if (hm.metric) { out.interpretation.push(`"how much" asks for a quantity: ${hm.metric} (${metricText(ont, hm.metric)}) instead of the row count ${metricId} ("how many" would count rows)`); metricId = hm.metric; metric = ont.metrics[metricId]!; }
+    if (hm.where?.clarification) return { ...out, status: 'ambiguous', reason: 'ambiguous_where', clarifications: [hm.where.clarification], interpretation: out.interpretation };
+    if (hm.where?.dimension) whereGroup = hm.where.dimension; else if (hm.where?.note) out.interpretation.push(hm.where.note);
+  }
   for (const i of chosen.idx) consume(toks0[i]!.start, toks0[i]!.end);
   out.definitions.push({ id: metricId, kind: 'metric', definition: metricText(ont, metricId) });
   if (tied.length > 1) out.interpretation.push(`"${mention}" interpreted as metric ${metricId} (your choice)`);
   const others = cands.filter((c) => c.id !== metricId && !tied.some((t) => t.id === c.id)); if (others.length) out.interpretation.push(`also matched but not used (one metric per question): ${others.map((c) => c.id).join(', ')}`);
 
   const reach = reachableDimensions(ont, metricId); const dimOf = (id: string) => ont.dimensions[id]!;
+  // A dimension that is reachable ONLY through a join the draft proposed (unreviewed) must not make a word ambiguous that the metric's own, confirmed side already answers
+  // ("M-TB1" is a machine_id in two tables joined on a shared job_id: the metric's own table wins): the confirmed candidates are used when there are any.
+  const sure = new Set(reachableDimensions(ont, metricId, { reviewedOnly: true })); const prefer = <T>(xs: T[], id: (x: T) => string): T[] => { const f = xs.filter((x) => sure.has(id(x))); return f.length ? f : xs; };
   const filters: SemanticFilter[] = []; const groupBy: string[] = [];
+  if (whereGroup) { groupBy.push(whereGroup); const wi = s.search(/(?<![a-z0-9])where(?![a-z0-9])/); if (wi >= 0) consume(wi, wi + 5); out.interpretation.push(`"where" -> grouped by ${whereGroup}`); out.definitions.push({ id: whereGroup, kind: 'dimension', definition: `${dimOf(whereGroup).entity}.${dimOf(whereGroup).column}` }); }
 
   // 3. time needs a time dimension
   if (time) {
@@ -134,13 +184,13 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
     }
     cons.sort((x, y) => x.start - y.start);
   }
-  for (const c of cons) if (c.dimWord) c.dims = numDims.filter((id) => wordsOf.get(id)!.includes(c.dimWord!));
+  for (const c of cons) if (c.dimWord) c.dims = prefer(numDims.filter((id) => wordsOf.get(id)!.includes(c.dimWord!)), (x) => x);
   const unreachableWord = (w: string): string | undefined => numDimsAll.find((id) => !numDims.includes(id) && wordsOf.get(id)!.includes(w));
   for (const [i, c] of cons.entries()) {
     if (c.dims?.length) continue;
     const nb = [cons[i + 1], cons[i - 1]].find((x) => x?.dims?.length); if (nb) { c.dims = nb.dims; continue; }
     const unitOk = numDims.filter((id) => !c.unit || (dimOf(id).unit && UNIT_M[dimOf(id).unit!] !== undefined));
-    c.dims = unitOk;
+    c.dims = prefer(unitOk, (x) => x);
   }
   for (const c of cons) {
     const dims = c.dims ?? []; const phrase = `${c.word} ${c.a}${c.unit ? ' ' + c.unit : ''}${c.b !== undefined ? ' and ' + c.b : ''}${c.dimWord ? ' ' + c.dimWord : ''}`;
@@ -172,7 +222,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
     if (all.length) {
       const v = view(); const re = new RegExp(`(?<![a-z0-9])(?:grouped by|group by|split by|broken down by|broken out by|for each|for every|by each|by|per|each|every)\\s+(${all.map(escRe).join('|')})(?![a-z0-9])`, 'g');
       for (const m of v.matchAll(re)) {
-        const hits = gdims.filter((id) => gwords.get(id)!.includes(m[1]!)); consume(m.index!, m.index! + m[0].length);
+        const hits = prefer(gdims.filter((id) => gwords.get(id)!.includes(m[1]!)), (x) => x); consume(m.index!, m.index! + m[0].length);
         let g = hits.length === 1 ? hits[0] : hits.find((d) => d === (choices[m[1]!] ?? choices[`by ${m[1]}`]));
         if (!g) { out.clarifications.push({ kind: 'dimension', mention: `by ${m[1]}`, question: `Group by which "${m[1]}"?`, interpretations: hits.map((d) => ({ id: d, label: d })) }); continue; }
         if (!groupBy.includes(g)) { groupBy.push(g); out.interpretation.push(`grouped by ${g}`); out.definitions.push({ id: g, kind: 'dimension', definition: `${dimOf(g).entity}.${dimOf(g).column}` }); }
@@ -189,9 +239,9 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
       const win = toks.slice(i, i + n); if (win.every((w) => STOP.has(w.t))) continue;
       if (win.some((w, k) => k > 0 && /\S/.test(s.slice(win[k - 1]!.end, w.start).replace(/[\s\-/,]/g, '')))) continue;
       const text = win.map((w) => w.t).join(' ');
-      let hits = valueDims.flatMap((d) => linker.lookup(d, text).map((cl) => ({ d, cl })));
+      let hits = prefer(valueDims.flatMap((d) => linker.lookup(d, text).map((cl) => ({ d, cl }))), (h) => h.d);
       if (!hits.length) {   // no spelling EQUALS the words: values that CONTAIN all of them ("304 tube" -> every stock item with 304 and tube in it) — one IN filter when they sit in one dimension
-        const part = valueDims.flatMap((d) => linker.lookupPartial(d, text).map((cl) => ({ d, cl }))); if (!part.length) continue;
+        const part = prefer(valueDims.flatMap((d) => linker.lookupPartial(d, text).map((cl) => ({ d, cl }))), (h) => h.d); if (!part.length) continue;
         if (new Set(part.map((h) => h.d)).size === 1) {
           const d = part[0]!.d; const labels = [...new Set(part.map((h) => h.cl.label))];
           for (let k = i; k < i + n; k++) taken[k] = true; consume(win[0]!.start, win[n - 1]!.end);
@@ -218,7 +268,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
   // 7. what was left over
   const entityWords = new Set(Object.values(ont.entities).flatMap((e) => contentTokens([e.table, ...(e.synonyms ?? [])].join(' '))));
   const dimWordSet = new Set(Object.keys(ont.dimensions).flatMap((id) => contentTokens(dimWords(ont, id).join(' '))));
-  out.ignored = [...new Set(tokOffsets(view()).map((t) => t.t).filter((t) => !STOP.has(t) && !/^\d/.test(t) && !entityWords.has(stem(t)) && !dimWordSet.has(stem(t)) && !['tube', 'tubes', 'part', 'parts', 'cost', 'costs'].includes(t)))];
+  out.ignored = [...new Set(tokOffsets(view()).map((t) => t.t).filter((t) => !STOP.has(t) && !/^\d/.test(t) && !FILLER.has(t) && !entityWords.has(stem(t)) && !dimWordSet.has(stem(t)) && !['tube', 'tubes', 'part', 'parts', 'cost', 'costs'].includes(t)))];
   if (out.ignored.length) out.interpretation.push(`ignored words (not part of any definition): ${out.ignored.join(', ')}`);
   out.query = { metric: metricId, ...(filters.length ? { filters } : {}), ...(groupBy.length ? { groupBy } : {}), ...(time ? { time } : {}) };
   return out;

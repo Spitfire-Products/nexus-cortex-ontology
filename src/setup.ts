@@ -19,6 +19,7 @@ import { OntologyError, loadOntology, validateOntology } from './ontology.js';
 import { SqliteSource, planSqliteOpen, readSqliteHeader, sqliteAvailable } from './sqlite.js';
 import { assertSelectOnly } from './stdb.js';
 import type { DataSource, Ontology } from './types.js';
+import { VERSION } from './version.js';
 
 export type SetupErrorCode = 'bad-argument' | 'bad-path' | 'refused-path' | 'not-sqlite' | 'unsupported' | 'credentials-refused' | 'id-in-use' | 'already-added' | 'too-large' | 'corrupt-config' | 'read-only' | 'not-found' | 'not-a-draft' | 'invalid-draft' | 'draft-exists' | 'source-error' | 'write-failed';
 /** Every failure of this module is one of these: a code to branch on and a message that is ready to show a person. */
@@ -488,6 +489,60 @@ export async function connectSource(o: ConnectOptions): Promise<ConnectResult> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
+// drafts made by an older package version (0.1.2): re-draft an UNREVIEWED one, warn about an APPROVED one, never overwrite a reviewed file
+// ---------------------------------------------------------------------------------------------------------------------------------
+/** Is version `v` (x.y.z, a pre-release tail is ignored) older than `cur`? An absent or unreadable version (a draft made before 0.1.2, which recorded none) is older. */
+export function isOlderVersion(v: string | null | undefined, cur: string = VERSION): boolean {
+  const parse = (x: string): number[] | null => { const m = /^(\d+)\.(\d+)\.(\d+)/.exec(x.trim()); return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null; };
+  const a = v ? parse(v) : null; const b = parse(cur); if (!a) return true; if (!b) return false;
+  for (let i = 0; i < 3; i++) if (a[i]! !== b[i]!) return a[i]! < b[i]!;
+  return false;
+}
+/** The package version recorded in a draft file (`draftedBy`), null when the file has none or cannot be read. */
+export function draftedByOf(file: string): string | null { try { const j = JSON.parse(fs.readFileSync(file, 'utf8')) as { draftedBy?: unknown }; return typeof j.draftedBy === 'string' ? j.draftedBy : null; } catch { return null; } }
+const draftedText = (by: string | null): string => (by ? `version ${by}` : 'an earlier version (the file records none)');
+/** The one line for a draft that predates this package version and must not be overwritten (it was approved, or the package may not write here). */
+export const staleDraftNotice = (name: string, by: string | null): string => `The definitions for "${name}" were drafted by ${draftedText(by)}; this is ${VERSION}. To pick up the new defaults: nexus-ontology remove ${name} --delete-draft, re-run \`nexus-ontology connect …\` (the connect command that registered it; see \`nexus-ontology sources\`), review and approve it again. Until then the old definitions are used as they are.`;
+
+/** Draft an ontology from a live source the way `connect` does (tables, schema, categorical dimensions), without touching the config. */
+export async function draftOntologyFrom(source: DataSource, name: string, only?: readonly string[]): Promise<Ontology> {
+  const all = await source.tables(); const chosen = only?.length ? all.filter((t) => only.includes(t)) : all.filter((t) => !t.startsWith('sqlite_'));
+  if (!chosen.length) throw new Error('the source has no tables to describe');
+  const schema = cleanTable(await schemaFromSource(source, 25, chosen), []);
+  const drafted = introspect(schema, { name }); await markCategoricalDimensions(source, drafted.ontology, drafted.report.reviewNotes);
+  validateOntology(JSON.parse(JSON.stringify(drafted.ontology))); if (!Object.keys(drafted.ontology.entities).length) throw new Error('no table could be described');
+  return drafted.ontology;
+}
+
+export interface StaleDraftResult { /** said on EVERY answer (a warning field; the status is untouched) */ notice?: string; /** said on the first answer only */ once?: string; redrafted?: boolean; backup?: string }
+/**
+ * A source registered by `connect` (its config entry has a `reviewed` flag) whose draft file was written by an older package version (or records none):
+ *  - UNREVIEWED draft: nobody has approved it, so it is re-drafted from the live source (read-only, same code as `connect`) and the previous file is KEPT beside it as
+ *    `<draft>.<version|unversioned>.bak` (a hand edit is never lost). One line says so (`once`). If it cannot be re-drafted (source down, package read-only) the old
+ *    draft stays in use and the line says how to redo it.
+ *  - APPROVED draft: NEVER overwritten (a person reviewed it). A notice (on every answer) says how to pick up the new defaults.
+ * A hand-written source (no `reviewed` flag) or a current draft: nothing happens.
+ */
+export async function refreshStaleDraft(name: string, entry: SourceEntry, o: Common & { open?: (spec: SourceSpec) => Promise<DataSource> } = {}): Promise<StaleDraftResult> {
+  const file = entry.ontology; if (typeof entry.reviewed !== 'boolean' || !file) return {};
+  const by = draftedByOf(file); if (!isOlderVersion(by)) return {};
+  const env = o.env ?? process.env;
+  if (entry.reviewed === true) return { notice: staleDraftNotice(name, by) };
+  if (isReadOnly(env)) return { notice: `The unreviewed draft for "${name}" was made by ${draftedText(by)}; this is ${VERSION}, but the package is read-only here (ONTOLOGY_READONLY), so it was not re-drafted. Run any question from your own terminal (nexus-ontology ask "…") and it is re-drafted, or: nexus-ontology remove ${name} --delete-draft, then connect again.` };
+  let source: DataSource | undefined;
+  try {
+    const old = JSON.parse(fs.readFileSync(file, 'utf8')) as Ontology;
+    source = await (o.open ?? (async (spec) => (await openSource(spec)).source))(entry.source);
+    const ont = await draftOntologyFrom(source, typeof old.name === 'string' && old.name ? old.name : name, entry.source.type === 'stdb' ? entry.source.tables : undefined);
+    const backup = `${file}.${by ?? 'unversioned'}.bak`; fs.copyFileSync(file, backup);
+    writeAtomic(file, ont);
+    return { redrafted: true, backup, once: `The unreviewed draft for "${name}" was made by ${draftedText(by)}; it was re-drafted from the live source with ${VERSION} because it had not been approved (the previous file is kept as ${backup}). Look at the new draft, then: nexus-ontology approve ${name}.` };
+  } catch (e) {
+    return { notice: `The unreviewed draft for "${name}" was made by ${draftedText(by)} and could not be re-drafted now (${(e as Error).message}); the old draft is still in use. To redo it: nexus-ontology remove ${name} --delete-draft, then connect again.` };
+  } finally { try { (source as unknown as { close?: () => void } | undefined)?.close?.(); } catch { /* */ } }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
 // find a source in the config files, approve, remove, list, scope
 // ---------------------------------------------------------------------------------------------------------------------------------
 interface Located { file: string; doc: ConfigDoc; entry: SourceEntry }
@@ -504,7 +559,7 @@ function locate(name: string, o: Common): Located {
 }
 const keyOf = (doc: ConfigDoc, name: string): string => Object.keys(doc.sources ?? {}).find((k) => k === name || k.toLowerCase() === name.toLowerCase()) ?? name;
 
-export interface ApproveSummary { name: string; configFile: string; ontologyFile: string; alreadyApproved: boolean; reviewedAt: string; counts: { entities: number; dimensions: number; metrics: number; joins: number } }
+export interface ApproveSummary { name: string; configFile: string; ontologyFile: string; alreadyApproved: boolean; reviewedAt: string; counts: { entities: number; dimensions: number; metrics: number; joins: number }; /** joins the draft PROPOSED (`unreviewed: true`) that approving leaves marked: answers that use one still say so until the line is deleted */ unreviewedJoins: string[] }
 /** Mark a drafted source as reviewed. The draft file may have been edited first: it is validated again and an invalid one is refused, naming the problems. */
 export async function approveDraft(name: string, o: Common & { now?: Date } = {}): Promise<ApproveSummary> {
   const env = o.env ?? process.env; needWritable(env, 'approve a draft');
@@ -514,13 +569,14 @@ export async function approveDraft(name: string, o: Common & { now?: Date } = {}
   if (!ontFile) throw new SetupError('invalid-draft', `"${key}" has no ontology file configured.`);
   let ont; try { ont = loadOntology(ontFile); } catch (e) { throw new SetupError('invalid-draft', e instanceof OntologyError ? `The ontology file ${ontFile} is not valid, so "${key}" was NOT approved. Fix these and try again:\n - ${e.issues.join('\n - ')}` : `The ontology file ${ontFile} cannot be read (${(e as Error).message}), so "${key}" was NOT approved.`); }
   const counts = { entities: Object.keys(ont.entities).length, dimensions: Object.keys(ont.dimensions).length, metrics: Object.keys(ont.metrics).length, joins: Object.keys(ont.joins ?? {}).length };
-  if (entry.reviewed === true) return { name: key, configFile: file, ontologyFile: ontFile, alreadyApproved: true, reviewedAt: entry.reviewedAt ?? '', counts };
+  const unreviewedJoins = Object.entries(ont.joins ?? {}).filter(([, j]) => j.unreviewed).map(([id]) => id);
+  if (entry.reviewed === true) return { name: key, configFile: file, ontologyFile: ontFile, alreadyApproved: true, reviewedAt: entry.reviewedAt ?? '', counts, unreviewedJoins };
   const at = (o.now ?? new Date()).toISOString();
   await updateConfig(file, (d) => {
     const cur = d.sources?.[key]; if (!cur) throw new SetupError('not-found', `"${key}" is no longer in ${file}.`);
     return { ...d, sources: { ...d.sources, [key]: { ...cur, reviewed: true, reviewedAt: at } } };
   });
-  return { name: key, configFile: file, ontologyFile: ontFile, alreadyApproved: false, reviewedAt: at, counts };
+  return { name: key, configFile: file, ontologyFile: ontFile, alreadyApproved: false, reviewedAt: at, counts, unreviewedJoins };
 }
 
 export interface RemoveSummary { name: string; configFile: string; draftDeleted: boolean; newDefault?: string; remaining: string[] }
@@ -545,6 +601,8 @@ export async function removeSource(name: string, o: Common & { deleteDraft?: boo
 
 export interface SourceListing {
   name: string; kind: string; where: string; reviewed: boolean | null; default: boolean; inScope: boolean; /** every connection is opened read-only: the package has no way to write to a source */ readOnly: true; root?: string; addedAt?: string; ontology?: string;
+  /** the package version that wrote the draft (`connect` drafts only; null = recorded none, i.e. made before 0.1.2) */ draftedBy?: string | null;
+  /** present when the draft predates this package version: what will happen / what to do (a single line) */ definitionsNote?: string;
 }
 export interface SourcesResult { configFile: string | null; demo: boolean; sources: SourceListing[]; scope: { cwd: string; source: string | null; reason: 'directory' | 'default' | 'first' | 'none' }; message: string }
 const whereOf = (s: SourceSpec | undefined): string => (!s ? '?' : s.type === 'sqlite' ? s.path : s.type === 'stdb' ? `${s.database}@${s.host ?? 'https://maincloud.spacetimedb.com'}` : s.type === 'multi' ? `${s.parts?.length ?? 0} parts` : 'built-in demo data');
@@ -557,6 +615,7 @@ export function listSources(o: Common = {}): SourcesResult {
   const sources: SourceListing[] = Object.entries(cfg.sources ?? {}).map(([name, e]) => ({
     name, kind: e.source?.type ?? '?', where: whereOf(e.source), reviewed: typeof e.reviewed === 'boolean' ? e.reviewed : null, default: cfg.default === name, readOnly: true,
     inScope: !!e.root && inside(canon(e.root), here), ...(e.root ? { root: e.root } : {}), ...(e.addedAt ? { addedAt: e.addedAt } : {}), ...(e.ontology ? { ontology: e.ontology } : {}),
+    ...(typeof e.reviewed === 'boolean' && e.ontology ? (() => { const by = draftedByOf(e.ontology); return { draftedBy: by, ...(isOlderVersion(by) ? { definitionsNote: e.reviewed ? staleDraftNotice(name, by) : `The unreviewed draft was made by ${draftedText(by)}; this is ${VERSION}. It is re-drafted from the live source on the next question (the old file is kept as a .bak beside it).` } : {}) }; })() : {}),
   }));
   const demo = !file && !isNoDemo(env);
   const message = !sources.length ? (demo ? 'No data source is configured.' : 'No data source is connected yet.')
@@ -594,12 +653,13 @@ export function formatConnect(s: ConnectSummary): string {
   L.push(s.dryRun ? '  Next: run it again without --dry-run to connect for real.' : `  Next: 1. look at the draft (${s.draftFile})  2. nexus-ontology approve ${s.name}  3. ask: nexus-ontology ask "<question>"   (from the harness: cortex data "<question>")`);
   return L.join('\n');
 }
-export function formatApprove(s: ApproveSummary): string { return s.alreadyApproved ? `"${s.name}" is already approved${s.reviewedAt ? ` (${s.reviewedAt})` : ''}.` : `Approved "${s.name}": ${s.counts.entities} entities, ${s.counts.dimensions} dimensions, ${s.counts.metrics} metrics, ${s.counts.joins} joins from ${s.ontologyFile}. Answers from it are no longer marked unreviewed. Ask with: nexus-ontology ask "<question>"   (from the harness: cortex data "<question>").`; }
+export function formatApprove(s: ApproveSummary): string { return s.alreadyApproved ? `"${s.name}" is already approved${s.reviewedAt ? ` (${s.reviewedAt})` : ''}.` : `Approved "${s.name}": ${s.counts.entities} entities, ${s.counts.dimensions} dimensions, ${s.counts.metrics} metrics, ${s.counts.joins} joins from ${s.ontologyFile}. Answers from it are no longer marked unreviewed.${s.unreviewedJoins.length ? ` ${s.unreviewedJoins.length} proposed join${s.unreviewedJoins.length === 1 ? ' is' : 's are'} still marked "unreviewed" in the draft (${s.unreviewedJoins.join(', ')}): answers that use one say so until you delete its "unreviewed": true line.` : ''} Ask with: nexus-ontology ask "<question>"   (from the harness: cortex data "<question>").`; }
 export function formatRemove(s: RemoveSummary): string { return `Removed "${s.name}" from ${s.configFile}${s.draftDeleted ? ' and deleted its draft file' : ''}. The database itself was not touched.${s.newDefault ? ` The default source is now "${s.newDefault}".` : ''}${s.remaining.length ? '' : ' No sources remain.'}`; }
 export function formatSources(r: SourcesResult): string {
   const flags = (s: SourceListing): string => [s.default ? 'default' : '', s.reviewed === false ? 'UNREVIEWED draft' : s.reviewed === true ? 'reviewed' : 'hand-written (no review state)', 'read-only', s.inScope ? 'in scope here' : ''].filter(Boolean).join(' · ');
   const L = [r.message, ...r.sources.map((s) => `  ${s.default ? '*' : ' '} ${s.name}  ${s.kind}  ${s.where}  [${flags(s)}]`), ...(r.configFile ? [`  config: ${r.configFile}`] : [])];
   if (!r.sources.length || (r.demo && r.sources.length === 1)) L.push('Next: nexus-ontology detect [dir]   to look for databases, then: nexus-ontology connect --sqlite <file> | --stdb <database>   (from the harness: cortex ontology connect …)');
+  for (const s of r.sources.filter((x) => x.definitionsNote)) L.push(`Note: ${s.definitionsNote}`);
   for (const s of r.sources.filter((x) => x.reviewed === false)) L.push(`Next: look at the draft${s.ontology ? ` (${s.ontology})` : ''}, then: nexus-ontology approve ${s.name}   (answers from "${s.name}" say UNREVIEWED until then)`);
   return L.join('\n');
 }

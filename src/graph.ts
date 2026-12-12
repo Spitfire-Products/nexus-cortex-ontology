@@ -23,11 +23,12 @@ export function joinPath(ont: Ontology, metricId: string, extra: Iterable<string
   }
   return { joins: order, unreachable };
 }
-/** every entity a metric can reach (base + declared joins + anything forward-reachable) */
-export function reachableEntities(ont: Ontology, metricId: string): Set<string> {
+/** every entity a metric can reach (base + declared joins + anything forward-reachable). `reviewedOnly`: do not follow a join the draft only PROPOSED (`unreviewed: true`). */
+export function reachableEntities(ont: Ontology, metricId: string, o: { reviewedOnly?: boolean } = {}): Set<string> {
   const m = ont.metrics[metricId]!; const out = new Set<string>([m.base]); for (const jn of m.joins ?? []) { out.add(ont.joins![jn]!.from); out.add(ont.joins![jn]!.to); }
-  let grew = true; while (grew) { grew = false; for (const j of Object.values(ont.joins ?? {})) if (out.has(j.from) && !out.has(j.to)) { out.add(j.to); grew = true; } }
+  const usable = Object.values(ont.joins ?? {}).filter((j) => !(o.reviewedOnly && j.unreviewed));
+  let grew = true; while (grew) { grew = false; for (const j of usable) if (out.has(j.from) && !out.has(j.to)) { out.add(j.to); grew = true; } }
   return out;
 }
 /** dimensions usable with a metric = those whose entity is reachable */
-export const reachableDimensions = (ont: Ontology, metricId: string): string[] => { const r = reachableEntities(ont, metricId); return Object.entries(ont.dimensions).filter(([, d]) => r.has(d.entity)).map(([id]) => id); };
+export const reachableDimensions = (ont: Ontology, metricId: string, o: { reviewedOnly?: boolean } = {}): string[] => { const r = reachableEntities(ont, metricId, o); return Object.entries(ont.dimensions).filter(([, d]) => r.has(d.entity)).map(([id]) => id); };

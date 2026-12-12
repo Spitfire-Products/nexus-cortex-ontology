@@ -1,6 +1,5 @@
 import {
   SetupError,
-  VERSION,
   approveDraft,
   connectSource,
   detectSources,
@@ -10,12 +9,15 @@ import {
   formatRemove,
   isReadOnly,
   removeSource
-} from "./chunk-WRSEVEIW.js";
+} from "./chunk-Y4NOKLTM.js";
+import {
+  VERSION
+} from "./chunk-6MO6D5RI.js";
 import {
   loadConfig,
   openEngine,
   pickSource
-} from "./chunk-G4CBWKJA.js";
+} from "./chunk-VDGI7ZEI.js";
 
 // src/mcp.ts
 import fs from "node:fs";
@@ -169,4 +171,4 @@ function createOntologyMCP(cfg, open, opts = {}) {
 export {
   createOntologyMCP
 };
-//# sourceMappingURL=chunk-4NXIAVDW.js.map
+//# sourceMappingURL=chunk-DW3EULVT.js.map

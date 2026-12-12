@@ -7,7 +7,7 @@ import {
 } from "./chunk-VZLALH5B.js";
 import {
   createOntologyMCP
-} from "./chunk-4NXIAVDW.js";
+} from "./chunk-DW3EULVT.js";
 import {
   CATEGORICAL_MAX_VALUES,
   DETECT_MAX_DEPTH,
@@ -20,18 +20,27 @@ import {
   connectSource,
   describeScope,
   detectSources,
+  draftOntologyFrom,
+  draftedByOf,
   formatApprove,
   formatConnect,
   formatDetect,
   formatRemove,
   formatSources,
+  isOlderVersion,
   isReadOnly,
   listSources,
   markCategoricalDimensions,
+  refreshStaleDraft,
   removeSource,
+  staleDraftNotice,
   validateDbFile,
   validateDir
-} from "./chunk-WRSEVEIW.js";
+} from "./chunk-Y4NOKLTM.js";
+import {
+  introspect,
+  schemaFromSource
+} from "./chunk-6MO6D5RI.js";
 import {
   FIXTURE_NOW,
   GuardedSource,
@@ -74,11 +83,7 @@ import {
   validateOntology,
   validatePlan,
   validateSemanticQuery
-} from "./chunk-G4CBWKJA.js";
-import {
-  introspect,
-  schemaFromSource
-} from "./chunk-HJIJCA43.js";
+} from "./chunk-VDGI7ZEI.js";
 export {
   CATEGORICAL_MAX_VALUES,
   DETECT_MAX_DEPTH,
@@ -115,6 +120,8 @@ export {
   decodeValue,
   describeScope,
   detectSources,
+  draftOntologyFrom,
+  draftedByOf,
   execute,
   formatApprove,
   formatConnect,
@@ -126,6 +133,7 @@ export {
   formatValue,
   introspect,
   isNoDemo,
+  isOlderVersion,
   isReadOnly,
   listSources,
   loadConfig,
@@ -140,11 +148,13 @@ export {
   planSqliteOpen,
   readCliToken,
   readSqliteHeader,
+  refreshStaleDraft,
   removeSource,
   resolve,
   runEval,
   schemaFromSource,
   sqliteAvailable,
+  staleDraftNotice,
   unreviewedWarning,
   validateDbFile,
   validateDir,

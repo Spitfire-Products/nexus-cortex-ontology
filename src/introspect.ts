@@ -2,6 +2,7 @@
 // Copyright (c) 2025-2026 Spitfire Products. See LICENSE and LICENSE-COMMERCIAL.md.
 /** Draft an ontology from a schema (tables, columns, optional types): the part a person used to write by hand. Deterministic heuristics, every guess listed in the report for review. The draft always passes validateOntology. */
 import type { DataSource, Dimension, Metric, Ontology, JoinDef } from './types.js';
+import { VERSION } from './version.js';
 
 export interface SchemaColumn { name: string; type?: string; }
 export interface SchemaTable { name: string; columns: SchemaColumn[]; primaryKey?: string; }
@@ -13,7 +14,7 @@ const SECRET = /(token|secret|password|passwd|credential|api_?key|private_?key|s
 /** a column or key name that looks like a credential (introspect excludes it from the ontology; setup never samples its values) */
 export const isSecretName = (name: string): boolean => SECRET.test(name);
 const UNITS: Array<[RegExp, string]> = [[/_in$/, 'in'], [/_ft$/, 'ft'], [/_mm$/, 'mm'], [/_cm$/, 'cm'], [/_m$/, 'm'], [/_lb$|_lbs$/, 'lb'], [/_kg$/, 'kg'], [/_hours?$|_hrs?$/, 'h'], [/_min$|_minutes$/, 'min'], [/_pct$|_percent$/, '%'], [/_usd$/, 'USD']];
-const SUMMABLE = /(qty|quantity|count|cost|price|amount|total|hours?|hrs|length|weight|pieces|units|minutes|spend|revenue|value)/i;
+const SUMMABLE = /(qty|quantity|count|cost|price|amount|total|hours?|hrs|length|weight|pieces|units|minutes|spend|revenue|value|on_?hand|stock|balance)/i;
 const RATE = /(_per_|^per_|(^|_)(rate|price|unit_cost|ratio|percent|pct|margin|factor)($|_))/i;
 const EPOCH = /(^|_)(at|ts|timestamp|time|date|created|updated|seen|started|ended|occurred|effective|recorded)(_ms)?$|_at$|_ms$/i;
 const words = (s: string): string[] => s.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[_\s]+/).filter(Boolean);
@@ -96,10 +97,27 @@ export function introspect(schema: SchemaInfo, opts: IntrospectOptions = {}): { 
   { // two or more tables share an `x_id` column but no entity is named x: say why no join was drafted (the reader may expect one)
     const owners = new Map<string, string[]>();
     for (const t of schema.tables) { if (!idOf.get(t.name)) continue; for (const c of t.columns) { if (!/_id$/.test(c.name) || SECRET.test(c.name)) continue; if (Object.values(joins).some((j) => j.from === idOf.get(t.name) && j.on.some((o) => o.left === c.name))) continue; owners.set(c.name, [...(owners.get(c.name) ?? []), t.name]); } }
-    for (const [col, ts] of owners) if (ts.length > 1) notes.push(`${col} appears in ${ts.join(', ')} but no entity is named ${col.replace(/_id$/, '')}, so no join was drafted between them: if they describe the same thing, add a join (or an entity for ${col.replace(/_id$/, '')}) in the draft.`);
+    for (const [col, ts] of owners) {
+      if (ts.length < 2) continue;
+      const ents2 = ts.map((tn) => idOf.get(tn)!);
+      const linked = (a: string, b: string): boolean => Object.values(joins).some((j) => (j.from === a && j.to === b) || (j.from === b && j.to === a));   // a declared relationship in either direction (or one proposed a moment ago)
+      // 0.1.2: propose the join, marked unreviewed (a person reading the draft had no join for an obvious shared key). Both directions (joins are followed forward only).
+      // At most 4 tables per shared column (12 joins): beyond that a note only, the draft stays reviewable. An answer that uses such a join says so.
+      if (ts.length <= 4) {
+        const added: string[] = [];
+        for (const a of ents2) for (const b of ents2) {
+          if (a === b || Object.values(joins).some((j) => j.from === a && j.to === b)) continue;
+          if (linked(a, b) && !Object.values(joins).some((j) => j.unreviewed && j.from === b && j.to === a)) continue;   // only our own proposal in the other direction may be mirrored
+          joins[`${a}_to_${b}`] = { from: a, to: b, on: [{ left: col, right: col }], unreviewed: true, description: `PROPOSED, UNREVIEWED: ${a} and ${b} both have a column ${col}, so they are joined on it. Check that ${col} means the same thing in both tables and that ${b}.${col} is not repeated (a repeated key counts the ${a} figures more than once). When it is right, delete the line "unreviewed": true from this join.` };
+          added.push(`${a}->${b}`);
+        }
+        if (added.length) { notes.push(`${col} appears in ${ts.join(', ')} but no entity is named ${col.replace(/_id$/, '')}: ${added.length} join${added.length === 1 ? '' : 's'} PROPOSED on it (${added.join(', ')}), marked "unreviewed": true — answers that use one say so. Check the key means the same thing in both tables, then delete the "unreviewed" line in the draft.`); continue; }
+      }
+      notes.push(`${col} appears in ${ts.join(', ')} but no entity is named ${col.replace(/_id$/, '')}, so no join was drafted between them: if they describe the same thing, add a join (or an entity for ${col.replace(/_id$/, '')}) in the draft.`);
+    }
   }
   void byEntity;
-  const ontology: Ontology = { version: 1, name: opts.name ?? 'draft', ...(opts.description ? { description: opts.description } : { description: 'DRAFT generated by nexus-ontology introspect — review every guess listed in the report before relying on it.' }), entities: ents, ...(Object.keys(joins).length ? { joins } : {}), dimensions: dims, metrics: mets, governance: { ...(excludeTables.length ? { excludeTables } : {}), excludeColumns: exclude, maxRows: 100000, timeoutMs: 30000 } };
+  const ontology: Ontology = { version: 1, draftedBy: VERSION, name: opts.name ?? 'draft', ...(opts.description ? { description: opts.description } : { description: 'DRAFT generated by nexus-ontology introspect — review every guess listed in the report before relying on it.' }), entities: ents, ...(Object.keys(joins).length ? { joins } : {}), dimensions: dims, metrics: mets, governance: { ...(excludeTables.length ? { excludeTables } : {}), excludeColumns: exclude, maxRows: 100000, timeoutMs: 30000 } };
   return { ontology, report: { tables: schema.tables.length, entities: Object.keys(ents).length, dimensions: Object.keys(dims).length, metrics: Object.keys(mets).length, joins: Object.keys(joins).length, excludedColumns: exclude.length, skippedTables: skipped, reviewNotes: notes } };
 }
 

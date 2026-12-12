@@ -32,7 +32,7 @@ describe.runIf(sqlite)('draft quality and honest answers', () => {
   it('connect: column counts are labelled, and the note says why no join was drafted for a shared job_id', async () => {
     const dry = await connectSource({ kind: 'sqlite', path: db, env, cwd: dir, dryRun: true }); const t = formatConnect(dry);
     expect(t).toMatch(/sf_bends \(7 columns\)/); expect(t).not.toMatch(/sf_bends \(7\)[,\n]/);
-    const joinNote = dry.reviewNotes.find((n) => /job_id/.test(n) && /no join/i.test(n)); expect(joinNote).toMatch(/sf_bends, sf_setups/); expect(joinNote).toMatch(/add a join/i);
+    const joinNote = dry.reviewNotes.find((n) => /job_id/.test(n) && /PROPOSED/.test(n)); expect(joinNote).toMatch(/sf_bends, sf_setups/); expect(joinNote).toMatch(/"unreviewed": true/);   // 0.1.2: the join is proposed (it used to be only explained)
   });
   it('numeric measures get average / minimum / maximum metrics', async () => {
     const s = await connectSource({ kind: 'sqlite', path: db, env, cwd: dir, name: 'plant' }); const ont = JSON.parse(fs.readFileSync(s.draftFile, 'utf8'));
@@ -50,8 +50,8 @@ describe.runIf(sqlite)('draft quality and honest answers', () => {
     const m = await ask('total setup minutes for J103'); expect(m.status).toBe('ok'); expect(Number(Object.values(m.rows[0]!)[0])).toBe(10 + 30 + 50 + 70 + 90);
   });
   it('a word that is dropped makes the answer PARTIAL, named, with the words — it is no longer a plain [ok]', async () => {
-    const a = await ask('How many bends were done on M-TB1?'); expect(a.status).toBe('ok'); expect(a.rows[0]!['bend_count']).toBe(25); expect(a.partial).toBe(true); expect(a.ignored).toContain('done'); expect(a.ignored).not.toContain('tb1');
-    expect(a.warnings.join(' ')).toMatch(/not used by any definition: done/); const clean = await ask('How many bends on M-TB1?'); expect(clean.partial).toBeUndefined();
+    const a = await ask('How many bends were stamped on M-TB1?'); expect(a.status).toBe('ok'); expect(a.rows[0]!['bend_count']).toBe(25); expect(a.partial).toBe(true); expect(a.ignored).toContain('stamped'); expect(a.ignored).not.toContain('tb1');
+    expect(a.warnings.join(' ')).toMatch(/not used by any definition: stamped/); const clean = await ask('How many bends on M-TB1?'); expect(clean.partial).toBeUndefined();
   });
   it('a partial value ("304 tube") matches every stock item containing those words, as one IN filter', async () => {
     const a = await ask('How many stock items are 304 tube?'); expect(a.status).toBe('ok'); expect(a.rows[0]!['stock_count']).toBe(2); expect(a.interpretation.join(' ')).toMatch(/"304 tube" -> stock\.item/); expect(a.interpretation.join(' ')).toMatch(/containing/);

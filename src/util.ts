@@ -5,6 +5,9 @@ import type { Row, WhereClause } from './types.js';
 
 export const STOP = new Set(['the', 'a', 'an', 'of', 'in', 'on', 'at', 'for', 'to', 'and', 'or', 'with', 'was', 'were', 'is', 'are', 'be', 'by', 'per', 'what', 'which', 'how', 'much', 'many', 'show', 'me', 'give', 'tell', 'total', 'sum', 'all', 'that', 'those', 'these', 'this', 'than', 'from', 'it', 'our', 'we', 'did', 'do', 'does', 'any', 'have', 'has', 'had', 'there']);
 
+/** Plain filler words that are neither a filter nor part of a definition: never reported as "ignored" (0.1.2: `[ok, partial — not used: done]` on "how many bends were done" had no filter to lose). */
+export const FILLER = new Set(['done', 'made', 'did', 'do', 'does', 'have', 'has', 'had', 'there', 'any', 'all', 'please', 'show', 'give', 'list', 'tell', 'ever', 'so', 'far', 'now', 'currently', 'can', 'could', 'would', 'you', 'we', 'i', 'there', 'been', 'being', 'get', 'got', 'find', 'need', 'want', 'know', 'let']);
+
 /** "2\"" -> "2 in", "inches" -> "in", thousands separators out. Lower-cased. */
 export function preprocess(q: string): string {
   return q.toLowerCase().replace(/(\d),(?=\d{3}\b)/g, '$1').replace(/(\d)\s*(?:"|”|″|''|inches|inch)(?![a-z])/g, '$1 in ').replace(/(\d)\s*(?:millimeters?|millimetres?)\b/g, '$1 mm ').replace(/\b(inches|inch)\b/g, 'in').replace(/>=/g, ' at least ').replace(/<=/g, ' at most ').replace(/>/g, ' over ').replace(/</g, ' under ');
