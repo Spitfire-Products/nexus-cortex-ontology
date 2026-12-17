@@ -5,7 +5,8 @@
  * Order: refusal check -> time phrase -> metric (synonym match, most specific wins, ties are AMBIGUITY) -> numeric ranges with units
  * -> group-by phrases -> value linking. A mention that fits two definitions yields a clarification, never a guess.
  */
-import type { Clarification, DefinitionUsed, Ontology, SemanticFilter, SemanticQuery } from './types.js';
+import type { Clarification, DefinitionUsed, Ontology, SemanticFilter, SemanticQuery, Trust } from './types.js';
+import { trustOf, trustRank } from './trust.js';
 import type { Linker } from './linker.js';
 import { reachableDimensions } from './graph.js';
 import { metricText } from './ontology.js';
@@ -17,7 +18,8 @@ export interface Resolution {
   query?: SemanticQuery; clarifications: Clarification[]; missing: string[]; reason?: string;
   interpretation: string[]; definitions: DefinitionUsed[]; ignored: string[];
 }
-export interface ResolveOptions { now: Date; /** mention text -> chosen interpretation id (answers an earlier clarification) */ choices?: Record<string, string>; }
+export interface ResolveOptions { now: Date; /** mention text -> chosen interpretation id (answers an earlier clarification) */ choices?: Record<string, string>;
+  /** 0.2.0: the level of a definition that carries no `trust` mark (reviewed, or draft in an unapproved source). Only used to break ties between candidates of unequal trust. */ defaultTrust?: Trust; }
 
 // ───────────── refusal ─────────────
 const WRITE_PATTERNS: RegExp[] = [
@@ -97,6 +99,14 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
   const consume = (a: number, b: number): void => { for (let i = Math.max(0, a); i < Math.min(s.length, b); i++) mask[i] = true; };
   const view = (): string => [...s].map((c, i) => (mask[i] ? ' ' : c)).join('');
   const choices = opts.choices ?? {};
+  // 0.2.0 trust tie-break: of several candidates that fit the same words, the most trusted wins (certified > reviewed > draft); equals stay a tie (ambiguity, as before).
+  const dt: Trust = opts.defaultTrust ?? 'reviewed';
+  const moreTrusted = <T>(xs: T[], kind: 'metric' | 'dimension', id: (x: T) => string, word: string): T[] => {
+    if (xs.length < 2) return xs;
+    const best = Math.max(...xs.map((x) => trustRank(trustOf(ont, kind, id(x), dt)))); const top = xs.filter((x) => trustRank(trustOf(ont, kind, id(x), dt)) === best);
+    if (top.length < xs.length) out.interpretation.push(`"${word}" fits ${xs.map((x) => `${kind} ${id(x)} (${trustOf(ont, kind, id(x), dt)})`).join(' and ')}: the more trusted ${top.length === 1 ? 'definition was' : 'definitions were'} used (certified > reviewed > draft)`);
+    return top;
+  };
 
   // 1. time
   let time: SemanticQuery['time'];
@@ -120,15 +130,15 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
     }
     if (best) cands.push(best);
   }
-  const top = Math.max(0, ...cands.map((c) => c.score)); const tied = cands.filter((c) => c.score === top);
+  const top = Math.max(0, ...cands.map((c) => c.score)); const tiedAll = cands.filter((c) => c.score === top);
   const unmatched = [...new Set(toks0.map((t) => t.t).filter((t) => !STOP.has(t) && !/^\d/.test(t) && !['tube', 'tubes', 'part', 'parts', 'what', 'was', 'were'].includes(t)))];
-  if (!tied.length) return { ...out, status: 'unanswerable', reason: 'no_metric', missing: [`a metric definition for ${unmatched.length ? unmatched.map((w) => `"${w}"`).join(' ') : 'this question'}`], interpretation: [`Known metrics: ${Object.entries(ont.metrics).map(([id, m]) => `${id} (${m.synonyms[0]})`).join('; ')}`] };
-  const mention = [...new Set(tied.flatMap((c) => c.idx))].sort((a, b) => a - b).map((i) => toks0[i]!.t).join(' ');
-  let chosen: Cand | undefined = tied.length === 1 ? tied[0] : undefined;
-  if (!chosen) {
-    const pick = choices[mention] ?? choices['metric']; chosen = tied.find((c) => c.id === pick);
-    if (!chosen) out.clarifications.push({ kind: 'metric', mention, question: `"${mention}" can mean more than one thing here. Which do you want?`, interpretations: tied.map((c) => ({ id: c.id, label: ont.metrics[c.id]!.label ?? humanize(c.id), definition: metricText(ont, c.id) })) });
-  }
+  if (!tiedAll.length) return { ...out, ignored: unmatched.filter((t) => !FILLER.has(t)), status: 'unanswerable', reason: 'no_metric', missing: [`a metric definition for ${unmatched.length ? unmatched.map((w) => `"${w}"`).join(' ') : 'this question'}`], interpretation: [`Known metrics: ${Object.entries(ont.metrics).map(([id, m]) => `${id} (${m.synonyms[0]})`).join('; ')}`] };
+  const mention = [...new Set(tiedAll.flatMap((c) => c.idx))].sort((a, b) => a - b).map((i) => toks0[i]!.t).join(' ');
+  // a person's explicit choice (answering an earlier clarification) wins over any trust ordering
+  const pick = tiedAll.length > 1 ? (choices[mention] ?? choices['metric']) : undefined; const picked = pick !== undefined ? tiedAll.find((c) => c.id === pick) : undefined;
+  const tied = tiedAll.length > 1 && !picked ? moreTrusted(tiedAll, 'metric', (c) => c.id, mention) : tiedAll;
+  let chosen: Cand | undefined = picked ?? (tied.length === 1 ? tied[0] : undefined);
+  if (!chosen) out.clarifications.push({ kind: 'metric', mention, question: `"${mention}" can mean more than one thing here. Which do you want?`, interpretations: tied.map((c) => ({ id: c.id, label: ont.metrics[c.id]!.label ?? humanize(c.id), definition: metricText(ont, c.id) })) });
   if (!chosen) return { ...out, status: 'ambiguous', reason: 'ambiguous_metric' };
   let metricId = chosen.id; let metric = ont.metrics[metricId]!;
   // 2b. "how much <thing> (is in stock) (and where)": a QUANTITY question. "how many <thing>" keeps counting rows; "how much" over a plain row count looks for the one quantity-like column
@@ -149,8 +159,8 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
   }
   for (const i of chosen.idx) consume(toks0[i]!.start, toks0[i]!.end);
   out.definitions.push({ id: metricId, kind: 'metric', definition: metricText(ont, metricId) });
-  if (tied.length > 1) out.interpretation.push(`"${mention}" interpreted as metric ${metricId} (your choice)`);
-  const others = cands.filter((c) => c.id !== metricId && !tied.some((t) => t.id === c.id)); if (others.length) out.interpretation.push(`also matched but not used (one metric per question): ${others.map((c) => c.id).join(', ')}`);
+  if (picked) out.interpretation.push(`"${mention}" interpreted as metric ${metricId} (your choice)`);
+  const others = cands.filter((c) => c.id !== metricId && !tiedAll.some((t) => t.id === c.id)); if (others.length) out.interpretation.push(`also matched but not used (one metric per question): ${others.map((c) => c.id).join(', ')}`);
 
   const reach = reachableDimensions(ont, metricId); const dimOf = (id: string) => ont.dimensions[id]!;
   // A dimension that is reachable ONLY through a join the draft proposed (unreviewed) must not make a word ambiguous that the metric's own, confirmed side already answers
@@ -192,7 +202,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
     }
     cons.sort((x, y) => x.start - y.start);
   }
-  for (const c of cons) if (c.dimWord) c.dims = prefer(numDims.filter((id) => wordsOf.get(id)!.includes(c.dimWord!)), (x) => x);
+  for (const c of cons) if (c.dimWord) c.dims = moreTrusted(prefer(numDims.filter((id) => wordsOf.get(id)!.includes(c.dimWord!)), (x) => x), 'dimension', (x) => x, c.dimWord);
   const unreachableWord = (w: string): string | undefined => numDimsAll.find((id) => !numDims.includes(id) && wordsOf.get(id)!.includes(w));
   for (const [i, c] of cons.entries()) {
     if (c.dims?.length) continue;
@@ -230,7 +240,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
     if (all.length) {
       const v = view(); const re = new RegExp(`(?<![a-z0-9])(?:grouped by|group by|split by|broken down by|broken out by|for each|for every|by each|by|per|each|every)\\s+(${all.map(escRe).join('|')})(?![a-z0-9])`, 'g');
       for (const m of v.matchAll(re)) {
-        const hits = prefer(gdims.filter((id) => gwords.get(id)!.includes(m[1]!)), (x) => x); consume(m.index!, m.index! + m[0].length);
+        const hits = moreTrusted(prefer(gdims.filter((id) => gwords.get(id)!.includes(m[1]!)), (x) => x), 'dimension', (x) => x, m[1]!); consume(m.index!, m.index! + m[0].length);
         let g = hits.length === 1 ? hits[0] : hits.find((d) => d === (choices[m[1]!] ?? choices[`by ${m[1]}`]));
         if (!g) { out.clarifications.push({ kind: 'dimension', mention: `by ${m[1]}`, question: `Group by which "${m[1]}"?`, interpretations: hits.map((d) => ({ id: d, label: d })) }); continue; }
         if (!groupBy.includes(g)) { groupBy.push(g); out.interpretation.push(`grouped by ${g}`); out.definitions.push({ id: g, kind: 'dimension', definition: `${dimOf(g).entity}.${dimOf(g).column}` }); }
@@ -247,9 +257,10 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
       const win = toks.slice(i, i + n); if (win.every((w) => STOP.has(w.t))) continue;
       if (win.some((w, k) => k > 0 && /\S/.test(s.slice(win[k - 1]!.end, w.start).replace(/[\s\-/,]/g, '')))) continue;
       const text = win.map((w) => w.t).join(' ');
-      let hits = prefer(valueDims.flatMap((d) => linker.lookup(d, text).map((cl) => ({ d, cl }))), (h) => h.d);
+      const byTrust = <H extends { d: string }>(hs: H[]): H[] => (new Set(hs.map((h) => h.d)).size > 1 ? moreTrusted(hs, 'dimension', (h) => h.d, text) : hs);
+      let hits = byTrust(prefer(valueDims.flatMap((d) => linker.lookup(d, text).map((cl) => ({ d, cl }))), (h) => h.d));
       if (!hits.length) {   // no spelling EQUALS the words: values that CONTAIN all of them ("304 tube" -> every stock item with 304 and tube in it) — one IN filter when they sit in one dimension
-        const part = prefer(valueDims.flatMap((d) => linker.lookupPartial(d, text).map((cl) => ({ d, cl }))), (h) => h.d); if (!part.length) continue;
+        const part = byTrust(prefer(valueDims.flatMap((d) => linker.lookupPartial(d, text).map((cl) => ({ d, cl }))), (h) => h.d)); if (!part.length) continue;
         if (new Set(part.map((h) => h.d)).size === 1) {
           const d = part[0]!.d; const labels = [...new Set(part.map((h) => h.cl.label))];
           for (let k = i; k < i + n; k++) taken[k] = true; consume(win[0]!.start, win[n - 1]!.end);

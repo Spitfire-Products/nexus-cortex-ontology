@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Spitfire-Commercial
 // Copyright (c) 2025-2026 Spitfire Products. See LICENSE and LICENSE-COMMERCIAL.md.
 /** The query path: resolve -> plan -> compile+validate -> execute -> answer. Every step is code except the optional ModelPlanner call. */
-import fs from 'node:fs';
-import type { Answer, Clarification, DataSource, DefinitionUsed, Ontology, Row, SemanticQuery } from './types.js';
+import type { Answer, AnswerSources, Clarification, DataSource, DefinitionUsed, Ontology, Row, SemanticQuery, Trust } from './types.js';
 import { GuardedSource } from './source.js';
 import { Linker } from './linker.js';
 import { resolve, type Resolution } from './resolver.js';
@@ -11,6 +10,8 @@ import { PlanRefusal, compile, validatePlan } from './compiler.js';
 import { execute } from './executor.js';
 import { metricText } from './ontology.js';
 import { unreviewedWarning } from './util.js';
+import { appendJsonl, canonicalJson, ontologyHash, ontologyRevision, resultHashOf, sha256, sourcesOfLog, sourcesOfPlan } from './lineage.js';
+import { defaultTrust, lowestTrust, trustOf } from './trust.js';
 
 export interface EngineOptions { ontology: Ontology; source: DataSource; planner?: Planner; now?: Date | (() => Date); /** JSONL audit trail (question, statements, row count) */ auditFile?: string;
   /** the source's ontology is an unapproved auto-draft: every answer (and describe) carries the unreviewed warning. Absent = behaves exactly as before. */
@@ -18,8 +19,22 @@ export interface EngineOptions { ontology: Ontology; source: DataSource; planner
   /** sentences added to the `warnings` of EVERY answer (and of describe()); a warning, never a change of status. Example: "definitions were drafted by 0.1.0 …" for an approved draft that predates the package. */
   notices?: string[];
   /** sentences added to the warnings of the FIRST answer only (e.g. "an unreviewed draft was re-drafted automatically …"). */
-  onceNotices?: string[]; }
-export interface AuditEntry { at: string; question: string | null; statements: string[]; rows: number; status: Answer['status']; }
+  onceNotices?: string[];
+  /** 0.2.0: the source's name (written into every audit entry, so a shared audit file can be told apart per source) */ sourceName?: string; }
+/**
+ * One line of the audit file. 0.1.x wrote `{at, question, statements, rows, status}`; 0.2.0 adds what a replay and `learn` need. Every new field is optional so old lines still read.
+ */
+export interface AuditEntry {
+  at: string; question: string | null; statements: string[]; rows: number; status: Answer['status'];
+  /** 0.2.0 */ id?: string; source?: string; kind?: 'ask' | 'query';
+  /** the `choices` the question was asked with */ choices?: Record<string, string>;
+  /** the engine clock the question was resolved against (ISO), so "last quarter" replays the same */ now?: string;
+  /** the semantic query that ran (for `query` lines, and the resolved one for `ask` lines) */ semanticQuery?: SemanticQuery;
+  ontologyRevision?: number; ontologyHash?: string; trust?: Trust;
+  /** sha-256 of the status + columns + rows: lets `replay` say whether the result is the same without storing the figures */ resultHash?: string;
+  /** words of the question no definition used (partial answers) or that matched no metric (unanswerable) */ ignored?: string[]; reason?: string; missing?: string[];
+  /** a metric the question was ambiguous between, and the interpretations offered */ ambiguousBetween?: string[];
+}
 
 const empty = (): Pick<Answer, 'columns' | 'rows' | 'units' | 'explain' | 'definitionsUsed' | 'interpretation' | 'warnings'> => ({ columns: [], rows: [], units: {}, explain: [], definitionsUsed: [], interpretation: [], warnings: [] });
 const money = (n: number): string => '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -32,9 +47,12 @@ export function formatValue(v: number | null, unit?: string): string {
 
 export class OntologyEngine {
   readonly ontology: Ontology; readonly guarded: GuardedSource; readonly linker: Linker; readonly audit: AuditEntry[] = [];
+  /** 0.2.0: the revision and the content hash of the definitions this engine answers from */ readonly revision: number; readonly hash: string;
+  /** 0.2.0: what a definition with no `trust` mark counts as here: draft in an unapproved source, reviewed otherwise */ readonly fallbackTrust: Trust;
   private readonly planner: Planner; private ready: Promise<void> | undefined; private pendingOnce: string[];
   constructor(private readonly o: EngineOptions) {
     this.pendingOnce = [...(o.onceNotices ?? [])];
+    this.revision = ontologyRevision(o.ontology); this.hash = ontologyHash(o.ontology); this.fallbackTrust = defaultTrust(!!o.unreviewed);
     this.ontology = o.ontology; this.guarded = new GuardedSource(o.source, o.ontology); this.linker = new Linker(o.ontology); this.planner = o.planner ?? new RulePlanner();
   }
   private nowOverride: Date | undefined;
@@ -43,40 +61,73 @@ export class OntologyEngine {
   private now(): Date { if (this.nowOverride) return this.nowOverride; const n = this.o.now; return typeof n === 'function' ? n() : n ?? new Date(); }
   /** re-sample value spellings on the next question */
   refresh(): void { this.ready = undefined; }
-  private init(): Promise<void> { this.ready ??= this.linker.build(this.guarded); return this.ready; }
-  private record(question: string | null, a: Answer, before: number): Answer {
+  private init(): Promise<void> {
+    this.ready ??= (async () => { this.guarded.purpose = 'values'; try { await this.linker.build(this.guarded); } finally { this.guarded.purpose = 'answer'; } })();
+    return this.ready;
+  }
+  /** the trust level of the definition behind one `definitionsUsed` line */
+  private trustOfUsed(d: DefinitionUsed): Trust | undefined {
+    const ont = this.ontology; const fb = this.fallbackTrust;
+    if (d.kind === 'metric') return ont.metrics[d.id] ? trustOf(ont, 'metric', d.id, fb) : undefined;
+    if (d.kind === 'join') return ont.joins?.[d.id] ? trustOf(ont, 'join', d.id, fb) : undefined;
+    if (d.kind === 'dimension') return ont.dimensions[d.id] ? trustOf(ont, 'dimension', d.id, fb) : undefined;
+    if (d.kind === 'value') { const dim = d.id.split(/[=~]/)[0]!; return ont.dimensions[dim] ? trustOf(ont, 'dimension', dim, fb) : undefined; }
+    return undefined;
+  }
+  private record(question: string | null, a: Answer, before: number, ctx: { choices?: Record<string, string>; kind?: 'ask' | 'query'; sources?: AnswerSources } = {}): Answer {
     if (this.o.unreviewed) { const w = unreviewedWarning(this.o.unreviewed.source); a.warnings = [w, ...a.warnings.filter((x) => x !== w)]; a.unreviewed = true; }
     const extra = [...(this.o.notices ?? []), ...this.pendingOnce.splice(0)]; if (extra.length) a.warnings = [...a.warnings, ...extra.filter((x) => !a.warnings.includes(x))];
-    const e: AuditEntry = { at: new Date().toISOString(), question, statements: this.guarded.log.slice(before).map((l) => l.sql), rows: a.rows.length, status: a.status }; this.audit.push(e);
-    if (this.o.auditFile) { try { fs.appendFileSync(this.o.auditFile, JSON.stringify(e) + '\n'); } catch { /* audit is best effort */ } }
+    // 0.2.0: trust per definition, the citation, the lowest level
+    for (const d of a.definitionsUsed) { const t = this.trustOfUsed(d); if (t) d.trust = t; else if (d.kind === 'time' && a.semanticQuery?.metric) { const td = this.ontology.metrics[a.semanticQuery.metric]?.time; if (td && this.ontology.dimensions[td]) d.trust = trustOf(this.ontology, 'dimension', td, this.fallbackTrust); } }
+    const log = this.guarded.log.slice(before);
+    a.sources = ctx.sources ?? sourcesOfLog(this.ontology, log);
+    if (a.status === 'ok' && a.sources.definitions.length) {
+      a.trust = lowestTrust(a.sources.definitions.map((d) => d.trust));
+      const draft = a.sources.definitions.filter((d) => d.trust === 'draft'); if (draft.length) a.draftDefinitions = draft.map((d) => `${d.kind}:${d.id}`);
+      const joinMarked = new Set(Object.entries(this.ontology.joins ?? {}).filter(([, j]) => j.unreviewed).map(([id]) => `join:${id}`));
+      const named = (a.draftDefinitions ?? []).filter((x) => !joinMarked.has(x));
+      if (named.length && !this.o.unreviewed) a.warnings = [`DRAFT: this answer relies on definitions nobody has reviewed: ${named.join(', ')}. Say so when you give the figure; a person can review them (nexus-ontology certify, or approve a proposal).`, ...a.warnings];
+    }
+    const at = new Date().toISOString();
+    const e: AuditEntry = {
+      at, question, statements: log.map((l) => l.sql), rows: a.rows.length, status: a.status,
+      id: sha256(`${at}|${question ?? canonicalJson(a.semanticQuery ?? null)}|${this.hash}|${this.audit.length}`).slice(0, 12), ...(this.o.sourceName ? { source: this.o.sourceName } : {}), kind: ctx.kind ?? (question === null ? 'query' : 'ask'),
+      ...(ctx.choices && Object.keys(ctx.choices).length ? { choices: ctx.choices } : {}), now: this.now().toISOString(), ...(a.semanticQuery ? { semanticQuery: a.semanticQuery } : {}),
+      ontologyRevision: this.revision, ontologyHash: this.hash, ...(a.trust ? { trust: a.trust } : {}),
+      resultHash: resultHashOf(a),
+      ...(a.ignored?.length ? { ignored: a.ignored } : a.unmatchedWords?.length ? { ignored: a.unmatchedWords } : {}), ...(a.reason ? { reason: a.reason } : {}), ...(a.missing?.length ? { missing: a.missing } : {}),
+      ...(a.status === 'ambiguous' && a.clarifications?.length ? { ambiguousBetween: a.clarifications.flatMap((c) => c.interpretations.map((i) => i.id)) } : {}),
+    };
+    this.audit.push(e);
+    if (this.o.auditFile) { try { appendJsonl(this.o.auditFile, e); } catch { /* audit is best effort */ } }
     return a;
   }
 
   async ask(question: string, opts: { choices?: Record<string, string> } = {}): Promise<Answer> {
-    const before = this.guarded.log.length;
-    try { await this.init(); } catch (e) { return this.record(question, { ...empty(), status: 'refused', question, reason: 'source_error', summary: `Could not read the data source: ${(e as Error).message}` }, before); }
-    const r = resolve(question, this.ontology, this.linker, { now: this.now(), ...(opts.choices ? { choices: opts.choices } : {}) });
+    const before = this.guarded.log.length; const cx = { ...(opts.choices ? { choices: opts.choices } : {}), kind: 'ask' as const };
+    try { await this.init(); } catch (e) { return this.record(question, { ...empty(), status: 'refused', question, reason: 'source_error', summary: `Could not read the data source: ${(e as Error).message}` }, before, cx); }
+    const r = resolve(question, this.ontology, this.linker, { now: this.now(), defaultTrust: this.fallbackTrust, ...(opts.choices ? { choices: opts.choices } : {}) });
     const base = { ...empty(), question, interpretation: r.interpretation, definitionsUsed: r.definitions };
-    if (r.status === 'refused') return this.record(question, { ...base, status: 'refused', reason: r.reason ?? 'refused', summary: `Refused: ${r.interpretation[0] ?? 'this question cannot be run'}` }, before);
-    if (r.status === 'ambiguous') return this.record(question, { ...base, status: 'ambiguous', reason: r.reason ?? 'ambiguous', clarifications: r.clarifications, summary: r.clarifications.map((c) => `${c.question} ${c.interpretations.map((i) => `[${i.id}] ${i.label}`).join(' | ')}`).join(' ') }, before);
-    if (r.status === 'unanswerable') return this.record(question, { ...base, status: 'unanswerable', reason: r.reason ?? 'unanswerable', missing: r.missing, summary: `Cannot answer: missing ${r.missing.join('; ')}.${r.interpretation[0] ? ' ' + r.interpretation[0] : ''}` }, before);
-    let sq: SemanticQuery; try { sq = await this.planner.plan({ question, resolution: r, ontology: this.ontology, linker: this.linker }); } catch (e) { return this.record(question, { ...base, status: 'refused', reason: 'plan_failed', summary: `Planning failed: ${(e as Error).message}` }, before); }
-    return this.finish(question, sq, r, before);
+    if (r.status === 'refused') return this.record(question, { ...base, status: 'refused', reason: r.reason ?? 'refused', summary: `Refused: ${r.interpretation[0] ?? 'this question cannot be run'}` }, before, cx);
+    if (r.status === 'ambiguous') return this.record(question, { ...base, status: 'ambiguous', reason: r.reason ?? 'ambiguous', clarifications: r.clarifications, summary: r.clarifications.map((c) => `${c.question} ${c.interpretations.map((i) => `[${i.id}] ${i.label}`).join(' | ')}`).join(' ') }, before, cx);
+    if (r.status === 'unanswerable') return this.record(question, { ...base, status: 'unanswerable', reason: r.reason ?? 'unanswerable', missing: r.missing, ...(r.reason === 'no_metric' && r.ignored.length ? { unmatchedWords: r.ignored } : {}), summary: `Cannot answer: missing ${r.missing.join('; ')}.${r.interpretation[0] ? ' ' + r.interpretation[0] : ''}` }, before, cx);
+    let sq: SemanticQuery; try { sq = await this.planner.plan({ question, resolution: r, ontology: this.ontology, linker: this.linker }); } catch (e) { return this.record(question, { ...base, status: 'refused', reason: 'plan_failed', summary: `Planning failed: ${(e as Error).message}` }, before, cx); }
+    return this.finish(question, sq, r, before, cx);
   }
 
   /** run a SemanticQuery directly (the data_sql surface) */
   async run(sq: SemanticQuery): Promise<Answer> {
     const before = this.guarded.log.length;
-    const issues = validateSemanticQuery(this.ontology, sq); if (issues.length) return this.record(null, { ...empty(), status: 'refused', reason: 'invalid_query', summary: `Invalid semantic query: ${issues.join('; ')}` }, before);
-    try { await this.init(); } catch (e) { return this.record(null, { ...empty(), status: 'refused', reason: 'source_error', summary: `Could not read the data source: ${(e as Error).message}` }, before); }
+    const issues = validateSemanticQuery(this.ontology, sq); if (issues.length) return this.record(null, { ...empty(), status: 'refused', reason: 'invalid_query', summary: `Invalid semantic query: ${issues.join('; ')}` }, before, { kind: 'query' });
+    try { await this.init(); } catch (e) { return this.record(null, { ...empty(), status: 'refused', reason: 'source_error', summary: `Could not read the data source: ${(e as Error).message}` }, before, { kind: 'query' }); }
     const defs: DefinitionUsed[] = [{ id: sq.metric, kind: 'metric', definition: metricText(this.ontology, sq.metric) }];
     for (const f of sq.filters ?? []) defs.push({ id: f.dimension, kind: 'dimension', definition: `${this.ontology.dimensions[f.dimension]!.entity}.${this.ontology.dimensions[f.dimension]!.column}` });
     if (sq.time) defs.push({ id: 'time', kind: 'time', definition: `${sq.time.label}: ${sq.time.from} to ${sq.time.to} inclusive` });
     const r: Resolution = { status: 'resolved', clarifications: [], missing: [], interpretation: [], definitions: defs, ignored: [], query: sq };
-    return this.finish(null, sq, r, before);
+    return this.finish(null, sq, r, before, { kind: 'query' });
   }
 
-  private async finish(question: string | null, sq: SemanticQuery, r: Resolution, before: number): Promise<Answer> {
+  private async finish(question: string | null, sq: SemanticQuery, r: Resolution, before: number, cx: { choices?: Record<string, string>; kind?: 'ask' | 'query' } = {}): Promise<Answer> {
     const ont = this.ontology; const m = ont.metrics[sq.metric]!;
     const base: Answer = { ...empty(), status: 'ok', ...(question ? { question } : {}), interpretation: r.interpretation, definitionsUsed: [...r.definitions], semanticQuery: sq, summary: '' };
     try {
@@ -87,7 +138,7 @@ export class OntologyEngine {
         base.definitionsUsed.push({ id: s.join, kind: 'join', definition: `${j.from} -> ${j.to} on ${keys}${j.asof ? ` as-of ${j.asof.right}` : ''}${j.unreviewed ? ' (PROPOSED by the draft, UNREVIEWED)' : ''}` });
         if (j.unreviewed) unrevJoins.push(`${j.from} -> ${j.to} on ${keys}`);
       }
-      const bad = validatePlan(ont, plan); if (bad.length) return this.record(question, { ...base, status: 'refused', reason: 'plan_rejected', summary: `Plan rejected: ${bad.join('; ')}` }, before);
+      const bad = validatePlan(ont, plan); if (bad.length) return this.record(question, { ...base, status: 'refused', reason: 'plan_rejected', summary: `Plan rejected: ${bad.join('; ')}` }, before, cx);
       const res = await execute(ont, plan, this.guarded, this.linker); base.warnings = [...res.warnings, ...this.linker.problems];
       if (unrevJoins.length) { base.unreviewedJoins = unrevJoins; base.warnings.unshift(`UNREVIEWED JOIN: this answer uses ${unrevJoins.length === 1 ? 'a join' : 'joins'} the draft proposed from a shared column and nobody has confirmed (${unrevJoins.join('; ')}). If the key repeats in the joined table the figure can count rows more than once. Check it in the draft and delete the "unreviewed": true line from the join once it is right.`); }
       const gdims = sq.groupBy ?? []; const unit = m.unit;
@@ -102,10 +153,10 @@ export class OntologyEngine {
       const scope = `${flt ? ` where ${flt}` : ''}${sq.time ? ` during ${sq.time.from}..${sq.time.to} (${sq.time.kind})` : ''}`;
       base.summary = gdims.length ? `${label}${scope}, by ${gdims.join(', ')}: ${base.rows.length} group(s)${base.rows[0] ? `; highest ${gdims.map((d) => String(base.rows[0]![d])).join(' / ')} = ${formatValue(groups[0]!.value, unit)}` : ''}.` : `${label}${scope} = ${formatValue(groups[0]?.value ?? null, unit)} (from ${res.rowsJoined} row(s)).`;
       if (r.ignored.length) { base.partial = true; base.ignored = [...r.ignored]; base.warnings = [`PARTIAL: these words of the question were not used by any definition: ${r.ignored.join(', ')}. The figure answers the question without them; rephrase, or check the interpretation.`, ...base.warnings]; }
-      return this.record(question, base, before);
+      return this.record(question, base, before, { ...cx, sources: sourcesOfPlan(ont, plan, sq, this.fallbackTrust) });
     } catch (e) {
-      if (e instanceof PlanRefusal) return this.record(question, { ...base, status: e.status, reason: e.reason, missing: e.missing, summary: e.status === 'unanswerable' ? `Cannot answer: missing ${e.missing.join(', ')}. ${e.message}` : `Refused: ${e.message}` }, before);
-      return this.record(question, { ...base, status: 'refused', reason: 'source_error', summary: `The data source failed: ${(e as Error).message}` }, before);
+      if (e instanceof PlanRefusal) return this.record(question, { ...base, status: e.status, reason: e.reason, missing: e.missing, summary: e.status === 'unanswerable' ? `Cannot answer: missing ${e.missing.join(', ')}. ${e.message}` : `Refused: ${e.message}` }, before, cx);
+      return this.record(question, { ...base, status: 'refused', reason: 'source_error', summary: `The data source failed: ${(e as Error).message}` }, before, cx);
     }
   }
 
@@ -115,13 +166,14 @@ export class OntologyEngine {
     for (const [id, m] of Object.entries(ont.metrics)) {
       let answerable = true; let missing: string[] = [];
       try { await compile(ont, { metric: id }, this.guarded, this.linker); } catch (e) { if (e instanceof PlanRefusal && e.status === 'unanswerable') { answerable = false; missing = e.missing; } else if (!(e instanceof PlanRefusal)) { answerable = false; missing = [(e as Error).message]; } }
-      metrics.push({ id, definition: metricText(ont, id), synonyms: m.synonyms, unit: m.unit ?? null, timeDimension: m.time ?? null, answerable, ...(missing.length ? { missing } : {}) });
+      metrics.push({ id, definition: metricText(ont, id), synonyms: m.synonyms, unit: m.unit ?? null, timeDimension: m.time ?? null, trust: trustOf(ont, 'metric', id, this.fallbackTrust), ...(m.certifiedBy ? { certifiedBy: m.certifiedBy } : {}), ...(m.certifiedAt ? { certifiedAt: m.certifiedAt } : {}), answerable, ...(missing.length ? { missing } : {}) });
     }
     return {
-      name: ont.name, description: ont.description ?? null, source: this.o.source.kind,
+      name: ont.name, description: ont.description ?? null, source: this.o.source.kind, ontologyRevision: this.revision, ontologyHash: this.hash,
       ...(this.o.unreviewed || this.o.notices?.length ? { ...(this.o.unreviewed ? { sourceName: this.o.unreviewed.source, unreviewed: true } : {}), warnings: [...(this.o.unreviewed ? [unreviewedWarning(this.o.unreviewed.source)] : []), ...(this.o.notices ?? [])] } : {}),
-      entities: Object.entries(ont.entities).map(([id, e]) => ({ id, table: e.table, primaryKey: e.primaryKey, description: e.description ?? null })),
-      dimensions: Object.entries(ont.dimensions).map(([id, d]) => ({ id, type: d.type, unit: d.unit ?? null, synonyms: d.synonyms ?? [], values: d.values ? Object.keys(d.values.canonical ?? {}) : undefined })),
+      entities: Object.entries(ont.entities).map(([id, e]) => ({ id, table: e.table, primaryKey: e.primaryKey, description: e.description ?? null, trust: trustOf(ont, 'entity', id, this.fallbackTrust) })),
+      dimensions: Object.entries(ont.dimensions).map(([id, d]) => ({ id, type: d.type, unit: d.unit ?? null, synonyms: d.synonyms ?? [], values: d.values ? Object.keys(d.values.canonical ?? {}) : undefined, trust: trustOf(ont, 'dimension', id, this.fallbackTrust) })),
+      joins: Object.entries(ont.joins ?? {}).map(([id, j]) => ({ id, from: j.from, to: j.to, trust: trustOf(ont, 'join', id, this.fallbackTrust) })),
       metrics, time: ont.time ?? {}, governance: { excludedTables: ont.governance?.excludeTables ?? [], excludedColumns: ont.governance?.excludeColumns ?? [], maxRows: ont.governance?.maxRows ?? null, timeoutMs: ont.governance?.timeoutMs ?? null },
     };
   }

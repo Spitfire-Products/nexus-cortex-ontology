@@ -13,6 +13,7 @@ import { SqliteSource } from './sqlite.js';
 import { StdbHttpSource } from './stdb.js';
 import { FIXTURE_NOW, PLANT_ONTOLOGY, buildPlant, fixtureTableColumns } from './fixture.js';
 import { ModelPlanner, RulePlanner, type Planner } from './planner.js';
+import { siblingPath } from './lineage.js';
 
 export type SourceSpec = { type: 'fixture' } | { type: 'sqlite'; path: string } | { type: 'stdb'; database: string; host?: string; tables?: string[] } | { type: 'multi'; parts: SourceSpec[] };
 export interface SourceEntry {
@@ -21,6 +22,8 @@ export interface SourceEntry {
   reviewed?: boolean; reviewedAt?: string; addedAt?: string;
   /** Written by `connect` for file sources: the directory of the database. A question asked from inside it prefers this source. */
   root?: string;
+  /** 0.2.0: `false` = do not write the per-source audit file (`<ontology>.audit.jsonl`, one line per question: the input of `learn` and `replay`). */
+  audit?: boolean;
 }
 export interface OntologyConfig { sources: Record<string, SourceEntry>; default?: string; planner?: { type: 'model'; baseUrl: string; model: string; apiKeyEnv?: string } | { type: 'rules' }; auditFile?: string; }
 
@@ -58,15 +61,27 @@ export async function openSource(spec: SourceSpec): Promise<{ source: DataSource
   if (spec.type === 'multi') { if (!spec.parts?.length) throw new Error('multi source needs at least one part'); return { source: new MultiSource((await Promise.all(spec.parts.map((p) => openSource(p)))).map((x) => x.source)) }; }
   return { source: new StdbHttpSource({ database: spec.database, ...(spec.host ? { host: spec.host } : {}), ...(spec.tables ? { tables: spec.tables } : {}) }) };
 }
+const truthy = (v: unknown): boolean => /^(1|true|yes|on)$/i.test(String(v ?? '').trim());
+/**
+ * The audit file of a source (0.2.0): the config's `auditFile` when set (one file for every source), else `<ontology>.audit.jsonl` beside the source's ontology file —
+ * unless `"audit": false` is set on the source or `ONTOLOGY_NO_AUDIT=1`. A source with no ontology file (the built-in demo) has none. Read by `learn` and `replay`.
+ */
+export function auditFileFor(cfg: OntologyConfig, entry: SourceEntry | undefined, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (cfg.auditFile) return cfg.auditFile;
+  if (!entry?.ontology || entry.audit === false || truthy(env['ONTOLOGY_NO_AUDIT'])) return undefined;
+  return siblingPath(entry.ontology, 'audit');
+}
 export function plannerFromConfig(cfg: OntologyConfig): Planner {
   const p = cfg.planner; if (p?.type !== 'model') return new RulePlanner();
   const key = p.apiKeyEnv ? process.env[p.apiKeyEnv] : undefined; return new ModelPlanner({ baseUrl: p.baseUrl, model: p.model, ...(key ? { apiKey: key } : {}) });
 }
-export async function openEngine(name?: string, cfg: OntologyConfig = loadConfig(), o: { cwd?: string; env?: NodeJS.ProcessEnv } = {}): Promise<OntologyEngine> {
+export async function openEngine(name?: string, cfg: OntologyConfig = loadConfig(), o: { cwd?: string; env?: NodeJS.ProcessEnv; /** 0.2.0: `false` = write no audit line (a replay) */ audit?: boolean; /** 0.2.0: answer from this ontology instead of the file (a replay against a logged revision) */ ontology?: Ontology } = {}): Promise<OntologyEngine> {
   const id = name ?? pickSource(cfg, o.cwd).name; const entry = id ? cfg.sources[id] : undefined; if (!id || !entry) throw new Error(`unknown data source "${name ?? ''}"; configured: ${Object.keys(cfg.sources).join(', ') || '(none)'}${Object.keys(cfg.sources).length ? '' : ' — connect one with: nexus-ontology connect --sqlite <file> | --stdb <database>'}`);
   // 0.1.2: a draft written by an older package version is re-drafted when nobody approved it, and flagged (a warning on the answers, never a changed status) when it was approved
   const stale = typeof entry.reviewed === 'boolean' && entry.ontology ? await (await import('./setup.js')).refreshStaleDraft(id, entry, { env: o.env ?? process.env, ...(o.cwd ? { cwd: o.cwd } : {}) }) : {};
-  const src = await openSource(entry.source); const ontology = entry.ontology ? loadOntology(entry.ontology) : src.ontology; if (!ontology) throw new Error(`source "${id}" needs an "ontology" file`);
+  const src = await openSource(entry.source); const ontology = o.ontology ?? (entry.ontology ? loadOntology(entry.ontology) : src.ontology); if (!ontology) throw new Error(`source "${id}" needs an "ontology" file`);
   const now = entry.now ? new Date(entry.now) : src.now;
-  return new OntologyEngine({ ontology, source: src.source, planner: plannerFromConfig(cfg), ...(now ? { now } : {}), ...(cfg.auditFile ? { auditFile: cfg.auditFile } : {}), ...(entry.reviewed === false ? { unreviewed: { source: id } } : {}), ...(stale.notice ? { notices: [stale.notice] } : {}), ...(stale.once ? { onceNotices: [stale.once] } : {}) });
+  // 0.2.0: each question is also appended to the source's audit file (not under ONTOLOGY_READONLY: sub-agents write nothing)
+  const auditFile = o.audit === false || (truthy((o.env ?? process.env)['ONTOLOGY_READONLY']) && !cfg.auditFile) ? undefined : auditFileFor(cfg, entry, o.env ?? process.env);
+  return new OntologyEngine({ ontology, source: src.source, planner: plannerFromConfig(cfg), sourceName: id, ...(now ? { now } : {}), ...(auditFile ? { auditFile } : {}), ...(entry.reviewed === false ? { unreviewed: { source: id } } : {}), ...(stale.notice ? { notices: [stale.notice] } : {}), ...(stale.once ? { onceNotices: [stale.once] } : {}) });
 }

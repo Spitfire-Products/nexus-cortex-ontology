@@ -14,6 +14,13 @@ Connect a database (the first time):
   sources                       nexus-ontology sources                       each source: default, reviewed or UNREVIEWED, read-only, in scope here
   remove <name> [--delete-draft]  nexus-ontology remove shop                disconnect; the database is never touched
 
+Trust, proposals and lineage (0.2.0; a person's acts, none of them is an agent tool):
+  certify <source> <kind>.<id> [--by name]   nexus-ontology certify shop metric.order_count   mark one definition certified (kinds: metric, dimension, join, entity); uncertify <source> <kind>.<id> removes it
+  proposals <source> [--status pending|accepted|rejected|all]   nexus-ontology proposals shop        changes the agent or usage proposed, waiting for review
+  review <source> <id> --accept | --reject [--note text] [--by name]   nexus-ontology review shop p-1a2b3c4d --accept     apply (or refuse) one proposal; --accept-all --kind add_synonym for scripts
+  learn <source> [--min-count 2] [--dry-run]   nexus-ontology learn shop                          turn the questions that went wrong into proposals (never edits the ontology)
+  replay <source> <line|id|last> [--logged]    nexus-ontology replay shop last                     run a logged question again: did the definitions or the result change?
+
 Ask:
   ask <question>                nexus-ontology ask "total amount by region last month"
       options: --source <name>, --choose <mention>=<id> (answer an "ambiguous" result), --json

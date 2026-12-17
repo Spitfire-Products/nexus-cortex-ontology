@@ -1,10 +1,7 @@
 // src/config.ts
 import fs5 from "node:fs";
 import os2 from "node:os";
-import path2 from "node:path";
-
-// src/engine.ts
-import fs2 from "node:fs";
+import path3 from "node:path";
 
 // src/util.ts
 var STOP = /* @__PURE__ */ new Set(["the", "a", "an", "of", "in", "on", "at", "for", "to", "and", "or", "with", "was", "were", "is", "are", "be", "by", "per", "what", "which", "how", "much", "many", "show", "me", "give", "tell", "total", "sum", "all", "that", "those", "these", "this", "than", "from", "it", "our", "we", "did", "do", "does", "any", "have", "has", "had", "there"]);
@@ -97,6 +94,35 @@ function toMs(v) {
 
 // src/ontology.ts
 import fs from "node:fs";
+
+// src/trust.ts
+var TRUSTS = ["draft", "reviewed", "certified"];
+var RANK = { draft: 0, reviewed: 1, certified: 2 };
+var isTrust = (v) => v === "draft" || v === "reviewed" || v === "certified";
+var trustRank = (t) => RANK[t];
+var defaultTrust = (sourceUnreviewed) => sourceUnreviewed ? "draft" : "reviewed";
+function effectiveTrust(def, fallback) {
+  if (def?.unreviewed) return "draft";
+  return isTrust(def?.trust) ? def.trust : fallback;
+}
+function lowestTrust(list) {
+  let out;
+  for (const t of list) if (out === void 0 || RANK[t] < RANK[out]) out = t;
+  return out;
+}
+var BUCKET = { entity: "entities", metric: "metrics", dimension: "dimensions", join: "joins" };
+var bucketOf = (k) => BUCKET[k];
+function definitionOf(ont, kind, id) {
+  const bucket = ont[BUCKET[kind]];
+  return bucket?.[id];
+}
+var trustOf = (ont, kind, id, fallback) => effectiveTrust(definitionOf(ont, kind, id), fallback);
+function parseDefRef(ref) {
+  const m = /^(entity|metric|dimension|join)[.:](.+)$/.exec(String(ref).trim());
+  return m ? { kind: m[1], id: m[2] } : void 0;
+}
+
+// src/ontology.ts
 var OntologyError = class extends Error {
   constructor(issues) {
     super(`Invalid ontology (${issues.length} problem${issues.length === 1 ? "" : "s"}):
@@ -114,33 +140,38 @@ function exprRefs(e) {
   const args = Object.values(e)[0];
   return args.flatMap(exprRefs);
 }
-var exprOk = (e, path3, issues) => {
+var exprOk = (e, path4, issues) => {
   if (typeof e === "number") return;
   if (typeof e === "string") {
-    if (!/^[A-Za-z_]\w*\.[A-Za-z_]\w*$/.test(e)) issues.push(`${path3}: "${e}" must be a number or an "entity.column" reference`);
+    if (!/^[A-Za-z_]\w*\.[A-Za-z_]\w*$/.test(e)) issues.push(`${path4}: "${e}" must be a number or an "entity.column" reference`);
     return;
   }
   if (isObj(e)) {
     const k = Object.keys(e);
     const op = k[0];
     if (k.length !== 1 || !["add", "sub", "mul", "div"].includes(op ?? "")) {
-      issues.push(`${path3}: expression object must have exactly one of add|sub|mul|div`);
+      issues.push(`${path4}: expression object must have exactly one of add|sub|mul|div`);
       return;
     }
     const a = e[op];
     if (!Array.isArray(a) || a.length < 2) {
-      issues.push(`${path3}.${op}: needs an array of at least 2 operands`);
+      issues.push(`${path4}.${op}: needs an array of at least 2 operands`);
       return;
     }
-    a.forEach((x, i) => exprOk(x, `${path3}.${op}[${i}]`, issues));
+    a.forEach((x, i) => exprOk(x, `${path4}.${op}[${i}]`, issues));
     return;
   }
-  issues.push(`${path3}: not a valid expression`);
+  issues.push(`${path4}: not a valid expression`);
 };
+function trustOk(d, path4, issues) {
+  if (d.trust !== void 0 && !isTrust(d.trust)) issues.push(`${path4}.trust: must be certified|reviewed|draft`);
+  for (const k of ["certifiedBy", "certifiedAt"]) if (d[k] !== void 0 && typeof d[k] !== "string") issues.push(`${path4}.${k}: must be a string`);
+}
 function validateOntology(raw) {
   const issues = [];
   if (!isObj(raw)) throw new OntologyError(["top level must be a JSON object"]);
   if (raw.version !== 1) issues.push("version: must be 1");
+  if (raw.revision !== void 0 && !(Number.isInteger(raw.revision) && raw.revision >= 0)) issues.push("revision: must be an integer >= 0");
   if (typeof raw.name !== "string" || !raw.name) issues.push("name: required string");
   const ents = isObj(raw.entities) ? raw.entities : (issues.push("entities: required object"), {});
   const joins = raw.joins === void 0 ? {} : isObj(raw.joins) ? raw.joins : (issues.push("joins: must be an object"), {});
@@ -151,17 +182,17 @@ function validateOntology(raw) {
   const excludedTables = new Set(Array.isArray(gov.excludeTables) ? gov.excludeTables : []);
   for (const c of excludedCols) if (!/^\w+\.\w+$/.test(c)) issues.push(`governance.excludeColumns: "${c}" must be "table.column"`);
   const tableOf = (ent) => isObj(ents[ent]) ? ents[ent].table : void 0;
-  const colAllowed = (ent, col, path3) => {
+  const colAllowed = (ent, col, path4) => {
     const t2 = tableOf(ent);
-    if (t2 && excludedCols.has(`${t2}.${col}`)) issues.push(`${path3}: column ${t2}.${col} is excluded by governance`);
+    if (t2 && excludedCols.has(`${t2}.${col}`)) issues.push(`${path4}: column ${t2}.${col} is excluded by governance`);
   };
-  const refOk = (ref, path3) => {
+  const refOk = (ref, path4) => {
     const [e, c] = ref.split(".");
     if (!e || !c || !isObj(ents[e])) {
-      issues.push(`${path3}: unknown entity in "${ref}"`);
+      issues.push(`${path4}: unknown entity in "${ref}"`);
       return;
     }
-    colAllowed(e, c, path3);
+    colAllowed(e, c, path4);
   };
   for (const [id, e] of Object.entries(ents)) {
     const p = `entities.${id}`;
@@ -170,6 +201,7 @@ function validateOntology(raw) {
       issues.push(`${p}: must be an object`);
       continue;
     }
+    trustOk(e, p, issues);
     if (typeof e.table !== "string" || !ID.test(e.table)) issues.push(`${p}.table: required identifier`);
     else if (excludedTables.has(e.table)) issues.push(`${p}.table: ${e.table} is excluded by governance`);
     if (typeof e.primaryKey !== "string") issues.push(`${p}.primaryKey: required`);
@@ -181,6 +213,7 @@ function validateOntology(raw) {
       issues.push(`${p}: must be an object`);
       continue;
     }
+    trustOk(j, p, issues);
     for (const side of ["from", "to"]) if (typeof j[side] !== "string" || !isObj(ents[j[side]])) issues.push(`${p}.${side}: unknown entity "${String(j[side])}"`);
     if (!Array.isArray(j.on) || !j.on.length) {
       issues.push(`${p}.on: needs at least one {left,right} key pair`);
@@ -206,6 +239,7 @@ function validateOntology(raw) {
       issues.push(`${p}: must be an object`);
       continue;
     }
+    trustOk(d, p, issues);
     if (typeof d.entity !== "string" || !isObj(ents[d.entity])) {
       issues.push(`${p}.entity: unknown entity "${String(d.entity)}"`);
       continue;
@@ -221,6 +255,7 @@ function validateOntology(raw) {
       issues.push(`${p}: must be an object`);
       continue;
     }
+    trustOk(m, p, issues);
     if (typeof m.base !== "string" || !isObj(ents[m.base])) issues.push(`${p}.base: unknown entity "${String(m.base)}"`);
     if (!AGGS.includes(String(m.agg))) issues.push(`${p}.agg: must be one of ${AGGS.join("|")}`);
     if (m.agg !== "count" && m.expr === void 0) issues.push(`${p}.expr: required for agg ${String(m.agg)}`);
@@ -340,6 +375,8 @@ var GuardedSource = class {
   }
   kind;
   log = [];
+  /** what the next fetches are for (the engine sets 'values' while it samples spellings) */
+  purpose = "answer";
   allowed;
   tables() {
     return this.inner.tables().then((t) => t.filter((x) => this.allowed.has(x) && !isExcluded(this.ont, x)));
@@ -360,7 +397,7 @@ var GuardedSource = class {
     if (!opts.columns?.length) throw new Error("refused: fetch must name its columns (no SELECT *)");
     this.check(table, [...opts.columns, ...(opts.where ?? []).map((w) => w.col)]);
     const rows = await this.inner.fetch(table, opts);
-    this.log.push({ table, columns: [...opts.columns], sql: renderSelect(table, opts.columns, opts.where, opts.limit), rows: rows.length });
+    this.log.push({ table, columns: [...opts.columns], sql: renderSelect(table, opts.columns, opts.where, opts.limit), rows: rows.length, purpose: this.purpose });
     return rows;
   }
 };
@@ -763,6 +800,14 @@ function resolve(question, ont, linker, opts) {
   };
   const view = () => [...s].map((c, i) => mask[i] ? " " : c).join("");
   const choices = opts.choices ?? {};
+  const dt = opts.defaultTrust ?? "reviewed";
+  const moreTrusted = (xs, kind, id, word) => {
+    if (xs.length < 2) return xs;
+    const best = Math.max(...xs.map((x) => trustRank(trustOf(ont, kind, id(x), dt))));
+    const top2 = xs.filter((x) => trustRank(trustOf(ont, kind, id(x), dt)) === best);
+    if (top2.length < xs.length) out.interpretation.push(`"${word}" fits ${xs.map((x) => `${kind} ${id(x)} (${trustOf(ont, kind, id(x), dt)})`).join(" and ")}: the more trusted ${top2.length === 1 ? "definition was" : "definitions were"} used (certified > reviewed > draft)`);
+    return top2;
+  };
   let time;
   {
     const v = view();
@@ -806,16 +851,15 @@ function resolve(question, ont, linker, opts) {
     if (best) cands.push(best);
   }
   const top = Math.max(0, ...cands.map((c) => c.score));
-  const tied = cands.filter((c) => c.score === top);
+  const tiedAll = cands.filter((c) => c.score === top);
   const unmatched = [...new Set(toks0.map((t) => t.t).filter((t) => !STOP.has(t) && !/^\d/.test(t) && !["tube", "tubes", "part", "parts", "what", "was", "were"].includes(t)))];
-  if (!tied.length) return { ...out, status: "unanswerable", reason: "no_metric", missing: [`a metric definition for ${unmatched.length ? unmatched.map((w) => `"${w}"`).join(" ") : "this question"}`], interpretation: [`Known metrics: ${Object.entries(ont.metrics).map(([id, m]) => `${id} (${m.synonyms[0]})`).join("; ")}`] };
-  const mention = [...new Set(tied.flatMap((c) => c.idx))].sort((a, b) => a - b).map((i) => toks0[i].t).join(" ");
-  let chosen = tied.length === 1 ? tied[0] : void 0;
-  if (!chosen) {
-    const pick = choices[mention] ?? choices["metric"];
-    chosen = tied.find((c) => c.id === pick);
-    if (!chosen) out.clarifications.push({ kind: "metric", mention, question: `"${mention}" can mean more than one thing here. Which do you want?`, interpretations: tied.map((c) => ({ id: c.id, label: ont.metrics[c.id].label ?? humanize(c.id), definition: metricText(ont, c.id) })) });
-  }
+  if (!tiedAll.length) return { ...out, ignored: unmatched.filter((t) => !FILLER.has(t)), status: "unanswerable", reason: "no_metric", missing: [`a metric definition for ${unmatched.length ? unmatched.map((w) => `"${w}"`).join(" ") : "this question"}`], interpretation: [`Known metrics: ${Object.entries(ont.metrics).map(([id, m]) => `${id} (${m.synonyms[0]})`).join("; ")}`] };
+  const mention = [...new Set(tiedAll.flatMap((c) => c.idx))].sort((a, b) => a - b).map((i) => toks0[i].t).join(" ");
+  const pick = tiedAll.length > 1 ? choices[mention] ?? choices["metric"] : void 0;
+  const picked = pick !== void 0 ? tiedAll.find((c) => c.id === pick) : void 0;
+  const tied = tiedAll.length > 1 && !picked ? moreTrusted(tiedAll, "metric", (c) => c.id, mention) : tiedAll;
+  let chosen = picked ?? (tied.length === 1 ? tied[0] : void 0);
+  if (!chosen) out.clarifications.push({ kind: "metric", mention, question: `"${mention}" can mean more than one thing here. Which do you want?`, interpretations: tied.map((c) => ({ id: c.id, label: ont.metrics[c.id].label ?? humanize(c.id), definition: metricText(ont, c.id) })) });
   if (!chosen) return { ...out, status: "ambiguous", reason: "ambiguous_metric" };
   let metricId = chosen.id;
   let metric = ont.metrics[metricId];
@@ -840,8 +884,8 @@ function resolve(question, ont, linker, opts) {
   }
   for (const i of chosen.idx) consume(toks0[i].start, toks0[i].end);
   out.definitions.push({ id: metricId, kind: "metric", definition: metricText(ont, metricId) });
-  if (tied.length > 1) out.interpretation.push(`"${mention}" interpreted as metric ${metricId} (your choice)`);
-  const others = cands.filter((c) => c.id !== metricId && !tied.some((t) => t.id === c.id));
+  if (picked) out.interpretation.push(`"${mention}" interpreted as metric ${metricId} (your choice)`);
+  const others = cands.filter((c) => c.id !== metricId && !tiedAll.some((t) => t.id === c.id));
   if (others.length) out.interpretation.push(`also matched but not used (one metric per question): ${others.map((c) => c.id).join(", ")}`);
   const reach = reachableDimensions(ont, metricId);
   const dimOf = (id) => ont.dimensions[id];
@@ -909,7 +953,7 @@ function resolve(question, ont, linker, opts) {
     }
     cons.sort((x, y) => x.start - y.start);
   }
-  for (const c of cons) if (c.dimWord) c.dims = prefer(numDims.filter((id) => wordsOf.get(id).includes(c.dimWord)), (x) => x);
+  for (const c of cons) if (c.dimWord) c.dims = moreTrusted(prefer(numDims.filter((id) => wordsOf.get(id).includes(c.dimWord)), (x) => x), "dimension", (x) => x, c.dimWord);
   const unreachableWord = (w) => numDimsAll.find((id) => !numDims.includes(id) && wordsOf.get(id).includes(w));
   for (const [i, c] of cons.entries()) {
     if (c.dims?.length) continue;
@@ -931,8 +975,8 @@ function resolve(question, ont, linker, opts) {
     }
     let dim = dims.length === 1 ? dims[0] : void 0;
     if (!dim) {
-      const pick = choices[phrase] ?? choices[`${c.a}`];
-      dim = dims.find((d) => d === pick);
+      const pick2 = choices[phrase] ?? choices[`${c.a}`];
+      dim = dims.find((d) => d === pick2);
       if (!dim) {
         out.clarifications.push({ kind: "dimension", mention: phrase, question: `"${phrase}" could apply to more than one measurement. Which one?`, interpretations: dims.map((d) => ({ id: d, label: `${d} (${dimOf(d).unit ?? "no unit"})`, definition: dimOf(d).description })) });
         continue;
@@ -970,7 +1014,7 @@ function resolve(question, ont, linker, opts) {
       const v = view();
       const re = new RegExp(`(?<![a-z0-9])(?:grouped by|group by|split by|broken down by|broken out by|for each|for every|by each|by|per|each|every)\\s+(${all.map(escRe).join("|")})(?![a-z0-9])`, "g");
       for (const m of v.matchAll(re)) {
-        const hits = prefer(gdims.filter((id) => gwords.get(id).includes(m[1])), (x) => x);
+        const hits = moreTrusted(prefer(gdims.filter((id) => gwords.get(id).includes(m[1])), (x) => x), "dimension", (x) => x, m[1]);
         consume(m.index, m.index + m[0].length);
         let g = hits.length === 1 ? hits[0] : hits.find((d) => d === (choices[m[1]] ?? choices[`by ${m[1]}`]));
         if (!g) {
@@ -995,9 +1039,10 @@ function resolve(question, ont, linker, opts) {
       if (win.every((w) => STOP.has(w.t))) continue;
       if (win.some((w, k) => k > 0 && /\S/.test(s.slice(win[k - 1].end, w.start).replace(/[\s\-/,]/g, "")))) continue;
       const text = win.map((w) => w.t).join(" ");
-      let hits = prefer(valueDims.flatMap((d) => linker.lookup(d, text).map((cl) => ({ d, cl }))), (h) => h.d);
+      const byTrust = (hs) => new Set(hs.map((h) => h.d)).size > 1 ? moreTrusted(hs, "dimension", (h) => h.d, text) : hs;
+      let hits = byTrust(prefer(valueDims.flatMap((d) => linker.lookup(d, text).map((cl) => ({ d, cl }))), (h) => h.d));
       if (!hits.length) {
-        const part = prefer(valueDims.flatMap((d) => linker.lookupPartial(d, text).map((cl) => ({ d, cl }))), (h) => h.d);
+        const part = byTrust(prefer(valueDims.flatMap((d) => linker.lookupPartial(d, text).map((cl) => ({ d, cl }))), (h) => h.d));
         if (!part.length) continue;
         if (new Set(part.map((h) => h.d)).size === 1) {
           const d = part[0].d;
@@ -1017,18 +1062,18 @@ function resolve(question, ont, linker, opts) {
       }
       for (let k = i; k < i + n; k++) taken[k] = true;
       consume(win[0].start, win[n - 1].end);
-      let pick = hits.length === 1 ? hits[0] : hits.find((h) => `${h.d}=${h.cl.label}` === choices[text]);
-      if (!pick) {
+      let pick2 = hits.length === 1 ? hits[0] : hits.find((h) => `${h.d}=${h.cl.label}` === choices[text]);
+      if (!pick2) {
         out.clarifications.push({ kind: "value", mention: text, question: `"${text}" matches more than one value. Which do you mean?`, interpretations: hits.map((h) => ({ id: `${h.d}=${h.cl.label}`, label: `${h.cl.label} (${h.d})` })) });
         continue;
       }
-      const f = filters.find((x) => x.dimension === pick.d && (x.op === "eq" || x.op === "in") && typeof (Array.isArray(x.value) ? x.value[0] : x.value) === "string");
+      const f = filters.find((x) => x.dimension === pick2.d && (x.op === "eq" || x.op === "in") && typeof (Array.isArray(x.value) ? x.value[0] : x.value) === "string");
       if (f) {
-        f.value = [.../* @__PURE__ */ new Set([...Array.isArray(f.value) ? f.value : [f.value], pick.cl.label])];
+        f.value = [.../* @__PURE__ */ new Set([...Array.isArray(f.value) ? f.value : [f.value], pick2.cl.label])];
         f.op = "in";
-      } else filters.push({ dimension: pick.d, op: "eq", value: pick.cl.label });
-      out.interpretation.push(`"${text}" -> ${pick.d} = ${pick.cl.label}${[...pick.cl.raws].filter((r) => r !== pick.cl.label).length ? ` (also stored as: ${[...pick.cl.raws].filter((r) => r !== pick.cl.label).slice(0, 6).join(", ")})` : ""}`);
-      out.definitions.push({ id: `${pick.d}=${pick.cl.label}`, kind: "value", definition: `${pick.d} IN [${[...pick.cl.raws].slice(0, 8).join(", ")}]` });
+      } else filters.push({ dimension: pick2.d, op: "eq", value: pick2.cl.label });
+      out.interpretation.push(`"${text}" -> ${pick2.d} = ${pick2.cl.label}${[...pick2.cl.raws].filter((r) => r !== pick2.cl.label).length ? ` (also stored as: ${[...pick2.cl.raws].filter((r) => r !== pick2.cl.label).slice(0, 6).join(", ")})` : ""}`);
+      out.definitions.push({ id: `${pick2.d}=${pick2.cl.label}`, kind: "value", definition: `${pick2.d} IN [${[...pick2.cl.raws].slice(0, 8).join(", ")}]` });
     }
   }
   if (out.clarifications.length) return { ...out, status: "ambiguous", reason: "ambiguous_" + out.clarifications[0].kind };
@@ -1423,6 +1468,86 @@ async function execute(ont, plan, source, linker) {
   }
 }
 
+// src/lineage.ts
+import crypto from "node:crypto";
+import fs2 from "node:fs";
+import path from "node:path";
+function canonicalJson(v) {
+  const norm = (x) => {
+    if (Array.isArray(x)) return x.map(norm);
+    if (x && typeof x === "object") {
+      const o = {};
+      for (const k of Object.keys(x).sort()) {
+        const y = x[k];
+        if (y !== void 0) o[k] = norm(y);
+      }
+      return o;
+    }
+    return x;
+  };
+  return JSON.stringify(norm(v));
+}
+var sha256 = (s) => crypto.createHash("sha256").update(s).digest("hex");
+var ontologyHash = (o) => sha256(canonicalJson(o));
+var resultHashOf = (a) => sha256(canonicalJson({ status: a.status, columns: a.columns.map((c) => c.name), rows: a.rows }));
+var ontologyRevision = (o) => Number.isInteger(o.revision) && o.revision >= 0 ? o.revision : 0;
+function siblingPath(ontologyFile, kind) {
+  return ontologyFile.replace(/\.json$/i, "") + `.${kind}.jsonl`;
+}
+var revisionsDir = (ontologyFile) => ontologyFile.replace(/\.json$/i, "") + ".revisions";
+function appendJsonl(file, obj) {
+  fs2.mkdirSync(path.dirname(file), { recursive: true });
+  fs2.appendFileSync(file, JSON.stringify(obj) + "\n");
+}
+function readJsonl(file) {
+  let text;
+  try {
+    text = fs2.readFileSync(file, "utf8");
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const v = JSON.parse(line);
+      if (v && typeof v === "object" && !Array.isArray(v)) out.push(v);
+    } catch {
+    }
+  }
+  return out;
+}
+var uniqSorted = (xs) => [...new Set(xs)].sort();
+function tablesColumns(fetches) {
+  return { tables: uniqSorted(fetches.map((f) => f.table)), columns: uniqSorted(fetches.flatMap((f) => f.columns.map((c) => `${f.table}.${c}`))) };
+}
+function definitionsOfPlan(ont, plan, sq, fallback) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const add = (kind, id) => {
+    const k = `${kind}:${id}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push({ kind, id, trust: trustOf(ont, kind, id, fallback) });
+  };
+  const m = ont.metrics[sq.metric];
+  for (const s of plan.steps) if (s.kind === "fetch") add("entity", s.entity);
+  add("metric", sq.metric);
+  const dims = [...(sq.filters ?? []).map((f) => f.dimension), ...sq.groupBy ?? [], ...(m.where ?? []).map((w) => w.dimension), ...sq.time && m.time ? [m.time] : []];
+  const joinsUsed = plan.steps.filter((s) => s.kind === "join").map((s) => s.join);
+  for (const jn of joinsUsed) for (const o of ont.joins[jn].on) if (o.normalize) dims.push(o.normalize);
+  for (const d of dims) if (ont.dimensions[d]) add("dimension", d);
+  for (const jn of joinsUsed) add("join", jn);
+  return out;
+}
+function sourcesOfPlan(ont, plan, sq, fallback) {
+  const fetches = plan.steps.filter((s) => s.kind === "fetch");
+  return { ...tablesColumns(fetches), joins: plan.steps.filter((s) => s.kind === "join").map((s) => s.join), definitions: definitionsOfPlan(ont, plan, sq, fallback), ontologyRevision: ontologyRevision(ont), ontologyHash: ontologyHash(ont) };
+}
+function sourcesOfLog(ont, log) {
+  return { ...tablesColumns(log.filter((l) => (l.purpose ?? "answer") === "answer")), joins: [], definitions: [], ontologyRevision: ontologyRevision(ont), ontologyHash: ontologyHash(ont) };
+}
+
 // src/engine.ts
 var empty = () => ({ columns: [], rows: [], units: {}, explain: [], definitionsUsed: [], interpretation: [], warnings: [] });
 var money = (n) => "$" + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -1440,6 +1565,9 @@ var OntologyEngine = class {
   constructor(o) {
     this.o = o;
     this.pendingOnce = [...o.onceNotices ?? []];
+    this.revision = ontologyRevision(o.ontology);
+    this.hash = ontologyHash(o.ontology);
+    this.fallbackTrust = defaultTrust(!!o.unreviewed);
     this.ontology = o.ontology;
     this.guarded = new GuardedSource(o.source, o.ontology);
     this.linker = new Linker(o.ontology);
@@ -1449,6 +1577,11 @@ var OntologyEngine = class {
   guarded;
   linker;
   audit = [];
+  /** 0.2.0: the revision and the content hash of the definitions this engine answers from */
+  revision;
+  hash;
+  /** 0.2.0: what a definition with no `trust` mark counts as here: draft in an unapproved source, reviewed otherwise */
+  fallbackTrust;
   planner;
   ready;
   pendingOnce;
@@ -1467,10 +1600,30 @@ var OntologyEngine = class {
     this.ready = void 0;
   }
   init() {
-    this.ready ??= this.linker.build(this.guarded);
+    this.ready ??= (async () => {
+      this.guarded.purpose = "values";
+      try {
+        await this.linker.build(this.guarded);
+      } finally {
+        this.guarded.purpose = "answer";
+      }
+    })();
     return this.ready;
   }
-  record(question, a, before) {
+  /** the trust level of the definition behind one `definitionsUsed` line */
+  trustOfUsed(d) {
+    const ont = this.ontology;
+    const fb = this.fallbackTrust;
+    if (d.kind === "metric") return ont.metrics[d.id] ? trustOf(ont, "metric", d.id, fb) : void 0;
+    if (d.kind === "join") return ont.joins?.[d.id] ? trustOf(ont, "join", d.id, fb) : void 0;
+    if (d.kind === "dimension") return ont.dimensions[d.id] ? trustOf(ont, "dimension", d.id, fb) : void 0;
+    if (d.kind === "value") {
+      const dim = d.id.split(/[=~]/)[0];
+      return ont.dimensions[dim] ? trustOf(ont, "dimension", dim, fb) : void 0;
+    }
+    return void 0;
+  }
+  record(question, a, before, ctx = {}) {
     if (this.o.unreviewed) {
       const w = unreviewedWarning(this.o.unreviewed.source);
       a.warnings = [w, ...a.warnings.filter((x) => x !== w)];
@@ -1478,11 +1631,50 @@ var OntologyEngine = class {
     }
     const extra = [...this.o.notices ?? [], ...this.pendingOnce.splice(0)];
     if (extra.length) a.warnings = [...a.warnings, ...extra.filter((x) => !a.warnings.includes(x))];
-    const e = { at: (/* @__PURE__ */ new Date()).toISOString(), question, statements: this.guarded.log.slice(before).map((l) => l.sql), rows: a.rows.length, status: a.status };
+    for (const d of a.definitionsUsed) {
+      const t = this.trustOfUsed(d);
+      if (t) d.trust = t;
+      else if (d.kind === "time" && a.semanticQuery?.metric) {
+        const td = this.ontology.metrics[a.semanticQuery.metric]?.time;
+        if (td && this.ontology.dimensions[td]) d.trust = trustOf(this.ontology, "dimension", td, this.fallbackTrust);
+      }
+    }
+    const log = this.guarded.log.slice(before);
+    a.sources = ctx.sources ?? sourcesOfLog(this.ontology, log);
+    if (a.status === "ok" && a.sources.definitions.length) {
+      a.trust = lowestTrust(a.sources.definitions.map((d) => d.trust));
+      const draft = a.sources.definitions.filter((d) => d.trust === "draft");
+      if (draft.length) a.draftDefinitions = draft.map((d) => `${d.kind}:${d.id}`);
+      const joinMarked = new Set(Object.entries(this.ontology.joins ?? {}).filter(([, j]) => j.unreviewed).map(([id]) => `join:${id}`));
+      const named = (a.draftDefinitions ?? []).filter((x) => !joinMarked.has(x));
+      if (named.length && !this.o.unreviewed) a.warnings = [`DRAFT: this answer relies on definitions nobody has reviewed: ${named.join(", ")}. Say so when you give the figure; a person can review them (nexus-ontology certify, or approve a proposal).`, ...a.warnings];
+    }
+    const at = (/* @__PURE__ */ new Date()).toISOString();
+    const e = {
+      at,
+      question,
+      statements: log.map((l) => l.sql),
+      rows: a.rows.length,
+      status: a.status,
+      id: sha256(`${at}|${question ?? canonicalJson(a.semanticQuery ?? null)}|${this.hash}|${this.audit.length}`).slice(0, 12),
+      ...this.o.sourceName ? { source: this.o.sourceName } : {},
+      kind: ctx.kind ?? (question === null ? "query" : "ask"),
+      ...ctx.choices && Object.keys(ctx.choices).length ? { choices: ctx.choices } : {},
+      now: this.now().toISOString(),
+      ...a.semanticQuery ? { semanticQuery: a.semanticQuery } : {},
+      ontologyRevision: this.revision,
+      ontologyHash: this.hash,
+      ...a.trust ? { trust: a.trust } : {},
+      resultHash: resultHashOf(a),
+      ...a.ignored?.length ? { ignored: a.ignored } : a.unmatchedWords?.length ? { ignored: a.unmatchedWords } : {},
+      ...a.reason ? { reason: a.reason } : {},
+      ...a.missing?.length ? { missing: a.missing } : {},
+      ...a.status === "ambiguous" && a.clarifications?.length ? { ambiguousBetween: a.clarifications.flatMap((c) => c.interpretations.map((i) => i.id)) } : {}
+    };
     this.audit.push(e);
     if (this.o.auditFile) {
       try {
-        fs2.appendFileSync(this.o.auditFile, JSON.stringify(e) + "\n");
+        appendJsonl(this.o.auditFile, e);
       } catch {
       }
     }
@@ -1490,41 +1682,42 @@ var OntologyEngine = class {
   }
   async ask(question, opts = {}) {
     const before = this.guarded.log.length;
+    const cx = { ...opts.choices ? { choices: opts.choices } : {}, kind: "ask" };
     try {
       await this.init();
     } catch (e) {
-      return this.record(question, { ...empty(), status: "refused", question, reason: "source_error", summary: `Could not read the data source: ${e.message}` }, before);
+      return this.record(question, { ...empty(), status: "refused", question, reason: "source_error", summary: `Could not read the data source: ${e.message}` }, before, cx);
     }
-    const r = resolve(question, this.ontology, this.linker, { now: this.now(), ...opts.choices ? { choices: opts.choices } : {} });
+    const r = resolve(question, this.ontology, this.linker, { now: this.now(), defaultTrust: this.fallbackTrust, ...opts.choices ? { choices: opts.choices } : {} });
     const base = { ...empty(), question, interpretation: r.interpretation, definitionsUsed: r.definitions };
-    if (r.status === "refused") return this.record(question, { ...base, status: "refused", reason: r.reason ?? "refused", summary: `Refused: ${r.interpretation[0] ?? "this question cannot be run"}` }, before);
-    if (r.status === "ambiguous") return this.record(question, { ...base, status: "ambiguous", reason: r.reason ?? "ambiguous", clarifications: r.clarifications, summary: r.clarifications.map((c) => `${c.question} ${c.interpretations.map((i) => `[${i.id}] ${i.label}`).join(" | ")}`).join(" ") }, before);
-    if (r.status === "unanswerable") return this.record(question, { ...base, status: "unanswerable", reason: r.reason ?? "unanswerable", missing: r.missing, summary: `Cannot answer: missing ${r.missing.join("; ")}.${r.interpretation[0] ? " " + r.interpretation[0] : ""}` }, before);
+    if (r.status === "refused") return this.record(question, { ...base, status: "refused", reason: r.reason ?? "refused", summary: `Refused: ${r.interpretation[0] ?? "this question cannot be run"}` }, before, cx);
+    if (r.status === "ambiguous") return this.record(question, { ...base, status: "ambiguous", reason: r.reason ?? "ambiguous", clarifications: r.clarifications, summary: r.clarifications.map((c) => `${c.question} ${c.interpretations.map((i) => `[${i.id}] ${i.label}`).join(" | ")}`).join(" ") }, before, cx);
+    if (r.status === "unanswerable") return this.record(question, { ...base, status: "unanswerable", reason: r.reason ?? "unanswerable", missing: r.missing, ...r.reason === "no_metric" && r.ignored.length ? { unmatchedWords: r.ignored } : {}, summary: `Cannot answer: missing ${r.missing.join("; ")}.${r.interpretation[0] ? " " + r.interpretation[0] : ""}` }, before, cx);
     let sq;
     try {
       sq = await this.planner.plan({ question, resolution: r, ontology: this.ontology, linker: this.linker });
     } catch (e) {
-      return this.record(question, { ...base, status: "refused", reason: "plan_failed", summary: `Planning failed: ${e.message}` }, before);
+      return this.record(question, { ...base, status: "refused", reason: "plan_failed", summary: `Planning failed: ${e.message}` }, before, cx);
     }
-    return this.finish(question, sq, r, before);
+    return this.finish(question, sq, r, before, cx);
   }
   /** run a SemanticQuery directly (the data_sql surface) */
   async run(sq) {
     const before = this.guarded.log.length;
     const issues = validateSemanticQuery(this.ontology, sq);
-    if (issues.length) return this.record(null, { ...empty(), status: "refused", reason: "invalid_query", summary: `Invalid semantic query: ${issues.join("; ")}` }, before);
+    if (issues.length) return this.record(null, { ...empty(), status: "refused", reason: "invalid_query", summary: `Invalid semantic query: ${issues.join("; ")}` }, before, { kind: "query" });
     try {
       await this.init();
     } catch (e) {
-      return this.record(null, { ...empty(), status: "refused", reason: "source_error", summary: `Could not read the data source: ${e.message}` }, before);
+      return this.record(null, { ...empty(), status: "refused", reason: "source_error", summary: `Could not read the data source: ${e.message}` }, before, { kind: "query" });
     }
     const defs = [{ id: sq.metric, kind: "metric", definition: metricText(this.ontology, sq.metric) }];
     for (const f of sq.filters ?? []) defs.push({ id: f.dimension, kind: "dimension", definition: `${this.ontology.dimensions[f.dimension].entity}.${this.ontology.dimensions[f.dimension].column}` });
     if (sq.time) defs.push({ id: "time", kind: "time", definition: `${sq.time.label}: ${sq.time.from} to ${sq.time.to} inclusive` });
     const r = { status: "resolved", clarifications: [], missing: [], interpretation: [], definitions: defs, ignored: [], query: sq };
-    return this.finish(null, sq, r, before);
+    return this.finish(null, sq, r, before, { kind: "query" });
   }
-  async finish(question, sq, r, before) {
+  async finish(question, sq, r, before, cx = {}) {
     const ont = this.ontology;
     const m = ont.metrics[sq.metric];
     const base = { ...empty(), status: "ok", ...question ? { question } : {}, interpretation: r.interpretation, definitionsUsed: [...r.definitions], semanticQuery: sq, summary: "" };
@@ -1539,7 +1732,7 @@ var OntologyEngine = class {
         if (j.unreviewed) unrevJoins.push(`${j.from} -> ${j.to} on ${keys}`);
       }
       const bad = validatePlan(ont, plan);
-      if (bad.length) return this.record(question, { ...base, status: "refused", reason: "plan_rejected", summary: `Plan rejected: ${bad.join("; ")}` }, before);
+      if (bad.length) return this.record(question, { ...base, status: "refused", reason: "plan_rejected", summary: `Plan rejected: ${bad.join("; ")}` }, before, cx);
       const res = await execute(ont, plan, this.guarded, this.linker);
       base.warnings = [...res.warnings, ...this.linker.problems];
       if (unrevJoins.length) {
@@ -1574,10 +1767,10 @@ var OntologyEngine = class {
         base.ignored = [...r.ignored];
         base.warnings = [`PARTIAL: these words of the question were not used by any definition: ${r.ignored.join(", ")}. The figure answers the question without them; rephrase, or check the interpretation.`, ...base.warnings];
       }
-      return this.record(question, base, before);
+      return this.record(question, base, before, { ...cx, sources: sourcesOfPlan(ont, plan, sq, this.fallbackTrust) });
     } catch (e) {
-      if (e instanceof PlanRefusal) return this.record(question, { ...base, status: e.status, reason: e.reason, missing: e.missing, summary: e.status === "unanswerable" ? `Cannot answer: missing ${e.missing.join(", ")}. ${e.message}` : `Refused: ${e.message}` }, before);
-      return this.record(question, { ...base, status: "refused", reason: "source_error", summary: `The data source failed: ${e.message}` }, before);
+      if (e instanceof PlanRefusal) return this.record(question, { ...base, status: e.status, reason: e.reason, missing: e.missing, summary: e.status === "unanswerable" ? `Cannot answer: missing ${e.missing.join(", ")}. ${e.message}` : `Refused: ${e.message}` }, before, cx);
+      return this.record(question, { ...base, status: "refused", reason: "source_error", summary: `The data source failed: ${e.message}` }, before, cx);
     }
   }
   /** what this ontology offers, and which metrics are answerable on THIS source */
@@ -1598,15 +1791,18 @@ var OntologyEngine = class {
           missing = [e.message];
         }
       }
-      metrics.push({ id, definition: metricText(ont, id), synonyms: m.synonyms, unit: m.unit ?? null, timeDimension: m.time ?? null, answerable, ...missing.length ? { missing } : {} });
+      metrics.push({ id, definition: metricText(ont, id), synonyms: m.synonyms, unit: m.unit ?? null, timeDimension: m.time ?? null, trust: trustOf(ont, "metric", id, this.fallbackTrust), ...m.certifiedBy ? { certifiedBy: m.certifiedBy } : {}, ...m.certifiedAt ? { certifiedAt: m.certifiedAt } : {}, answerable, ...missing.length ? { missing } : {} });
     }
     return {
       name: ont.name,
       description: ont.description ?? null,
       source: this.o.source.kind,
+      ontologyRevision: this.revision,
+      ontologyHash: this.hash,
       ...this.o.unreviewed || this.o.notices?.length ? { ...this.o.unreviewed ? { sourceName: this.o.unreviewed.source, unreviewed: true } : {}, warnings: [...this.o.unreviewed ? [unreviewedWarning(this.o.unreviewed.source)] : [], ...this.o.notices ?? []] } : {},
-      entities: Object.entries(ont.entities).map(([id, e]) => ({ id, table: e.table, primaryKey: e.primaryKey, description: e.description ?? null })),
-      dimensions: Object.entries(ont.dimensions).map(([id, d]) => ({ id, type: d.type, unit: d.unit ?? null, synonyms: d.synonyms ?? [], values: d.values ? Object.keys(d.values.canonical ?? {}) : void 0 })),
+      entities: Object.entries(ont.entities).map(([id, e]) => ({ id, table: e.table, primaryKey: e.primaryKey, description: e.description ?? null, trust: trustOf(ont, "entity", id, this.fallbackTrust) })),
+      dimensions: Object.entries(ont.dimensions).map(([id, d]) => ({ id, type: d.type, unit: d.unit ?? null, synonyms: d.synonyms ?? [], values: d.values ? Object.keys(d.values.canonical ?? {}) : void 0, trust: trustOf(ont, "dimension", id, this.fallbackTrust) })),
+      joins: Object.entries(ont.joins ?? {}).map(([id, j]) => ({ id, from: j.from, to: j.to, trust: trustOf(ont, "join", id, this.fallbackTrust) })),
       metrics,
       time: ont.time ?? {},
       governance: { excludedTables: ont.governance?.excludeTables ?? [], excludedColumns: ont.governance?.excludeColumns ?? [], maxRows: ont.governance?.maxRows ?? null, timeoutMs: ont.governance?.timeoutMs ?? null }
@@ -1764,7 +1960,7 @@ var SqliteSource = class _SqliteSource {
 // src/stdb.ts
 import fs4 from "node:fs";
 import os from "node:os";
-import path from "node:path";
+import path2 from "node:path";
 var StdbError = class extends Error {
   constructor(code, message) {
     super(message);
@@ -1772,7 +1968,7 @@ var StdbError = class extends Error {
     this.name = "StdbError";
   }
 };
-function readCliToken(file = path.join(os.homedir(), ".config", "spacetime", "cli.toml")) {
+function readCliToken(file = path2.join(os.homedir(), ".config", "spacetime", "cli.toml")) {
   try {
     const m = /^\s*spacetimedb_token\s*=\s*["']([^"']+)["']/m.exec(fs4.readFileSync(file, "utf8"));
     return m?.[1];
@@ -2075,13 +2271,13 @@ var homeOf = (env) => (
   env["CORTEX_HOME"] || env["HOME"] || os2.homedir()
 );
 var isNoDemo = (env = process.env) => /^(1|true|yes|on)$/i.test(String(env["ONTOLOGY_NO_DEMO"] ?? "").trim());
-var configFiles = (env = process.env, cwd = process.cwd()) => [env["ONTOLOGY_CONFIG"], path2.join(cwd, ".cortex", "ontology.json"), path2.join(homeOf(env), ".cortex", "ontology.json")].filter((x) => !!x);
+var configFiles = (env = process.env, cwd = process.cwd()) => [env["ONTOLOGY_CONFIG"], path3.join(cwd, ".cortex", "ontology.json"), path3.join(homeOf(env), ".cortex", "ontology.json")].filter((x) => !!x);
 function loadConfig(file, env = process.env, cwd = process.cwd()) {
   for (const f of file ? [file] : configFiles(env, cwd)) {
     try {
       if (!fs5.existsSync(f)) continue;
       const cfg = JSON.parse(fs5.readFileSync(f, "utf8"));
-      for (const e of Object.values(cfg.sources ?? {})) if (e.ontology && !path2.isAbsolute(e.ontology)) e.ontology = path2.resolve(path2.dirname(path2.resolve(f)), e.ontology);
+      for (const e of Object.values(cfg.sources ?? {})) if (e.ontology && !path3.isAbsolute(e.ontology)) e.ontology = path3.resolve(path3.dirname(path3.resolve(f)), e.ontology);
       return cfg;
     } catch (e) {
       throw new Error(`bad config ${f}: ${e.message}`);
@@ -2094,12 +2290,12 @@ var canon = (p) => {
   try {
     return fs5.realpathSync(p);
   } catch {
-    return path2.resolve(p);
+    return path3.resolve(p);
   }
 };
 var inside = (outer, inner) => {
-  const r = path2.relative(outer, inner);
-  return r === "" || !r.startsWith("..") && !path2.isAbsolute(r);
+  const r = path3.relative(outer, inner);
+  return r === "" || !r.startsWith("..") && !path3.isAbsolute(r);
 };
 function pickSource(cfg, cwd = process.cwd()) {
   const here = canon(cwd);
@@ -2126,6 +2322,12 @@ async function openSource(spec) {
   }
   return { source: new StdbHttpSource({ database: spec.database, ...spec.host ? { host: spec.host } : {}, ...spec.tables ? { tables: spec.tables } : {} }) };
 }
+var truthy = (v) => /^(1|true|yes|on)$/i.test(String(v ?? "").trim());
+function auditFileFor(cfg, entry, env = process.env) {
+  if (cfg.auditFile) return cfg.auditFile;
+  if (!entry?.ontology || entry.audit === false || truthy(env["ONTOLOGY_NO_AUDIT"])) return void 0;
+  return siblingPath(entry.ontology, "audit");
+}
 function plannerFromConfig(cfg) {
   const p = cfg.planner;
   if (p?.type !== "model") return new RulePlanner();
@@ -2136,19 +2338,33 @@ async function openEngine(name, cfg = loadConfig(), o = {}) {
   const id = name ?? pickSource(cfg, o.cwd).name;
   const entry = id ? cfg.sources[id] : void 0;
   if (!id || !entry) throw new Error(`unknown data source "${name ?? ""}"; configured: ${Object.keys(cfg.sources).join(", ") || "(none)"}${Object.keys(cfg.sources).length ? "" : " \u2014 connect one with: nexus-ontology connect --sqlite <file> | --stdb <database>"}`);
-  const stale = typeof entry.reviewed === "boolean" && entry.ontology ? await (await import("./setup-YM3DNERD.js")).refreshStaleDraft(id, entry, { env: o.env ?? process.env, ...o.cwd ? { cwd: o.cwd } : {} }) : {};
+  const stale = typeof entry.reviewed === "boolean" && entry.ontology ? await (await import("./setup-H5LGXT5V.js")).refreshStaleDraft(id, entry, { env: o.env ?? process.env, ...o.cwd ? { cwd: o.cwd } : {} }) : {};
   const src = await openSource(entry.source);
-  const ontology = entry.ontology ? loadOntology(entry.ontology) : src.ontology;
+  const ontology = o.ontology ?? (entry.ontology ? loadOntology(entry.ontology) : src.ontology);
   if (!ontology) throw new Error(`source "${id}" needs an "ontology" file`);
   const now = entry.now ? new Date(entry.now) : src.now;
-  return new OntologyEngine({ ontology, source: src.source, planner: plannerFromConfig(cfg), ...now ? { now } : {}, ...cfg.auditFile ? { auditFile: cfg.auditFile } : {}, ...entry.reviewed === false ? { unreviewed: { source: id } } : {}, ...stale.notice ? { notices: [stale.notice] } : {}, ...stale.once ? { onceNotices: [stale.once] } : {} });
+  const auditFile = o.audit === false || truthy((o.env ?? process.env)["ONTOLOGY_READONLY"]) && !cfg.auditFile ? void 0 : auditFileFor(cfg, entry, o.env ?? process.env);
+  return new OntologyEngine({ ontology, source: src.source, planner: plannerFromConfig(cfg), sourceName: id, ...now ? { now } : {}, ...auditFile ? { auditFile } : {}, ...entry.reviewed === false ? { unreviewed: { source: id } } : {}, ...stale.notice ? { notices: [stale.notice] } : {}, ...stale.once ? { onceNotices: [stale.once] } : {} });
 }
 
 export {
+  TRUSTS,
+  isTrust,
+  trustRank,
+  defaultTrust,
+  effectiveTrust,
+  lowestTrust,
+  bucketOf,
+  trustOf,
+  parseDefRef,
   OntologyError,
   validateOntology,
   loadOntology,
   metricText,
+  STOP,
+  FILLER,
+  stem,
+  contentTokens,
   unreviewedWarning,
   MemorySource,
   GuardedSource,
@@ -2175,6 +2391,17 @@ export {
   compile,
   validatePlan,
   execute,
+  canonicalJson,
+  sha256,
+  ontologyHash,
+  resultHashOf,
+  ontologyRevision,
+  siblingPath,
+  revisionsDir,
+  appendJsonl,
+  readJsonl,
+  sourcesOfPlan,
+  sourcesOfLog,
   formatValue,
   OntologyEngine,
   FIXTURE_NOW,
@@ -2185,7 +2412,8 @@ export {
   loadConfig,
   pickSource,
   openSource,
+  auditFileFor,
   plannerFromConfig,
   openEngine
 };
-//# sourceMappingURL=chunk-ZPJQUTUH.js.map
+//# sourceMappingURL=chunk-ZP75UYKB.js.map

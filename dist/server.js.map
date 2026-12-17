@@ -2,6 +2,6 @@
   "version": 3,
   "sources": ["../src/server.ts"],
   "sourcesContent": ["#!/usr/bin/env node\n// SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Spitfire-Commercial\n// Copyright (c) 2025-2026 Spitfire Products. See LICENSE and LICENSE-COMMERCIAL.md.\n// `nexus-ontology` MCP server over stdio, for any MCP host (Claude Code: `claude mcp add nexus-ontology -- nexus-ontology-mcp`; the harness: `cortex mcp add`).\nimport { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';\nimport { createOntologyMCP } from './mcp.js';\n\nconst server = createOntologyMCP();\nawait server.connect(new StdioServerTransport());\nfor (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => { void server.close().finally(() => process.exit(0)); });\n"],
-  "mappings": ";;;;;;;;;AAIA,SAAS,4BAA4B;AAGrC,IAAM,SAAS,kBAAkB;AACjC,MAAM,OAAO,QAAQ,IAAI,qBAAqB,CAAC;AAC/C,WAAW,OAAO,CAAC,UAAU,SAAS,EAAY,SAAQ,GAAG,KAAK,MAAM;AAAE,OAAK,OAAO,MAAM,EAAE,QAAQ,MAAM,QAAQ,KAAK,CAAC,CAAC;AAAG,CAAC;",
+  "mappings": ";;;;;;;;;;AAIA,SAAS,4BAA4B;AAGrC,IAAM,SAAS,kBAAkB;AACjC,MAAM,OAAO,QAAQ,IAAI,qBAAqB,CAAC;AAC/C,WAAW,OAAO,CAAC,UAAU,SAAS,EAAY,SAAQ,GAAG,KAAK,MAAM;AAAE,OAAK,OAAO,MAAM,EAAE,QAAQ,MAAM,QAAQ,KAAK,CAAC,CAAC;AAAG,CAAC;",
   "names": []
 }

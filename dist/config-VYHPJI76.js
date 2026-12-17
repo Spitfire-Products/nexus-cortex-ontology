@@ -1,4 +1,5 @@
 import {
+  auditFileFor,
   configFiles,
   isNoDemo,
   loadConfig,
@@ -6,8 +7,9 @@ import {
   openSource,
   pickSource,
   plannerFromConfig
-} from "./chunk-ZPJQUTUH.js";
+} from "./chunk-ZP75UYKB.js";
 export {
+  auditFileFor,
   configFiles,
   isNoDemo,
   loadConfig,
@@ -16,4 +18,4 @@ export {
   pickSource,
   plannerFromConfig
 };
-//# sourceMappingURL=config-RGW4VY7U.js.map
+//# sourceMappingURL=config-VYHPJI76.js.map

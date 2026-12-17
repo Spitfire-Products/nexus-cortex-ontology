@@ -63,7 +63,7 @@ describe('MCP surface: data_describe, data_query, data_sql', () => {
   it('lists the question tools plus the detect and configuration tools, and answers over an in-memory transport', async () => {
     const server = createOntologyMCP({ sources: { demo: { source: { type: 'fixture' } } }, default: 'demo' }, async () => memEngine());
     const [a, b] = InMemoryTransport.createLinkedPair(); const client = new Client({ name: 't', version: '0' }); await Promise.all([server.connect(a), client.connect(b)]);
-    expect((await client.listTools()).tools.map((t) => t.name).sort()).toEqual(['data_approve', 'data_connect', 'data_describe', 'data_detect', 'data_query', 'data_remove', 'data_sql']);   // (setup tools added 2026-12-10; setup.test.ts covers them)
+    expect((await client.listTools()).tools.map((t) => t.name).sort()).toEqual(['data_approve', 'data_connect', 'data_describe', 'data_detect', 'data_proposals', 'data_propose', 'data_query', 'data_remove', 'data_sql']);   // (setup tools added 2026-12-10, proposal tools 0.2.0; setup.test.ts covers them)
     const text = async (name: string, args: Record<string, unknown>) => JSON.parse(((await client.callTool({ name, arguments: args })).content as Array<{ text: string }>)[0]!.text);
     const d = await text('data_describe', {}); expect(d.metrics.map((m: any) => m.id)).toContain('waste_cost'); expect(d.metrics.every((m: any) => m.answerable)).toBe(true);
     const q = await text('data_query', { question: MAIN_Q }); expect(q.status).toBe('ok'); expect(q.rows[0].waste_cost).toBeCloseTo(want, 6);

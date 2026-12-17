@@ -363,10 +363,10 @@ describe('MCP tools', () => {
     return { c, call, names: async () => (await c.listTools()).tools.map((t) => t.name).sort(), tools: async () => (await c.listTools()).tools };
   }
   it('lists the three question tools, data_detect, and the three configuration tools; with ONTOLOGY_READONLY=1 the configuration tools do not exist', async () => {
-    const root = tmp(); const all = await client({ HOME: root }); expect(await all.names()).toEqual(['data_approve', 'data_connect', 'data_describe', 'data_detect', 'data_query', 'data_remove', 'data_sql']); await all.c.close();
-    for (const v of ['1', 'true']) { const ro = await client({ HOME: root, ONTOLOGY_READONLY: v }); expect(await ro.names()).toEqual(['data_describe', 'data_detect', 'data_query', 'data_sql']); await ro.c.close(); }
-    const off = await client({ HOME: root, ONTOLOGY_READONLY: '0' }); expect((await off.names()).length).toBe(7); await off.c.close();
-    const forced = createOntologyMCP(undefined, undefined, { readOnly: true, env: {} }); const [a, b] = InMemoryTransport.createLinkedPair(); const c = new Client({ name: 't', version: '0' }); await Promise.all([forced.connect(a), c.connect(b)]); expect((await c.listTools()).tools.length).toBe(4); await c.close();
+    const root = tmp(); const all = await client({ HOME: root }); expect(await all.names()).toEqual(['data_approve', 'data_connect', 'data_describe', 'data_detect', 'data_proposals', 'data_propose', 'data_query', 'data_remove', 'data_sql']); await all.c.close();
+    for (const v of ['1', 'true']) { const ro = await client({ HOME: root, ONTOLOGY_READONLY: v }); expect(await ro.names()).toEqual(['data_describe', 'data_detect', 'data_proposals', 'data_query', 'data_sql']); await ro.c.close(); }
+    const off = await client({ HOME: root, ONTOLOGY_READONLY: '0' }); expect((await off.names()).length).toBe(9); await off.c.close();
+    const forced = createOntologyMCP(undefined, undefined, { readOnly: true, env: {} }); const [a, b] = InMemoryTransport.createLinkedPair(); const c = new Client({ name: 't', version: '0' }); await Promise.all([forced.connect(a), c.connect(b)]); expect((await c.listTools()).tools.length).toBe(5); await c.close();
   });
   it('the descriptions tell the model: never connect without the user\'s yes, dry run first, never ask for a password, drafts are provisional', async () => {
     const t = Object.fromEntries((await (await client({ HOME: tmp() })).tools()).map((x) => [x.name, x.description ?? '']));

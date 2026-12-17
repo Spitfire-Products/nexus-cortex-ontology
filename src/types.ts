@@ -16,11 +16,15 @@ export interface DataSource {
 }
 
 // ───────────── ontology file ─────────────
+/** 0.2.0: how far a definition is vouched for. certified (a person certified it) > reviewed (a person looked at it) > draft (nobody has). */
+export type Trust = 'certified' | 'reviewed' | 'draft';
+/** Optional trust marks on a definition. Absent `trust` = the source's default (see README "Trust levels"): reviewed in a reviewed or hand-written source, draft in an unreviewed one. */
+export interface TrustMarks { trust?: Trust; /** who certified it (set by `nexus-ontology certify --by`) */ certifiedBy?: string; /** when, ISO */ certifiedAt?: string; }
 export type Expr = number | string | { add: Expr[] } | { sub: Expr[] } | { mul: Expr[] } | { div: Expr[] };
 export type Agg = 'sum' | 'avg' | 'min' | 'max' | 'count' | 'count_distinct';
-export interface Entity { table: string; primaryKey: string; description?: string; synonyms?: string[]; }
+export interface Entity extends TrustMarks { table: string; primaryKey: string; description?: string; synonyms?: string[]; }
 export interface JoinOn { left: string; right: string; /** dimension id whose value normaliser compares both keys (e.g. "part.material") */ normalize?: string; }
-export interface JoinDef {
+export interface JoinDef extends TrustMarks {
   from: string; to: string; on: JoinOn[];
   cardinality?: 'many_to_one' | 'one_to_many' | 'one_to_one';
   /** as-of join: among matching right rows take the latest `right` value that is <= the `left` value (a "entity.column" ref in the joined row; omitted = latest overall) */
@@ -31,13 +35,13 @@ export interface JoinDef {
 }
 export interface NormalizeCfg { strip?: string[]; }
 export interface DimensionValues { canonical?: Record<string, string[]>; sample?: boolean; normalize?: NormalizeCfg; }
-export interface Dimension {
+export interface Dimension extends TrustMarks {
   entity: string; column: string; type: 'string' | 'number' | 'date'; unit?: string; synonyms?: string[]; description?: string;
   /** numeric banding for GROUP BY (e.g. OD bands); rows outside every band, or with no value, fall in `other` */
   bands?: { ranges: Array<{ label: string; gte?: number; lt?: number }>; other?: string };
   values?: DimensionValues; /** date dimensions: how the column stores time */ format?: 'iso' | 'epoch_ms';
 }
-export interface Metric {
+export interface Metric extends TrustMarks {
   label?: string; description?: string; base: string; agg: Agg; expr?: Expr; unit?: string; synonyms: string[];
   joins?: string[]; where?: Array<{ dimension: string; op: 'eq' | 'in'; value: unknown }>; time?: string;
 }
@@ -47,6 +51,8 @@ export interface Ontology {
   version: 1; name: string; description?: string;
   /** the package version that wrote this draft (set by `connect`); absent in a hand-written ontology and in drafts made before 0.1.2 */
   draftedBy?: string;
+  /** 0.2.0: counts every accepted change, certification and approval (integer; absent = 0). The content hash of the file is computed on load, never stored. */
+  revision?: number;
   entities: Record<string, Entity>; joins?: Record<string, JoinDef>;
   dimensions: Record<string, Dimension>; metrics: Record<string, Metric>;
   time?: TimeCfg; governance?: Governance;
@@ -68,7 +74,13 @@ export interface ExecutionPlan { metric: string; base: string; steps: PlanStep[]
 // ───────────── answer ─────────────
 export interface Interpretation { id: string; label: string; definition?: string; }
 export interface Clarification { kind: 'metric' | 'value' | 'dimension'; mention: string; question: string; interpretations: Interpretation[]; }
-export interface DefinitionUsed { id: string; kind: 'metric' | 'dimension' | 'value' | 'time' | 'join'; definition: string; }
+export interface DefinitionUsed { id: string; kind: 'metric' | 'dimension' | 'value' | 'time' | 'join'; definition: string; /** 0.2.0: the trust level of the definition behind this line */ trust?: Trust; }
+/** 0.2.0: what an answer was derived from: the tables and columns its queries read (equal to what the fetch guard saw), the joins and definitions it used with their trust, and the version of the definitions. */
+export interface AnswerSources {
+  tables: string[]; /** `table.column` */ columns: string[]; /** join ids */ joins: string[];
+  definitions: Array<{ kind: 'entity' | 'metric' | 'dimension' | 'join'; id: string; trust: Trust }>;
+  ontologyRevision: number; /** sha-256 (hex) of the ontology as loaded, over canonical JSON */ ontologyHash: string;
+}
 export interface Answer {
   status: 'ok' | 'ambiguous' | 'unanswerable' | 'refused';
   question?: string;
@@ -83,4 +95,9 @@ export interface Answer {
   partial?: true; ignored?: string[];
   /** joins this answer used that the draft PROPOSED and nobody confirmed (`unreviewed: true` on the join); the sentence is in `warnings` */
   unreviewedJoins?: string[];
+  /** 0.2.0 (status ok only): the LOWEST trust level among the definitions the answer used. */
+  trust?: Trust; /** the draft definitions the answer relied on, as `kind:id` */ draftDefinitions?: string[];
+  /** 0.2.0: the citation: what this answer was derived from (always present; empty lists when nothing was read). */
+  sources?: AnswerSources;
+  /** 0.2.0: words of an unanswerable question that matched no metric (what `learn` mines) */ unmatchedWords?: string[];
 }

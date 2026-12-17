@@ -1,4 +1,9 @@
 import {
+  PROPOSAL_KINDS,
+  listProposals,
+  propose
+} from "./chunk-U52VQ2XM.js";
+import {
   SetupError,
   approveDraft,
   connectSource,
@@ -9,15 +14,15 @@ import {
   formatRemove,
   isReadOnly,
   removeSource
-} from "./chunk-XA44AU2W.js";
+} from "./chunk-B5ITUNGE.js";
 import {
   VERSION
-} from "./chunk-OWI2CHDH.js";
+} from "./chunk-A2JTL3QW.js";
 import {
   loadConfig,
   openEngine,
   pickSource
-} from "./chunk-ZPJQUTUH.js";
+} from "./chunk-ZP75UYKB.js";
 
 // src/mcp.ts
 import fs from "node:fs";
@@ -90,7 +95,7 @@ function createOntologyMCP(cfg, open, opts = {}) {
     }
   });
   server.registerTool("data_query", {
-    description: 'Get a NUMBER or table from the user\'s own database by asking in plain language ("how many orders for the west region", "total amount by region last month"): use it for any question about their figures, instead of guessing or writing SQL. Read-only, answered through the semantic layer. Returns status ok|ambiguous|unanswerable|refused, rows, units, the exact queries run (explain), the definitions used and how "last quarter"/ranges were read: quote the figure together with that query/explain so the user can check it. Ambiguity returns clarifications; answer them via `choices` {mention: interpretationId}. When the result carries unreviewed: true, its definitions were drafted automatically and nobody approved them yet: tell the user the figures are provisional. If no database is connected the result says so: offer data_detect, then data_connect.',
+    description: 'Get a NUMBER or table from the user\'s own database by asking in plain language ("how many orders for the west region", "total amount by region last month"): use it for any question about their figures, instead of guessing or writing SQL. Read-only, answered through the semantic layer. Returns status ok|ambiguous|unanswerable|refused, rows, units, the exact queries run (explain), the definitions used and how "last quarter"/ranges were read: quote the figure together with that query/explain so the user can check it. Ambiguity returns clarifications; answer them via `choices` {mention: interpretationId}. When the result carries unreviewed: true, its definitions were drafted automatically and nobody approved them yet: tell the user the figures are provisional. WHAT TO SAY ABOUT TRUST: `trust` (status ok) is the LOWEST level among the definitions used: certified (a person certified them), reviewed, or draft. If it is "draft" (see `draftDefinitions`), say the figure rests on definitions nobody has reviewed; if it is "certified" you may say so. CITE: `sources` ({tables, columns, joins, definitions:[{kind,id,trust}], ontologyRevision, ontologyHash}) is the citation: give it with any number you quote ("from tables \u2026, definition \u2026, revision N"). WHEN THE DEFINITIONS LACK A WORD: if the answer is unanswerable (no metric matched), partial (`ignored` words) or ambiguous only because a synonym, a spelling of a value or a definition is missing, do not guess or work around it: call data_propose with the exact change and tell the user a person must review it. You cannot certify a definition or accept a proposal: those are the user\'s acts (nexus-ontology certify / review, or cortex ontology certify / review). If no database is connected the result says so: offer data_detect, then data_connect.',
     inputSchema: { question: z.string().min(3), source: z.string().optional(), choices: z.record(z.string(), z.string()).optional() }
   }, async ({ question, source, choices }) => {
     if (noSources()) return json(noSource(readOnly));
@@ -111,6 +116,17 @@ function createOntologyMCP(cfg, open, opts = {}) {
       return fail(e);
     }
   });
+  server.registerTool("data_proposals", {
+    description: "List the changes to the definitions that are waiting for a person to review (or, with status, accepted / rejected / all): id, kind, target, the exact change, the reason and evidence. Read-only. Call it before data_propose so you do not propose what is already waiting; a proposal that was rejected is not raised again. You cannot accept or reject: that is the user's act (nexus-ontology review <source> <id> --accept | --reject; from the harness: cortex ontology review \u2026).",
+    inputSchema: { source: z.string().optional(), status: z.enum(["pending", "accepted", "rejected", "all"]).optional() }
+  }, async ({ source, status }) => {
+    if (noSources()) return json(noSource(readOnly));
+    try {
+      return json(listProposals(source, { env, ...status ? { status } : {} }));
+    } catch (e) {
+      return fail(e);
+    }
+  });
   server.registerTool("data_detect", {
     description: 'Find databases the user could connect ("connect a database", "what data is here"): looks in a folder (directory; default: the working directory) for databases: SQLite files, SpacetimeDB modules, and the NAMES of connection variables in .env files. It only looks: it connects to nothing and never reads or returns a secret value. Follow it with data_connect only if the user says yes.',
     inputSchema: { dir: z.string().optional().describe("Directory to look in (absolute, or relative to the working directory); default: the working directory") }
@@ -123,6 +139,25 @@ function createOntologyMCP(cfg, open, opts = {}) {
     }
   });
   if (readOnly) return server;
+  server.registerTool("data_propose", {
+    description: 'PROPOSE a change to the definitions instead of guessing, when data_query could not answer or answered partially because the definitions lack something the user plainly means (a word that matched nothing, a spelling of a value, a missing metric, join or dimension). NOTHING in the ontology changes: the proposal is written to a file and the result gives its id; tell the user a person must review it (nexus-ontology review <source> <id> --accept, or --reject). You cannot certify definitions or accept proposals. The change is validated first, so an invalid one is refused with the problems; a proposal that was rejected before is not raised again; duplicates return the existing id. kinds and their `change`: add_synonym {synonym} (target metric:<id> | dimension:<id> | entity:<id>); add_value_alias {value, alias} (target dimension:<id>: alias is another spelling of the canonical value); add_metric {metric: {base, agg, expr?, synonyms[], unit?, joins?, where?, time?}} (target metric:<new id>); add_dimension {dimension: {entity, column, type, unit?, synonyms?}} (target dimension:<new id>); add_join {join: {from, to, on:[{left,right}], cardinality?}} (target join:<new id>); edit_description {description} (target any definition, or "ontology"). Give a short reason and, as evidence, the question texts. Check data_proposals first.',
+    inputSchema: {
+      kind: z.enum(PROPOSAL_KINDS),
+      target: z.string().min(3).describe("metric:<id> | dimension:<id> | entity:<id> | join:<id> | ontology"),
+      change: z.record(z.string(), z.unknown()).describe("the exact change for the kind (see the tool description)"),
+      reason: z.string().min(3).max(500).describe("why, in one or two sentences"),
+      evidence: z.object({ questions: z.array(z.string()).max(10).optional(), count: z.number().optional() }).optional().describe("the user's question(s) that showed the gap"),
+      source: z.string().optional()
+    }
+  }, async ({ kind, target, change, reason, evidence, source }) => {
+    if (noSources()) return json(noSource(readOnly));
+    try {
+      const r = propose(source, { kind, target, change, reason, ...evidence ? { evidence } : {}, by: "agent" }, { env });
+      return json({ id: r.id, status: r.state.status, raised: r.raised, file: r.file, message: r.message, notes: r.notes, next: r.raised ? "Tell the user: this proposal is waiting for their review and nothing has changed; the message above gives the exact command they run to accept or reject it." : "Tell the user what the message says. Do not raise it again." });
+    } catch (e) {
+      return fail(e);
+    }
+  });
   server.registerTool("data_connect", {
     description: `Connect a database READ-ONLY so data_query can answer from it ("connect this database"; kind "sqlite" with a file path, or "stdb" with a SpacetimeDB database name). NEVER connect without the user's explicit yes. ALWAYS call it first with dry_run: true and show the user what it found (tables, the drafted definitions, excluded secret-looking columns); only connect for real after they agree. Never ask the user to paste a password or connection string into the chat: none is accepted. The drafted definitions are provisional until the user approves them.`,
     inputSchema: {
@@ -171,4 +206,4 @@ function createOntologyMCP(cfg, open, opts = {}) {
 export {
   createOntologyMCP
 };
-//# sourceMappingURL=chunk-GA4UFP2D.js.map
+//# sourceMappingURL=chunk-IL6ZLFOD.js.map

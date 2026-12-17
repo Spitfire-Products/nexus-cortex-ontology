@@ -20,15 +20,19 @@ import {
   isOlderVersion,
   isReadOnly,
   listSources,
+  locate,
   markCategoricalDimensions,
+  needWritable,
   refreshStaleDraft,
   removeSource,
   staleDraftNotice,
   validateDbFile,
-  validateDir
-} from "./chunk-XA44AU2W.js";
-import "./chunk-OWI2CHDH.js";
-import "./chunk-ZPJQUTUH.js";
+  validateDir,
+  withLock,
+  writeAtomic
+} from "./chunk-B5ITUNGE.js";
+import "./chunk-A2JTL3QW.js";
+import "./chunk-ZP75UYKB.js";
 export {
   CATEGORICAL_MAX_VALUES,
   DETECT_MAX_DEPTH,
@@ -51,11 +55,15 @@ export {
   isOlderVersion,
   isReadOnly,
   listSources,
+  locate,
   markCategoricalDimensions,
+  needWritable,
   refreshStaleDraft,
   removeSource,
   staleDraftNotice,
   validateDbFile,
-  validateDir
+  validateDir,
+  withLock,
+  writeAtomic
 };
-//# sourceMappingURL=setup-YM3DNERD.js.map
+//# sourceMappingURL=setup-H5LGXT5V.js.map

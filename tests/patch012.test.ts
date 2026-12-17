@@ -116,7 +116,7 @@ describe('row 29: a draft remembers the package version that wrote it', () => {
     const e2 = await openEngine('gone', c2, { cwd: dir, env }).then((x) => x, (e: Error) => e); expect(fs.readFileSync(g, 'utf8')).toBe(gold); void e2; void old;
   });
   it.runIf(sqlite)('APPROVED + older: the file is NEVER overwritten; a notice rides on every answer (status unchanged) and on `sources`', async () => {
-    await connect('appr'); const f = draftFile('appr'); const old = staleify(f); await approveDraft('appr', { env, cwd: dir });
+    await connect('appr'); const f = draftFile('appr'); staleify(f); await approveDraft('appr', { env, cwd: dir }); const old = fs.readFileSync(f, 'utf8');   // (0.2.0: approving bumps the ontology's revision, so the file is read AFTER the approval)
     const a = await ask('How many bends?', { name: 'appr' }); expect(a.status).toBe('ok'); expect(a.unreviewed).toBeUndefined(); expect(a.warnings.join('\n')).toMatch(/The definitions for "appr" were drafted by an earlier version \(the file records none\); this is .*nexus-ontology remove appr --delete-draft.*connect.*approve it again/s);
     const b = await ask('How many bends?', { name: 'appr' }); expect(b.warnings.some((w) => /definitions for "appr" were drafted/.test(w))).toBe(true); expect(fs.readFileSync(f, 'utf8')).toBe(old); expect(fs.existsSync(`${f}.unversioned.bak`)).toBe(false);
     const src = listSources({ env, cwd: dir }); const row = src.sources.find((x) => x.name === 'appr')!; expect(row.draftedBy).toBeNull(); expect(row.definitionsNote).toMatch(/were drafted by an earlier version/); expect(formatSources(src)).toMatch(/Note: The definitions for "appr"/);

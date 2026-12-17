@@ -11,6 +11,10 @@ import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { formatReport, formatTable, loadGolden, runEval, type Oracle } from './eval.js';
 import { StdbHttpSource } from './stdb.js';
+import { certify, formatCertify, uncertify } from './certify.js';
+import { acceptAll, formatProposals, formatReview, listProposals, reviewProposal, type ProposalStatus } from './proposals.js';
+import { formatLearn, learn } from './learn.js';
+import { formatReplay, replay } from './replay.js';
 import { SetupError, approveDraft, connectSource, detectSources, formatApprove, formatConnect, formatDetect, formatRemove, formatSources, isReadOnly, listSources, removeSource } from './setup.js';
 import { unreviewedWarning } from './util.js';
 import { HELP } from './help.js';
@@ -22,12 +26,13 @@ if (cmd === undefined || args.includes('--help') || args.includes('-h') || cmd =
 const flag = (n: string): string | undefined => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
 const flags = (n: string): string[] => args.flatMap((a, i) => (a === n && args[i + 1] ? [args[i + 1]!] : []));
 const has = (n: string): boolean => args.includes(n);
-const valued = new Set(['--source', '--config', '--choose', '--db', '--oracle', '--out', '--name', '--sqlite', '--stdb', '--host', '--tables']);
+const valued = new Set(['--source', '--config', '--choose', '--db', '--oracle', '--out', '--name', '--sqlite', '--stdb', '--host', '--tables', '--by', '--note', '--kind', '--status', '--min-count']);
 const positional = args.slice(1).filter((a, i, all) => !a.startsWith('--') && !valued.has(all[i - 1] ?? ''));
-const usage = (): never => { console.error('(nexus-ontology --help shows every command with an example)\nusage: nexus-ontology describe | ask <question> | query <semantic.json> | eval <golden.json> | live-smoke   [--source NAME] [--config FILE] [--choose mention=id] [--json]\n       nexus-ontology detect [dir] | connect --sqlite <file> | --stdb <database> [--host url] [--tables a,b] [--name x] [--project] [--dry-run] | approve <name> | remove <name> [--delete-draft] | sources   [--json]\nwith no config the built-in SYNTHETIC tube-shop demo is used (unless ONTOLOGY_NO_DEMO=1).'); return process.exit(2); };
+const usage = (): never => { console.error('(nexus-ontology --help shows every command with an example)\nusage: nexus-ontology describe | ask <question> | query <semantic.json> | eval <golden.json> | live-smoke   [--source NAME] [--config FILE] [--choose mention=id] [--json]\n       nexus-ontology certify <source> <kind>.<id> [--by name] | uncertify <source> <kind>.<id> | proposals <source> [--status pending|accepted|rejected|all] | review <source> <id> --accept|--reject [--note text] [--by name] | review <source> --accept-all --kind <kind> | learn <source> [--min-count 2] [--dry-run] | replay <source> <line|id|last> [--logged]   [--json]\n       nexus-ontology detect [dir] | connect --sqlite <file> | --stdb <database> [--host url] [--tables a,b] [--name x] [--project] [--dry-run] | approve <name> | remove <name> [--delete-draft] | sources   [--json]\nwith no config the built-in SYNTHETIC tube-shop demo is used (unless ONTOLOGY_NO_DEMO=1).'); return process.exit(2); };
 
 function show(a: Answer): string {
   const L: string[] = [`[${a.status}${a.partial ? `, partial${a.ignored?.length ? ` — not used: ${a.ignored.join(', ')}` : ''}` : ''}] ${a.summary}`];
+  if (a.trust) L.push(`trust: ${a.trust}${a.draftDefinitions?.length ? ` (draft: ${a.draftDefinitions.join(', ')})` : ''}`);
   const unreviewed = a.warnings.find((w) => w.startsWith('These definitions were drafted automatically')); if (a.unreviewed || unreviewed) L.push('', `!! UNREVIEWED: ${unreviewed ?? unreviewedWarning('<name>')}`);
   if (a.rows.length) { const cols = a.columns.map((c) => c.name); L.push('', cols.join('\t'), ...a.rows.slice(0, 40).map((r) => cols.map((c) => { const v = r[c]; return typeof v === 'number' && !Number.isInteger(v) ? formatValue(v) : String(v ?? ''); }).join('\t'))); }
   if (a.clarifications?.length) for (const c of a.clarifications) L.push('', `? ${c.question}`, ...c.interpretations.map((i) => `   [${i.id}] ${i.label}${i.definition ? '  = ' + i.definition : ''}`), `   re-ask with --choose "${c.mention}=<id>"`);
@@ -36,6 +41,7 @@ function show(a: Answer): string {
   if (a.interpretation.length) L.push('', 'interpretation:', ...a.interpretation.map((x) => '  - ' + x));
   if (a.explain.length) L.push('', 'how it was computed:', ...a.explain.map((x) => '  ' + x));
   if (a.definitionsUsed.length) L.push('', 'definitions used:', ...a.definitionsUsed.map((d) => `  ${d.kind} ${d.id}: ${d.definition}`));
+  if (a.sources && (a.sources.tables.length || a.sources.definitions.length)) L.push('', `from: tables ${a.sources.tables.join(', ') || '(none)'}; columns ${a.sources.columns.join(', ') || '(none)'}${a.sources.joins.length ? `; joins ${a.sources.joins.join(', ')}` : ''}; definitions ${a.sources.definitions.map((d) => `${d.kind} ${d.id} (${d.trust})`).join(', ')}; revision ${a.sources.ontologyRevision} (hash ${a.sources.ontologyHash.slice(0, 12)})`);
   const others = a.warnings.filter((w) => !w.startsWith('These definitions were drafted automatically')); if (others.length) L.push('', 'warnings:', ...others.map((x) => '  ! ' + x));
   return L.join('\n');
 }
@@ -71,8 +77,25 @@ async function setup(): Promise<void> {
   out(r, formatConnect(r));
 }
 
+const CURATE = ['certify', 'uncertify', 'proposals', 'review', 'learn', 'replay'];
+async function curate(): Promise<void> {
+  const json = has('--json'); const out = (v: unknown, text: string): void => console.log(json ? JSON.stringify(v, null, 2) : text);
+  const src = positional[0]; if (!src) usage();
+  const by = flag('--by'); const note = flag('--note');
+  if (cmd === 'certify' || cmd === 'uncertify') { const ref = positional[1]; if (!ref) usage(); const r = await (cmd === 'certify' ? certify : uncertify)(src, ref!, { ...(by ? { by } : {}) }); out(r, formatCertify(r)); return; }
+  if (cmd === 'proposals') { const st = (flag('--status') ?? 'pending') as ProposalStatus | 'all'; if (!['pending', 'accepted', 'rejected', 'all'].includes(st)) usage(); const r = listProposals(src, { status: st }); out(r, formatProposals(r)); return; }
+  if (cmd === 'review') {
+    if (has('--accept-all')) { const r = await acceptAll(src, { kind: flag('--kind') ?? '', ...(by ? { by } : {}), ...(note ? { note } : {}) }); out(r, `${r.accepted.length} accepted${r.skipped ? `, ${r.skipped} of other kinds left pending` : ''}${r.failed.length ? `, ${r.failed.length} refused:\n${r.failed.map((f) => `  ${f.id}: ${f.error}`).join('\n')}` : ''}${r.accepted.length ? '\n' + r.accepted.map((x) => formatReview(x)).join('\n') : ''}`); if (r.failed.length) process.exitCode = 1; return; }
+    const id = positional[1]; if (!id || has('--accept') === has('--reject')) { console.error('review needs exactly one of --accept or --reject (or --accept-all --kind <kind>).'); usage(); }
+    const r = await reviewProposal(src, id!, { decision: has('--accept') ? 'accept' : 'reject', ...(by ? { by } : {}), ...(note ? { note } : {}) }); out(r, formatReview(r)); return;
+  }
+  if (cmd === 'learn') { const mc = flag('--min-count'); const r = await learn(src, { ...(mc ? { minCount: Number(mc) } : {}), ...(has('--dry-run') ? { dryRun: true } : {}) }); out(r, formatLearn(r)); return; }
+  if (cmd === 'replay') { const ref = positional[1]; if (!ref) usage(); const r = await replay(src, ref!, { ...(has('--logged') ? { logged: true } : {}) }); out(r, formatReplay(r)); process.exitCode = r.sameResult === false ? 1 : 0; return; }
+}
+
 try {
-  if (cmd && ['detect', 'connect', 'approve', 'remove', 'sources'].includes(cmd)) await setup();
+  if (cmd && CURATE.includes(cmd)) await curate();
+  else if (cmd && ['detect', 'connect', 'approve', 'remove', 'sources'].includes(cmd)) await setup();
   else if (cmd === 'live-smoke') await liveSmoke();
   else if (cmd === 'introspect') {
     const cfg = loadConfig(flag('--config')); const id = flag('--source') ?? cfg.default ?? Object.keys(cfg.sources)[0]; const entry = id ? cfg.sources[id] : undefined; if (!id || !entry) throw new Error('no data source configured for introspect');

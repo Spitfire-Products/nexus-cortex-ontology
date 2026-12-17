@@ -1,5 +1,6 @@
 // src/version.ts
-var VERSION = "0.1.4";
+var VERSION = "0.2.0";
+var DRAFTER_VERSION = "0.1.4";
 
 // src/introspect.ts
 var SECRET = /(token|secret|password|passwd|credential|api_?key|private_?key|ssn|salt|hash)/i;
@@ -206,8 +207,9 @@ async function schemaFromSource(source, sample = 25, only) {
 
 export {
   VERSION,
+  DRAFTER_VERSION,
   isSecretName,
   introspect,
   schemaFromSource
 };
-//# sourceMappingURL=chunk-OWI2CHDH.js.map
+//# sourceMappingURL=chunk-A2JTL3QW.js.map

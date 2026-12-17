@@ -1,10 +1,24 @@
 #!/usr/bin/env node
 import {
+  certify,
+  formatCertify,
+  formatLearn,
+  formatReplay,
   formatReport,
   formatTable,
+  learn,
   loadGolden,
-  runEval
-} from "./chunk-VZLALH5B.js";
+  replay,
+  runEval,
+  uncertify
+} from "./chunk-ZWQXWIUE.js";
+import {
+  acceptAll,
+  formatProposals,
+  formatReview,
+  listProposals,
+  reviewProposal
+} from "./chunk-U52VQ2XM.js";
 import {
   SetupError,
   approveDraft,
@@ -18,17 +32,17 @@ import {
   isReadOnly,
   listSources,
   removeSource
-} from "./chunk-XA44AU2W.js";
+} from "./chunk-B5ITUNGE.js";
 import {
   VERSION
-} from "./chunk-OWI2CHDH.js";
+} from "./chunk-A2JTL3QW.js";
 import {
   StdbHttpSource,
   formatValue,
   loadConfig,
   openEngine,
   unreviewedWarning
-} from "./chunk-ZPJQUTUH.js";
+} from "./chunk-ZP75UYKB.js";
 
 // src/cli.ts
 import fs from "node:fs";
@@ -46,6 +60,13 @@ Connect a database (the first time):
   approve <name>                nexus-ontology approve shop                  after you looked at the draft (edit the file first if you like)
   sources                       nexus-ontology sources                       each source: default, reviewed or UNREVIEWED, read-only, in scope here
   remove <name> [--delete-draft]  nexus-ontology remove shop                disconnect; the database is never touched
+
+Trust, proposals and lineage (0.2.0; a person's acts, none of them is an agent tool):
+  certify <source> <kind>.<id> [--by name]   nexus-ontology certify shop metric.order_count   mark one definition certified (kinds: metric, dimension, join, entity); uncertify <source> <kind>.<id> removes it
+  proposals <source> [--status pending|accepted|rejected|all]   nexus-ontology proposals shop        changes the agent or usage proposed, waiting for review
+  review <source> <id> --accept | --reject [--note text] [--by name]   nexus-ontology review shop p-1a2b3c4d --accept     apply (or refuse) one proposal; --accept-all --kind add_synonym for scripts
+  learn <source> [--min-count 2] [--dry-run]   nexus-ontology learn shop                          turn the questions that went wrong into proposals (never edits the ontology)
+  replay <source> <line|id|last> [--logged]    nexus-ontology replay shop last                     run a logged question again: did the definitions or the result change?
 
 Ask:
   ask <question>                nexus-ontology ask "total amount by region last month"
@@ -77,14 +98,15 @@ var flag = (n) => {
 };
 var flags = (n) => args.flatMap((a, i) => a === n && args[i + 1] ? [args[i + 1]] : []);
 var has = (n) => args.includes(n);
-var valued = /* @__PURE__ */ new Set(["--source", "--config", "--choose", "--db", "--oracle", "--out", "--name", "--sqlite", "--stdb", "--host", "--tables"]);
+var valued = /* @__PURE__ */ new Set(["--source", "--config", "--choose", "--db", "--oracle", "--out", "--name", "--sqlite", "--stdb", "--host", "--tables", "--by", "--note", "--kind", "--status", "--min-count"]);
 var positional = args.slice(1).filter((a, i, all) => !a.startsWith("--") && !valued.has(all[i - 1] ?? ""));
 var usage = () => {
-  console.error("(nexus-ontology --help shows every command with an example)\nusage: nexus-ontology describe | ask <question> | query <semantic.json> | eval <golden.json> | live-smoke   [--source NAME] [--config FILE] [--choose mention=id] [--json]\n       nexus-ontology detect [dir] | connect --sqlite <file> | --stdb <database> [--host url] [--tables a,b] [--name x] [--project] [--dry-run] | approve <name> | remove <name> [--delete-draft] | sources   [--json]\nwith no config the built-in SYNTHETIC tube-shop demo is used (unless ONTOLOGY_NO_DEMO=1).");
+  console.error("(nexus-ontology --help shows every command with an example)\nusage: nexus-ontology describe | ask <question> | query <semantic.json> | eval <golden.json> | live-smoke   [--source NAME] [--config FILE] [--choose mention=id] [--json]\n       nexus-ontology certify <source> <kind>.<id> [--by name] | uncertify <source> <kind>.<id> | proposals <source> [--status pending|accepted|rejected|all] | review <source> <id> --accept|--reject [--note text] [--by name] | review <source> --accept-all --kind <kind> | learn <source> [--min-count 2] [--dry-run] | replay <source> <line|id|last> [--logged]   [--json]\n       nexus-ontology detect [dir] | connect --sqlite <file> | --stdb <database> [--host url] [--tables a,b] [--name x] [--project] [--dry-run] | approve <name> | remove <name> [--delete-draft] | sources   [--json]\nwith no config the built-in SYNTHETIC tube-shop demo is used (unless ONTOLOGY_NO_DEMO=1).");
   return process.exit(2);
 };
 function show(a) {
   const L = [`[${a.status}${a.partial ? `, partial${a.ignored?.length ? ` \u2014 not used: ${a.ignored.join(", ")}` : ""}` : ""}] ${a.summary}`];
+  if (a.trust) L.push(`trust: ${a.trust}${a.draftDefinitions?.length ? ` (draft: ${a.draftDefinitions.join(", ")})` : ""}`);
   const unreviewed = a.warnings.find((w) => w.startsWith("These definitions were drafted automatically"));
   if (a.unreviewed || unreviewed) L.push("", `!! UNREVIEWED: ${unreviewed ?? unreviewedWarning("<name>")}`);
   if (a.rows.length) {
@@ -100,6 +122,7 @@ function show(a) {
   if (a.interpretation.length) L.push("", "interpretation:", ...a.interpretation.map((x) => "  - " + x));
   if (a.explain.length) L.push("", "how it was computed:", ...a.explain.map((x) => "  " + x));
   if (a.definitionsUsed.length) L.push("", "definitions used:", ...a.definitionsUsed.map((d) => `  ${d.kind} ${d.id}: ${d.definition}`));
+  if (a.sources && (a.sources.tables.length || a.sources.definitions.length)) L.push("", `from: tables ${a.sources.tables.join(", ") || "(none)"}; columns ${a.sources.columns.join(", ") || "(none)"}${a.sources.joins.length ? `; joins ${a.sources.joins.join(", ")}` : ""}; definitions ${a.sources.definitions.map((d) => `${d.kind} ${d.id} (${d.trust})`).join(", ")}; revision ${a.sources.ontologyRevision} (hash ${a.sources.ontologyHash.slice(0, 12)})`);
   const others = a.warnings.filter((w) => !w.startsWith("These definitions were drafted automatically"));
   if (others.length) L.push("", "warnings:", ...others.map((x) => "  ! " + x));
   return L.join("\n");
@@ -167,16 +190,71 @@ async function setup() {
   const r = await connectSource({ kind: sqlite !== void 0 ? "sqlite" : "stdb", ...sqlite !== void 0 ? { path: sqlite } : { database: stdb }, ...host ? { host } : {}, ...tables ? { tables } : {}, ...name ? { name } : {}, ...has("--project") ? { scope: "project" } : {}, ...has("--dry-run") ? { dryRun: true } : {} });
   out(r, formatConnect(r));
 }
+var CURATE = ["certify", "uncertify", "proposals", "review", "learn", "replay"];
+async function curate() {
+  const json = has("--json");
+  const out = (v, text) => console.log(json ? JSON.stringify(v, null, 2) : text);
+  const src = positional[0];
+  if (!src) usage();
+  const by = flag("--by");
+  const note = flag("--note");
+  if (cmd === "certify" || cmd === "uncertify") {
+    const ref = positional[1];
+    if (!ref) usage();
+    const r = await (cmd === "certify" ? certify : uncertify)(src, ref, { ...by ? { by } : {} });
+    out(r, formatCertify(r));
+    return;
+  }
+  if (cmd === "proposals") {
+    const st = flag("--status") ?? "pending";
+    if (!["pending", "accepted", "rejected", "all"].includes(st)) usage();
+    const r = listProposals(src, { status: st });
+    out(r, formatProposals(r));
+    return;
+  }
+  if (cmd === "review") {
+    if (has("--accept-all")) {
+      const r2 = await acceptAll(src, { kind: flag("--kind") ?? "", ...by ? { by } : {}, ...note ? { note } : {} });
+      out(r2, `${r2.accepted.length} accepted${r2.skipped ? `, ${r2.skipped} of other kinds left pending` : ""}${r2.failed.length ? `, ${r2.failed.length} refused:
+${r2.failed.map((f) => `  ${f.id}: ${f.error}`).join("\n")}` : ""}${r2.accepted.length ? "\n" + r2.accepted.map((x) => formatReview(x)).join("\n") : ""}`);
+      if (r2.failed.length) process.exitCode = 1;
+      return;
+    }
+    const id = positional[1];
+    if (!id || has("--accept") === has("--reject")) {
+      console.error("review needs exactly one of --accept or --reject (or --accept-all --kind <kind>).");
+      usage();
+    }
+    const r = await reviewProposal(src, id, { decision: has("--accept") ? "accept" : "reject", ...by ? { by } : {}, ...note ? { note } : {} });
+    out(r, formatReview(r));
+    return;
+  }
+  if (cmd === "learn") {
+    const mc = flag("--min-count");
+    const r = await learn(src, { ...mc ? { minCount: Number(mc) } : {}, ...has("--dry-run") ? { dryRun: true } : {} });
+    out(r, formatLearn(r));
+    return;
+  }
+  if (cmd === "replay") {
+    const ref = positional[1];
+    if (!ref) usage();
+    const r = await replay(src, ref, { ...has("--logged") ? { logged: true } : {} });
+    out(r, formatReplay(r));
+    process.exitCode = r.sameResult === false ? 1 : 0;
+    return;
+  }
+}
 try {
-  if (cmd && ["detect", "connect", "approve", "remove", "sources"].includes(cmd)) await setup();
+  if (cmd && CURATE.includes(cmd)) await curate();
+  else if (cmd && ["detect", "connect", "approve", "remove", "sources"].includes(cmd)) await setup();
   else if (cmd === "live-smoke") await liveSmoke();
   else if (cmd === "introspect") {
     const cfg = loadConfig(flag("--config"));
     const id = flag("--source") ?? cfg.default ?? Object.keys(cfg.sources)[0];
     const entry = id ? cfg.sources[id] : void 0;
     if (!id || !entry) throw new Error("no data source configured for introspect");
-    const { introspect, schemaFromSource } = await import("./introspect-SVAOQRII.js");
-    const { openSource } = await import("./config-RGW4VY7U.js");
+    const { introspect, schemaFromSource } = await import("./introspect-ZJTHVCAO.js");
+    const { openSource } = await import("./config-VYHPJI76.js");
     const { ontology, report } = introspect(await schemaFromSource((await openSource(entry.source)).source), { name: flag("--name") ?? flag("--source") ?? "draft" });
     const out = flag("--out");
     if (out) fs.writeFileSync(out, JSON.stringify(ontology, null, 2) + "\n");

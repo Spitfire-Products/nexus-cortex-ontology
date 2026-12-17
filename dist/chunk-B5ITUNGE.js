@@ -1,28 +1,105 @@
 import {
+  DRAFTER_VERSION,
   VERSION,
   introspect,
   schemaFromSource
-} from "./chunk-OWI2CHDH.js";
+} from "./chunk-A2JTL3QW.js";
 import {
   OntologyError,
   SqliteSource,
+  appendJsonl,
   assertSelectOnly,
   configFiles,
   isNoDemo,
   loadConfig,
   loadOntology,
+  ontologyHash,
+  ontologyRevision,
   openSource,
   pickSource,
   planSqliteOpen,
   readSqliteHeader,
+  revisionsDir,
+  siblingPath,
   sqliteAvailable,
   validateOntology
-} from "./chunk-ZPJQUTUH.js";
+} from "./chunk-ZP75UYKB.js";
 
 // src/setup.ts
+import fs2 from "node:fs";
+import os2 from "node:os";
+import path2 from "node:path";
+
+// src/mutate.ts
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+function defaultWho(env = process.env) {
+  const v = env["USER"] || env["USERNAME"] || env["LOGNAME"];
+  if (v) return String(v);
+  try {
+    return os.userInfo().username || "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+function resolveSource(name, o = {}) {
+  const env = o.env ?? process.env;
+  const cwd = o.cwd ?? process.cwd();
+  let want = name?.trim();
+  if (!want) {
+    const cfg2 = loadConfig(void 0, env, cwd);
+    want = pickSource(cfg2, cwd).name;
+    if (!want) throw new SetupError("not-found", "No data source is connected yet. Connect one first: nexus-ontology connect --sqlite <file> | --stdb <database>.");
+  }
+  const { file, doc, entry } = locate(want, { env, cwd });
+  const key = Object.keys(doc.sources ?? {}).find((k) => k === want || k.toLowerCase() === want.toLowerCase()) ?? want;
+  if (!entry.ontology) throw new SetupError("no-ontology-file", `"${key}" has no ontology file (it uses built-in definitions), so there is nothing to certify, review or learn into. Connect your own database to get one: nexus-ontology connect --sqlite <file> | --stdb <database>.`);
+  const ontologyFile = path.resolve(path.dirname(file), entry.ontology);
+  const cfg = loadConfig(file, env, cwd);
+  return { name: key, configFile: file, entry, ontologyFile, reviewed: typeof entry.reviewed === "boolean" ? entry.reviewed : null, cfg };
+}
+async function mutateOntology(file, o, apply) {
+  return withLock(file, () => {
+    let raw;
+    let text;
+    try {
+      text = fs.readFileSync(file, "utf8");
+      raw = JSON.parse(text);
+    } catch (e) {
+      throw new SetupError("invalid-draft", `The ontology file ${file} cannot be read (${e.message}); nothing was changed.`);
+    }
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new SetupError("invalid-draft", `The ontology file ${file} is not a JSON object; nothing was changed.`);
+    const before = JSON.parse(text);
+    const revisionBefore = ontologyRevision(before);
+    const hashBefore = ontologyHash(before);
+    const warnings = apply(raw) ?? [];
+    raw["revision"] = revisionBefore + 1;
+    try {
+      validateOntology(JSON.parse(JSON.stringify(raw)));
+    } catch (e) {
+      throw new SetupError("invalid-draft", e instanceof OntologyError ? `The change would make ${path.basename(file)} invalid, so nothing was written:
+ - ${e.issues.join("\n - ")}` : e.message);
+    }
+    const snap = path.join(revisionsDir(file), `${revisionBefore}.json`);
+    try {
+      if (!fs.existsSync(snap)) {
+        fs.mkdirSync(path.dirname(snap), { recursive: true });
+        fs.writeFileSync(snap, JSON.stringify(before, null, 2) + "\n", { flag: "wx" });
+      }
+    } catch {
+    }
+    writeAtomic(file, raw);
+    const hashAfter = ontologyHash(raw);
+    const changelog = siblingPath(file, "changelog");
+    appendJsonl(changelog, { revision: revisionBefore + 1, when: (o.now ?? /* @__PURE__ */ new Date()).toISOString(), who: o.who, what: o.what, ...o.detail ?? {}, ...warnings.length ? { warnings } : {}, hashBefore, hashAfter });
+    const res = { file, revisionBefore, revisionAfter: revisionBefore + 1, hashBefore, hashAfter, changelog, warnings };
+    o.afterWrite?.(res);
+    return res;
+  });
+}
+
+// src/setup.ts
 var SetupError = class extends Error {
   constructor(code, message) {
     super(message);
@@ -39,20 +116,20 @@ var needWritable = (env, what) => {
 };
 var homeDir = (env) => (
   /* CORTEX_HOME = the parent of .cortex, as in the harness and the librarian */
-  env["CORTEX_HOME"] || env["HOME"] || os.homedir()
+  env["CORTEX_HOME"] || env["HOME"] || os2.homedir()
 );
 var canon = (p) => {
   try {
-    return fs.realpathSync(p);
+    return fs2.realpathSync(p);
   } catch {
-    return path.resolve(p);
+    return path2.resolve(p);
   }
 };
 var foldCase = process.platform === "win32" || process.platform === "darwin";
 var same = (a, b) => foldCase ? a.toLowerCase() === b.toLowerCase() : a === b;
 var isInside = (outer, inner) => {
-  const r = path.relative(outer, inner);
-  return r === "" || !r.startsWith("..") && !path.isAbsolute(r);
+  const r = path2.relative(outer, inner);
+  return r === "" || !r.startsWith("..") && !path2.isAbsolute(r);
 };
 var inside = (outer, inner) => foldCase ? isInside(outer.toLowerCase(), inner.toLowerCase()) : isInside(outer, inner);
 var REFUSED_PATHS = [
@@ -63,16 +140,16 @@ var REFUSED_PATHS = [
 ];
 var POSIX_INSIDE = ["/etc", "/proc", "/sys", "/dev", "/boot", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/run", "/root", "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/lib32", "/usr/lib64", "/usr/libexec", "/usr/local/bin", "/usr/local/sbin", "/var/run", "/var/lib", "/System", "/Library/Keychains", "/private/etc"];
 var POSIX_EXACT = ["/usr", "/var", "/opt", "/tmp", "/mnt", "/media", "/srv", "/home", "/Users", "/Volumes", "/Applications", "/Library", "/private", "/private/var", "/private/tmp", "/usr/local", "/usr/share", "/var/log"];
-var HOME_SENSITIVE = [".ssh", ".gnupg", ".aws", ".kube", ".docker", ".azure", ".password-store", path.join(".config", "gcloud"), ".cortex"];
+var HOME_SENSITIVE = [".ssh", ".gnupg", ".aws", ".kube", ".docker", ".azure", ".password-store", path2.join(".config", "gcloud"), ".cortex"];
 function refusalFor(real, homes, isDir) {
-  if (path.parse(real).root === real) return "that is the filesystem root.";
+  if (path2.parse(real).root === real) return "that is the filesystem root.";
   if (isDir) for (const h of homes) {
     if (same(h, real)) return "that is your home directory itself: too broad and full of private files. Pick a folder inside it.";
     if (inside(real, h)) return "that directory contains your home directory: too broad.";
   }
   const underHome = homes.some((h) => inside(h, real));
   for (const h of homes) for (const s of HOME_SENSITIVE) {
-    if (inside(path.join(h, s), real)) return `${path.join("~", s)} holds credentials or the harness's own data; it is never used as a data source.`;
+    if (inside(path2.join(h, s), real)) return `${path2.join("~", s)} holds credentials or the harness's own data; it is never used as a data source.`;
   }
   if (process.platform === "win32") {
     const win = [process.env["SystemRoot"], process.env["ProgramFiles"], process.env["ProgramFiles(x86)"], process.env["ProgramData"]].filter((x) => !!x);
@@ -87,16 +164,16 @@ function refusalFor(real, homes, isDir) {
   }
   return null;
 }
-var homesOf = (env) => [.../* @__PURE__ */ new Set([canon(homeDir(env)), canon(os.homedir())])];
+var homesOf = (env) => [.../* @__PURE__ */ new Set([canon(homeDir(env)), canon(os2.homedir())])];
 function resolveInput(input, what, cwd, env) {
   if (typeof input !== "string" || !input.trim()) throw new SetupError("bad-path", `${what} is required.`);
   let p = input.trim();
   if (p.includes("\0") || p.length > 4096) throw new SetupError("bad-path", "That is not a usable path.");
   if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(p)) throw new SetupError("credentials-refused", "That looks like a connection URL, not a file path. A connection string is never accepted (it may hold a password); only a SQLite file path or a SpacetimeDB database name can be connected.");
-  if (p === "~" || p.startsWith("~/") || p.startsWith("~" + path.sep)) p = path.join(homeDir(env), p.slice(1));
-  const abs = path.resolve(cwd, p);
+  if (p === "~" || p.startsWith("~/") || p.startsWith("~" + path2.sep)) p = path2.join(homeDir(env), p.slice(1));
+  const abs = path2.resolve(cwd, p);
   try {
-    return { abs, real: fs.realpathSync(abs) };
+    return { abs, real: fs2.realpathSync(abs) };
   } catch (e) {
     throw new SetupError("bad-path", e.code === "ENOENT" ? `${abs} does not exist.` : `${abs} cannot be read (${e.code ?? "error"}).`);
   }
@@ -106,14 +183,14 @@ function validateDir(input, o = {}) {
   const { real } = resolveInput(input, "A directory path", o.cwd ?? process.cwd(), env);
   let st;
   try {
-    st = fs.statSync(real);
+    st = fs2.statSync(real);
   } catch {
     throw new SetupError("bad-path", `${real} cannot be read.`);
   }
   if (!st.isDirectory()) throw new SetupError("bad-path", `${real} is not a directory.`);
   try {
-    fs.accessSync(real, fs.constants.R_OK | fs.constants.X_OK);
-    fs.readdirSync(real);
+    fs2.accessSync(real, fs2.constants.R_OK | fs2.constants.X_OK);
+    fs2.readdirSync(real);
   } catch {
     throw new SetupError("bad-path", `${real} is not readable by this user.`);
   }
@@ -126,7 +203,7 @@ function validateDbFile(input, o = {}) {
   const { real } = resolveInput(input, "The path of the SQLite file", o.cwd ?? process.cwd(), env);
   let st;
   try {
-    st = fs.statSync(real);
+    st = fs2.statSync(real);
   } catch {
     throw new SetupError("bad-path", `${real} cannot be read.`);
   }
@@ -134,7 +211,7 @@ function validateDbFile(input, o = {}) {
   const why = refusalFor(real, homesOf(env), false);
   if (why) throw new SetupError("refused-path", `Refusing ${real}: ${why}`);
   try {
-    fs.accessSync(real, fs.constants.R_OK);
+    fs2.accessSync(real, fs2.constants.R_OK);
   } catch {
     throw new SetupError("bad-path", `${real} is not readable by this user.`);
   }
@@ -145,7 +222,7 @@ function validateDbFile(input, o = {}) {
 function readConfigDoc(file) {
   let text;
   try {
-    text = fs.readFileSync(file, "utf8");
+    text = fs2.readFileSync(file, "utf8");
   } catch (e) {
     if (e.code === "ENOENT") return void 0;
     throw new SetupError("corrupt-config", `Cannot read ${file} (${e.code ?? "error"}); nothing was changed.`);
@@ -164,18 +241,18 @@ function readConfigDoc(file) {
 var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function withLock(file, fn) {
   const lock = file + ".lock";
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs2.mkdirSync(path2.dirname(file), { recursive: true });
   let fd = -1;
   const until = Date.now() + 5e3;
   for (; ; ) {
     try {
-      fd = fs.openSync(lock, "wx");
+      fd = fs2.openSync(lock, "wx");
       break;
     } catch (e) {
       if (e.code !== "EEXIST") throw new SetupError("write-failed", `Cannot lock ${file} (${e.code ?? "error"}).`);
       try {
-        if (Date.now() - fs.statSync(lock).mtimeMs > 3e4) {
-          fs.unlinkSync(lock);
+        if (Date.now() - fs2.statSync(lock).mtimeMs > 3e4) {
+          fs2.unlinkSync(lock);
           continue;
         }
       } catch {
@@ -189,11 +266,11 @@ async function withLock(file, fn) {
     return await fn();
   } finally {
     try {
-      fs.closeSync(fd);
+      fs2.closeSync(fd);
     } catch {
     }
     try {
-      fs.unlinkSync(lock);
+      fs2.unlinkSync(lock);
     } catch {
     }
   }
@@ -201,22 +278,22 @@ async function withLock(file, fn) {
 function writeAtomic(file, doc) {
   let target = file;
   try {
-    if (fs.lstatSync(file).isSymbolicLink()) target = fs.realpathSync(file);
+    if (fs2.lstatSync(file).isSymbolicLink()) target = fs2.realpathSync(file);
   } catch {
   }
   const tmp = `${target}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
   try {
-    const fd = fs.openSync(tmp, "w", 420);
+    const fd = fs2.openSync(tmp, "w", 420);
     try {
-      fs.writeFileSync(fd, JSON.stringify(doc, null, 2) + "\n");
-      fs.fsyncSync(fd);
+      fs2.writeFileSync(fd, JSON.stringify(doc, null, 2) + "\n");
+      fs2.fsyncSync(fd);
     } finally {
-      fs.closeSync(fd);
+      fs2.closeSync(fd);
     }
-    fs.renameSync(tmp, target);
+    fs2.renameSync(tmp, target);
   } catch (e) {
     try {
-      fs.unlinkSync(tmp);
+      fs2.unlinkSync(tmp);
     } catch {
     }
     throw new SetupError("write-failed", `Could not write ${file} (${e.code ?? e.message}); nothing was changed.`);
@@ -234,8 +311,8 @@ async function updateConfig(file, mutate) {
 function configTarget(scope, o = {}) {
   const env = o.env ?? process.env;
   const cwd = o.cwd ?? process.cwd();
-  const file = scope === "project" ? path.join(canon(cwd), ".cortex", "ontology.json") : env["ONTOLOGY_CONFIG"] ? path.resolve(cwd, env["ONTOLOGY_CONFIG"]) : path.join(homeDir(env), ".cortex", "ontology.json");
-  return { file, draftDir: path.join(path.dirname(file), "ontology") };
+  const file = scope === "project" ? path2.join(canon(cwd), ".cortex", "ontology.json") : env["ONTOLOGY_CONFIG"] ? path2.resolve(cwd, env["ONTOLOGY_CONFIG"]) : path2.join(homeDir(env), ".cortex", "ontology.json");
+  return { file, draftDir: path2.join(path2.dirname(file), "ontology") };
 }
 var DETECT_MAX_DEPTH = 3;
 var DETECT_MAX_ENTRIES = 2e4;
@@ -244,7 +321,7 @@ var DB_EXT = /\.(db|db3|sqlite|sqlite3|sdb)$/i;
 var CONN_NAME = /^(?:[A-Z0-9_]*DATABASE_URL|DB_URL|DB_CONNECTION_STRING|[A-Z0-9_]*_DSN|DSN|PG(?:HOST|PORT|USER|PASSWORD|DATABASE|SERVICE|URL|SSLMODE)|PG_[A-Z0-9_]+|POSTGRES_[A-Z0-9_]+|POSTGRESQL_[A-Z0-9_]+|MYSQL_[A-Z0-9_]+|MONGO(?:DB)?_(?:URI|URL)|REDIS_URL)$/;
 var ENV_LINE = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/;
 var SAFE_DB_NAME = /^[A-Za-z0-9_-]{1,128}$/;
-var rel = (root, p) => path.relative(root, p) || ".";
+var rel = (root, p) => path2.relative(root, p) || ".";
 function findDatabaseName(v, depth = 0) {
   if (depth > 4 || !v || typeof v !== "object") return void 0;
   if (Array.isArray(v)) {
@@ -264,9 +341,9 @@ function findDatabaseName(v, depth = 0) {
 }
 var readSmall = (file, max) => {
   try {
-    const st = fs.statSync(file);
+    const st = fs2.statSync(file);
     if (!st.isFile() || st.size > max) return void 0;
-    return fs.readFileSync(file, "utf8");
+    return fs2.readFileSync(file, "utf8");
   } catch {
     return void 0;
   }
@@ -313,7 +390,7 @@ async function detectSources(dir, o = {}) {
     scanned.directories++;
     let entries;
     try {
-      entries = fs.readdirSync(d, { withFileTypes: true });
+      entries = fs2.readdirSync(d, { withFileTypes: true });
     } catch {
       continue;
     }
@@ -323,7 +400,7 @@ async function detectSources(dir, o = {}) {
         scanned.truncated = true;
         break;
       }
-      const full = path.join(d, e.name);
+      const full = path2.join(d, e.name);
       if (e.isSymbolicLink()) {
         skipped.symlinks++;
         continue;
@@ -373,7 +450,7 @@ async function detectSources(dir, o = {}) {
       }
       let size = -1;
       try {
-        size = fs.statSync(full).size;
+        size = fs2.statSync(full).size;
       } catch {
         continue;
       }
@@ -476,17 +553,17 @@ function normalizeHost(host) {
   return `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, "")}`;
 }
 var siblings = (file) => {
-  const dir = path.dirname(file);
-  const base = path.basename(file);
+  const dir = path2.dirname(file);
+  const base = path2.basename(file);
   try {
-    return fs.readdirSync(dir).filter((n) => n === base || n.startsWith(base + "-") || n.startsWith(base + ".")).sort().join("\n");
+    return fs2.readdirSync(dir).filter((n) => n === base || n.startsWith(base + "-") || n.startsWith(base + ".")).sort().join("\n");
   } catch {
     return "";
   }
 };
 var fingerprint = (file) => {
   try {
-    const s = fs.statSync(file);
+    const s = fs2.statSync(file);
     return `${s.size}:${s.mtimeMs}:${s.ino}`;
   } catch {
     return "gone";
@@ -559,8 +636,8 @@ async function connectSource(o) {
     if (!plan.ok) throw new SetupError("source-error", plan.reason);
     spec = { type: "sqlite", path: v.real };
     where = v.real;
-    entryRoot = path.dirname(v.real);
-    baseName = path.basename(v.real).replace(/\.[^.]*$/, "");
+    entryRoot = path2.dirname(v.real);
+    baseName = path2.basename(v.real).replace(/\.[^.]*$/, "");
     method = plan.immutable ? "opened read-only through the immutable URI (a WAL-mode database at rest: no -shm/-wal files are created)" : plan.wal ? "opened read-only (WAL-mode database in use: its -wal/-shm files already exist)" : "opened read-only (SQLITE_OPEN_READONLY) with PRAGMA query_only";
     fileGuard = { file: v.real, before: { sib: siblings(v.real), fp: fingerprint(v.real) } };
     access = { mode: "read-only", method, check: "pending" };
@@ -582,18 +659,18 @@ async function connectSource(o) {
     if (spec.type === "stdb" && e.source?.type === "stdb" && e.source.database === spec.database && (e.source.host ?? "") === (spec.host ?? "")) throw new SetupError("already-added", `${spec.database} is already connected as "${n}". Remove it first to connect it again.`);
   }
   let name;
-  const draftTaken = (n) => fs.existsSync(path.join(draftDir, `${n}.draft.json`));
+  const draftTaken = (n) => fs2.existsSync(path2.join(draftDir, `${n}.draft.json`));
   if (o.name !== void 0 && String(o.name).trim()) {
     name = String(o.name).trim().toLowerCase();
     if (!NAME_RE.test(name)) throw new SetupError("bad-argument", `"${o.name}" is not a usable name (letters, digits, . _ - ; at most 63 characters).`);
     if (sources[name]) throw new SetupError("id-in-use", `The name "${name}" is already used by another source; choose another name.`);
-    if (draftTaken(name)) throw new SetupError("draft-exists", `A draft file for "${name}" already exists (${path.join(draftDir, `${name}.draft.json`)}). Delete it or choose another name; it is never overwritten.`);
+    if (draftTaken(name)) throw new SetupError("draft-exists", `A draft file for "${name}" already exists (${path2.join(draftDir, `${name}.draft.json`)}). Delete it or choose another name; it is never overwritten.`);
   } else {
     const b = kebab(baseName);
     name = b;
     for (let n = 2; sources[name] || draftTaken(name); n++) name = `${b}-${n}`;
   }
-  const draftFile = path.join(draftDir, `${name}.draft.json`);
+  const draftFile = path2.join(draftDir, `${name}.draft.json`);
   const notes = [];
   let source;
   let schema;
@@ -654,7 +731,7 @@ async function connectSource(o) {
   const becomesDefault = !existing || !cur || !curEntry || curEntry.source?.type === "fixture";
   const effective = configFiles(env, cwd).find((f) => {
     try {
-      return fs.statSync(f).isFile();
+      return fs2.statSync(f).isFile();
     } catch {
       return false;
     }
@@ -680,8 +757,8 @@ async function connectSource(o) {
     notes
   };
   if (o.dryRun) return summary;
-  if (fs.existsSync(draftFile)) throw new SetupError("draft-exists", `A draft file already exists at ${draftFile}; it is never overwritten.`);
-  fs.mkdirSync(draftDir, { recursive: true });
+  if (fs2.existsSync(draftFile)) throw new SetupError("draft-exists", `A draft file already exists at ${draftFile}; it is never overwritten.`);
+  fs2.mkdirSync(draftDir, { recursive: true });
   writeAtomic(draftFile, drafted.ontology);
   const entry = { source: spec, ontology: draftFile, reviewed: false, addedAt: (o.now ?? /* @__PURE__ */ new Date()).toISOString(), ...entryRoot ? { root: entryRoot } : {} };
   try {
@@ -694,14 +771,14 @@ async function connectSource(o) {
     });
   } catch (e) {
     try {
-      fs.unlinkSync(draftFile);
+      fs2.unlinkSync(draftFile);
     } catch {
     }
     throw e;
   }
   return summary;
 }
-function isOlderVersion(v, cur = VERSION) {
+function isOlderVersion(v, cur = DRAFTER_VERSION) {
   const parse = (x) => {
     const m = /^(\d+)\.(\d+)\.(\d+)/.exec(x.trim());
     return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
@@ -715,7 +792,7 @@ function isOlderVersion(v, cur = VERSION) {
 }
 function draftedByOf(file) {
   try {
-    const j = JSON.parse(fs.readFileSync(file, "utf8"));
+    const j = JSON.parse(fs2.readFileSync(file, "utf8"));
     return typeof j.draftedBy === "string" ? j.draftedBy : null;
   } catch {
     return null;
@@ -741,14 +818,18 @@ async function refreshStaleDraft(name, entry, o = {}) {
   if (!isOlderVersion(by)) return {};
   const env = o.env ?? process.env;
   if (entry.reviewed === true) return { notice: staleDraftNotice(name, by) };
+  try {
+    if (JSON.parse(fs2.readFileSync(file, "utf8")).revision) return { notice: staleDraftNotice(name, by) };
+  } catch {
+  }
   if (isReadOnly(env)) return { notice: `The unreviewed draft for "${name}" was made by ${draftedText(by)}; this is ${VERSION}, but the package is read-only here (ONTOLOGY_READONLY), so it was not re-drafted. Run any question from your own terminal (nexus-ontology ask "\u2026") and it is re-drafted, or: nexus-ontology remove ${name} --delete-draft, then connect again.` };
   let source;
   try {
-    const old = JSON.parse(fs.readFileSync(file, "utf8"));
+    const old = JSON.parse(fs2.readFileSync(file, "utf8"));
     source = await (o.open ?? (async (spec) => (await openSource(spec)).source))(entry.source);
     const ont = await draftOntologyFrom(source, typeof old.name === "string" && old.name ? old.name : name, entry.source.type === "stdb" ? entry.source.tables : void 0);
     const backup = `${file}.${by ?? "unversioned"}.bak`;
-    fs.copyFileSync(file, backup);
+    fs2.copyFileSync(file, backup);
     writeAtomic(file, ont);
     return { redrafted: true, backup, once: `The unreviewed draft for "${name}" was made by ${draftedText(by)}; it was re-drafted from the live source with ${VERSION} because it had not been approved (the previous file is kept as ${backup}). Look at the new draft, then: nexus-ontology approve ${name}.` };
   } catch (e) {
@@ -781,7 +862,7 @@ async function approveDraft(name, o = {}) {
   needWritable(env, "approve a draft");
   const { file, doc, entry } = locate(name, o);
   const key = keyOf(doc, name);
-  const ontFile = entry.ontology ? path.resolve(path.dirname(file), entry.ontology) : "";
+  const ontFile = entry.ontology ? path2.resolve(path2.dirname(file), entry.ontology) : "";
   if (entry.reviewed === void 0) throw new SetupError("not-a-draft", `"${key}" has no review state (it was written by hand, not drafted by connect), so there is nothing to approve.`);
   if (!ontFile) throw new SetupError("invalid-draft", `"${key}" has no ontology file configured.`);
   let ont;
@@ -800,7 +881,12 @@ async function approveDraft(name, o = {}) {
     if (!cur) throw new SetupError("not-found", `"${key}" is no longer in ${file}.`);
     return { ...d, sources: { ...d.sources, [key]: { ...cur, reviewed: true, reviewedAt: at } } };
   });
-  return { name: key, configFile: file, ontologyFile: ontFile, alreadyApproved: false, reviewedAt: at, counts, unreviewedJoins };
+  let revision;
+  try {
+    revision = (await mutateOntology(ontFile, { who: o.by ?? defaultWho(env), what: `approve draft "${key}"`, detail: { action: "approve", source: key }, now: o.now ?? /* @__PURE__ */ new Date() }, () => void 0)).revisionAfter;
+  } catch {
+  }
+  return { name: key, configFile: file, ontologyFile: ontFile, alreadyApproved: false, reviewedAt: at, ...revision !== void 0 ? { revision } : {}, counts, unreviewedJoins };
 }
 async function removeSource(name, o = {}) {
   const env = o.env ?? process.env;
@@ -825,11 +911,11 @@ async function removeSource(name, o = {}) {
   });
   let draftDeleted = false;
   if (o.deleteDraft && entry.ontology) {
-    const f = path.resolve(path.dirname(file), entry.ontology);
-    const dir = path.join(path.dirname(file), "ontology");
-    if (path.dirname(f) === dir && f.endsWith(".draft.json")) {
+    const f = path2.resolve(path2.dirname(file), entry.ontology);
+    const dir = path2.join(path2.dirname(file), "ontology");
+    if (path2.dirname(f) === dir && f.endsWith(".draft.json")) {
       try {
-        fs.rmSync(f, { force: true });
+        fs2.rmSync(f, { force: true });
         draftDeleted = true;
       } catch {
       }
@@ -843,7 +929,7 @@ function listSources(o = {}) {
   const cwd = o.cwd ?? process.cwd();
   const file = configFiles(env, cwd).find((f) => {
     try {
-      return fs.statSync(f).isFile();
+      return fs2.statSync(f).isFile();
     } catch {
       return false;
     }
@@ -918,11 +1004,17 @@ function formatSources(r) {
 }
 
 export {
+  defaultWho,
+  resolveSource,
+  mutateOntology,
   SetupError,
   isReadOnly,
+  needWritable,
   REFUSED_PATHS,
   validateDir,
   validateDbFile,
+  withLock,
+  writeAtomic,
   configTarget,
   DETECT_MAX_DEPTH,
   DETECT_MAX_ENTRIES,
@@ -936,6 +1028,7 @@ export {
   staleDraftNotice,
   draftOntologyFrom,
   refreshStaleDraft,
+  locate,
   approveDraft,
   removeSource,
   listSources,
@@ -946,4 +1039,4 @@ export {
   formatRemove,
   formatSources
 };
-//# sourceMappingURL=chunk-XA44AU2W.js.map
+//# sourceMappingURL=chunk-B5ITUNGE.js.map

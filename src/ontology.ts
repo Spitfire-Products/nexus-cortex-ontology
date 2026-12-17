@@ -3,6 +3,7 @@
 /** Ontology file loader + validator. Plain JSON (no YAML dependency). Errors list every problem with its path so an admin can fix the file in one pass. */
 import fs from 'node:fs';
 import type { Expr, Metric, Ontology } from './types.js';
+import { isTrust } from './trust.js';
 
 export class OntologyError extends Error {
   constructor(public readonly issues: string[]) { super(`Invalid ontology (${issues.length} problem${issues.length === 1 ? '' : 's'}):\n - ${issues.join('\n - ')}`); this.name = 'OntologyError'; }
@@ -24,10 +25,16 @@ const exprOk = (e: unknown, path: string, issues: string[]): void => {
   issues.push(`${path}: not a valid expression`);
 };
 
+/** 0.2.0 trust marks, wherever they occur: `trust` is certified|reviewed|draft; `certifiedBy` / `certifiedAt` are strings. */
+function trustOk(d: Record<string, unknown>, path: string, issues: string[]): void {
+  if (d.trust !== undefined && !isTrust(d.trust)) issues.push(`${path}.trust: must be certified|reviewed|draft`);
+  for (const k of ['certifiedBy', 'certifiedAt']) if (d[k] !== undefined && typeof d[k] !== 'string') issues.push(`${path}.${k}: must be a string`);
+}
 export function validateOntology(raw: unknown): Ontology {
   const issues: string[] = [];
   if (!isObj(raw)) throw new OntologyError(['top level must be a JSON object']);
   if (raw.version !== 1) issues.push('version: must be 1');
+  if (raw.revision !== undefined && !(Number.isInteger(raw.revision) && (raw.revision as number) >= 0)) issues.push('revision: must be an integer >= 0');
   if (typeof raw.name !== 'string' || !raw.name) issues.push('name: required string');
   const ents = isObj(raw.entities) ? raw.entities : (issues.push('entities: required object'), {});
   const joins = raw.joins === undefined ? {} : isObj(raw.joins) ? raw.joins : (issues.push('joins: must be an object'), {});
@@ -44,11 +51,13 @@ export function validateOntology(raw: unknown): Ontology {
   for (const [id, e] of Object.entries(ents)) {
     const p = `entities.${id}`; if (!ID.test(id)) issues.push(`${p}: id must be an identifier`);
     if (!isObj(e)) { issues.push(`${p}: must be an object`); continue; }
+    trustOk(e, p, issues);
     if (typeof e.table !== 'string' || !ID.test(e.table)) issues.push(`${p}.table: required identifier`); else if (excludedTables.has(e.table)) issues.push(`${p}.table: ${e.table} is excluded by governance`);
     if (typeof e.primaryKey !== 'string') issues.push(`${p}.primaryKey: required`); else for (const pk of e.primaryKey.split(',')) colAllowed(id, pk.trim(), `${p}.primaryKey`);
   }
   for (const [id, j] of Object.entries(joins)) {
     const p = `joins.${id}`; if (!isObj(j)) { issues.push(`${p}: must be an object`); continue; }
+    trustOk(j, p, issues);
     for (const side of ['from', 'to'] as const) if (typeof j[side] !== 'string' || !isObj(ents[j[side] as string])) issues.push(`${p}.${side}: unknown entity "${String(j[side])}"`);
     if (!Array.isArray(j.on) || !j.on.length) { issues.push(`${p}.on: needs at least one {left,right} key pair`); continue; }
     (j.on as Array<Record<string, unknown>>).forEach((o, i) => { if (typeof o?.left !== 'string' || typeof o?.right !== 'string') { issues.push(`${p}.on[${i}]: needs left and right column names`); return; } colAllowed(j.from as string, o.left, `${p}.on[${i}].left`); colAllowed(j.to as string, o.right, `${p}.on[${i}].right`); if (o.normalize !== undefined && (typeof o.normalize !== 'string' || !isObj(dims[o.normalize]))) issues.push(`${p}.on[${i}].normalize: unknown dimension "${String(o.normalize)}"`); });
@@ -56,6 +65,7 @@ export function validateOntology(raw: unknown): Ontology {
   }
   for (const [id, d] of Object.entries(dims)) {
     const p = `dimensions.${id}`; if (!isObj(d)) { issues.push(`${p}: must be an object`); continue; }
+    trustOk(d, p, issues);
     if (typeof d.entity !== 'string' || !isObj(ents[d.entity])) { issues.push(`${p}.entity: unknown entity "${String(d.entity)}"`); continue; }
     if (typeof d.column !== 'string') issues.push(`${p}.column: required`); else colAllowed(d.entity, d.column, p);
     if (!['string', 'number', 'date'].includes(String(d.type))) issues.push(`${p}.type: must be string|number|date`);
@@ -63,6 +73,7 @@ export function validateOntology(raw: unknown): Ontology {
   }
   for (const [id, m] of Object.entries(mets)) {
     const p = `metrics.${id}`; if (!isObj(m)) { issues.push(`${p}: must be an object`); continue; }
+    trustOk(m, p, issues);
     if (typeof m.base !== 'string' || !isObj(ents[m.base])) issues.push(`${p}.base: unknown entity "${String(m.base)}"`);
     if (!AGGS.includes(String(m.agg))) issues.push(`${p}.agg: must be one of ${AGGS.join('|')}`);
     if (m.agg !== 'count' && m.expr === undefined) issues.push(`${p}.expr: required for agg ${String(m.agg)}`);

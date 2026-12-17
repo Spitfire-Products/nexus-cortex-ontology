@@ -19,17 +19,18 @@ import { OntologyError, loadOntology, validateOntology } from './ontology.js';
 import { SqliteSource, planSqliteOpen, readSqliteHeader, sqliteAvailable } from './sqlite.js';
 import { assertSelectOnly } from './stdb.js';
 import type { DataSource, Ontology } from './types.js';
-import { VERSION } from './version.js';
+import { DRAFTER_VERSION, VERSION } from './version.js';
+import { defaultWho, mutateOntology } from './mutate.js';
 
-export type SetupErrorCode = 'bad-argument' | 'bad-path' | 'refused-path' | 'not-sqlite' | 'unsupported' | 'credentials-refused' | 'id-in-use' | 'already-added' | 'too-large' | 'corrupt-config' | 'read-only' | 'not-found' | 'not-a-draft' | 'invalid-draft' | 'draft-exists' | 'source-error' | 'write-failed';
+export type SetupErrorCode = 'bad-argument' | 'bad-path' | 'refused-path' | 'not-sqlite' | 'unsupported' | 'credentials-refused' | 'id-in-use' | 'already-added' | 'too-large' | 'corrupt-config' | 'read-only' | 'not-found' | 'not-a-draft' | 'invalid-draft' | 'draft-exists' | 'source-error' | 'write-failed' | 'no-ontology-file' | 'invalid-proposal' | 'proposal-not-found' | 'proposal-closed' | 'too-many-proposals' | 'not-certified' | 'no-audit';
 /** Every failure of this module is one of these: a code to branch on and a message that is ready to show a person. */
 export class SetupError extends Error { constructor(readonly code: SetupErrorCode, message: string) { super(message); this.name = 'SetupError'; } }
 
 /** `ONTOLOGY_READONLY=1` (or `true`): the package refuses to change anything — used for sub-agents and headless runs. */
 export function isReadOnly(env: NodeJS.ProcessEnv = process.env): boolean { const v = String(env['ONTOLOGY_READONLY'] ?? '').trim().toLowerCase(); return v === '1' || v === 'true'; }
-const needWritable = (env: NodeJS.ProcessEnv, what: string): void => { if (isReadOnly(env)) throw new SetupError('read-only', `The ontology is read-only here (ONTOLOGY_READONLY is set), so it will not ${what}. Run it from your own terminal or session to change the data connections.`); };
+export const needWritable = (env: NodeJS.ProcessEnv, what: string): void => { if (isReadOnly(env)) throw new SetupError('read-only', `The ontology is read-only here (ONTOLOGY_READONLY is set), so it will not ${what}. Run it from your own terminal or session to change the data connections.`); };
 
-interface Common { cwd?: string; env?: NodeJS.ProcessEnv; }
+export interface Common { cwd?: string; env?: NodeJS.ProcessEnv; }
 const homeDir = (env: NodeJS.ProcessEnv): string => /* CORTEX_HOME = the parent of .cortex, as in the harness and the librarian */ env['CORTEX_HOME'] || env['HOME'] || os.homedir();
 const canon = (p: string): string => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 const foldCase = process.platform === 'win32' || process.platform === 'darwin';
@@ -115,7 +116,7 @@ function readConfigDoc(file: string): ConfigDoc | undefined {
 }
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 /** A small cross-process lock (an exclusive lock file next to the config; one older than 30 s is treated as abandoned). */
-async function withLock<T>(file: string, fn: () => T | Promise<T>): Promise<T> {
+export async function withLock<T>(file: string, fn: () => T | Promise<T>): Promise<T> {
   const lock = file + '.lock'; fs.mkdirSync(path.dirname(file), { recursive: true });
   let fd = -1; const until = Date.now() + 5000;
   for (;;) {
@@ -129,7 +130,7 @@ async function withLock<T>(file: string, fn: () => T | Promise<T>): Promise<T> {
   try { return await fn(); } finally { try { fs.closeSync(fd); } catch { /* */ } try { fs.unlinkSync(lock); } catch { /* */ } }
 }
 /** Atomic write: a temp file in the same directory, fsynced, then renamed over the target (a symlinked file — a dotfile manager — is written THROUGH, not replaced). */
-function writeAtomic(file: string, doc: unknown): void {
+export function writeAtomic(file: string, doc: unknown): void {
   let target = file; try { if (fs.lstatSync(file).isSymbolicLink()) target = fs.realpathSync(file); } catch { /* new file */ }
   const tmp = `${target}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
   try {
@@ -492,7 +493,7 @@ export async function connectSource(o: ConnectOptions): Promise<ConnectResult> {
 // drafts made by an older package version (0.1.2): re-draft an UNREVIEWED one, warn about an APPROVED one, never overwrite a reviewed file
 // ---------------------------------------------------------------------------------------------------------------------------------
 /** Is version `v` (x.y.z, a pre-release tail is ignored) older than `cur`? An absent or unreadable version (a draft made before 0.1.2, which recorded none) is older. */
-export function isOlderVersion(v: string | null | undefined, cur: string = VERSION): boolean {
+export function isOlderVersion(v: string | null | undefined, cur: string = DRAFTER_VERSION): boolean {
   const parse = (x: string): number[] | null => { const m = /^(\d+)\.(\d+)\.(\d+)/.exec(x.trim()); return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null; };
   const a = v ? parse(v) : null; const b = parse(cur); if (!a) return true; if (!b) return false;
   for (let i = 0; i < 3; i++) if (a[i]! !== b[i]!) return a[i]! < b[i]!;
@@ -528,6 +529,8 @@ export async function refreshStaleDraft(name: string, entry: SourceEntry, o: Com
   const by = draftedByOf(file); if (!isOlderVersion(by)) return {};
   const env = o.env ?? process.env;
   if (entry.reviewed === true) return { notice: staleDraftNotice(name, by) };
+  // 0.2.0: a draft a person has changed (an accepted proposal, a certification: `revision` > 0) is never re-drafted over their work
+  try { if ((JSON.parse(fs.readFileSync(file, 'utf8')) as { revision?: number }).revision) return { notice: staleDraftNotice(name, by) }; } catch { /* fall through to the normal path */ }
   if (isReadOnly(env)) return { notice: `The unreviewed draft for "${name}" was made by ${draftedText(by)}; this is ${VERSION}, but the package is read-only here (ONTOLOGY_READONLY), so it was not re-drafted. Run any question from your own terminal (nexus-ontology ask "…") and it is re-drafted, or: nexus-ontology remove ${name} --delete-draft, then connect again.` };
   let source: DataSource | undefined;
   try {
@@ -545,8 +548,9 @@ export async function refreshStaleDraft(name: string, entry: SourceEntry, o: Com
 // ---------------------------------------------------------------------------------------------------------------------------------
 // find a source in the config files, approve, remove, list, scope
 // ---------------------------------------------------------------------------------------------------------------------------------
-interface Located { file: string; doc: ConfigDoc; entry: SourceEntry }
-function locate(name: string, o: Common): Located {
+export interface Located { file: string; doc: ConfigDoc; entry: SourceEntry }
+/** The config file that holds source `name`, its parsed document and its entry (case-insensitive name); a SetupError `not-found` naming the known sources otherwise. */
+export function locate(name: string, o: Common): Located {
   const env = o.env ?? process.env; const cwd = o.cwd ?? process.cwd(); const want = String(name ?? '').trim(); if (!want) throw new SetupError('bad-argument', 'A source name is required.');
   const known: string[] = [];
   for (const f of configFiles(env, cwd)) {
@@ -559,9 +563,9 @@ function locate(name: string, o: Common): Located {
 }
 const keyOf = (doc: ConfigDoc, name: string): string => Object.keys(doc.sources ?? {}).find((k) => k === name || k.toLowerCase() === name.toLowerCase()) ?? name;
 
-export interface ApproveSummary { name: string; configFile: string; ontologyFile: string; alreadyApproved: boolean; reviewedAt: string; counts: { entities: number; dimensions: number; metrics: number; joins: number }; /** joins the draft PROPOSED (`unreviewed: true`) that approving leaves marked: answers that use one still say so until the line is deleted */ unreviewedJoins: string[] }
+export interface ApproveSummary { name: string; configFile: string; ontologyFile: string; alreadyApproved: boolean; reviewedAt: string; /** 0.2.0: the ontology's revision after the approval (it counts as a change: the default trust of its definitions rose from draft to reviewed) */ revision?: number; counts: { entities: number; dimensions: number; metrics: number; joins: number }; /** joins the draft PROPOSED (`unreviewed: true`) that approving leaves marked: answers that use one still say so until the line is deleted */ unreviewedJoins: string[] }
 /** Mark a drafted source as reviewed. The draft file may have been edited first: it is validated again and an invalid one is refused, naming the problems. */
-export async function approveDraft(name: string, o: Common & { now?: Date } = {}): Promise<ApproveSummary> {
+export async function approveDraft(name: string, o: Common & { now?: Date; by?: string } = {}): Promise<ApproveSummary> {
   const env = o.env ?? process.env; needWritable(env, 'approve a draft');
   const { file, doc, entry } = locate(name, o); const key = keyOf(doc, name);
   const ontFile = entry.ontology ? path.resolve(path.dirname(file), entry.ontology) : '';
@@ -576,7 +580,10 @@ export async function approveDraft(name: string, o: Common & { now?: Date } = {}
     const cur = d.sources?.[key]; if (!cur) throw new SetupError('not-found', `"${key}" is no longer in ${file}.`);
     return { ...d, sources: { ...d.sources, [key]: { ...cur, reviewed: true, reviewedAt: at } } };
   });
-  return { name: key, configFile: file, ontologyFile: ontFile, alreadyApproved: false, reviewedAt: at, counts, unreviewedJoins };
+  // 0.2.0: an approval is a change of the definitions' standing: the revision counts it and the changelog says who approved (best effort: the approval itself has happened)
+  let revision: number | undefined;
+  try { revision = (await mutateOntology(ontFile, { who: o.by ?? defaultWho(env), what: `approve draft "${key}"`, detail: { action: 'approve', source: key }, now: o.now ?? new Date() }, () => undefined)).revisionAfter; } catch { /* the revision stays as it was */ }
+  return { name: key, configFile: file, ontologyFile: ontFile, alreadyApproved: false, reviewedAt: at, ...(revision !== undefined ? { revision } : {}), counts, unreviewedJoins };
 }
 
 export interface RemoveSummary { name: string; configFile: string; draftDeleted: boolean; newDefault?: string; remaining: string[] }

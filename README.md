@@ -16,17 +16,110 @@ nexus-ontology ask "how much 4130 waste last quarter" --choose "waste=waste_qty"
 nexus-ontology query semantic.json            # run a SemanticQuery directly (what the data_sql tool does)
 nexus-ontology eval examples/golden.json      # execution accuracy on golden cases
 nexus-ontology live-smoke --db <database> --tables a,b   # read-only COUNT(*) / SELECT .. LIMIT 5 against a SpacetimeDB source
-claude mcp add nexus-ontology -- nexus-ontology-mcp     # tools: data_describe, data_query {question, source?, choices?}, data_sql {semantic_query, source?}, data_detect, data_connect, data_approve, data_remove
+nexus-ontology certify <source> metric.order_count        # 0.2.0: a person vouches for one definition (also: uncertify)
+nexus-ontology proposals <source>                         # 0.2.0: changes the agent or usage proposed, waiting for review
+nexus-ontology review <source> <id> --accept | --reject   # 0.2.0: a person applies (or refuses) one proposal
+nexus-ontology learn <source>                             # 0.2.0: turn the questions that went wrong into proposals (never edits)
+nexus-ontology replay <source> last                       # 0.2.0: run a logged question again: did the definitions or the result change?
+claude mcp add nexus-ontology -- nexus-ontology-mcp     # tools: data_describe, data_query {question, source?, choices?}, data_sql {semantic_query, source?}, data_propose, data_proposals, data_detect, data_connect, data_approve, data_remove
 ```
 With no config the built-in **synthetic** tube / CNC job-shop plant is used (4130, 304/316, 6061, mild steel; laser tube cutting, CNC bending). All fixtures are generated; there is no real customer data in this package.
 
 ## What comes back
-`{status: 'ok'|'ambiguous'|'unanswerable'|'refused', columns, rows, units, explain, definitionsUsed, interpretedTime:{from,to,kind}, interpretation, summary, warnings, ...}`
+`{status: 'ok'|'ambiguous'|'unanswerable'|'refused', columns, rows, units, explain, definitionsUsed, interpretedTime:{from,to,kind}, interpretation, summary, warnings, ...}` — and, since 0.2.0, `trust` (the lowest trust level among the definitions used; status ok), `draftDefinitions` and `sources` (the citation: tables, columns, joins, definitions with their level, ontology revision and hash). See "Trust levels" and "Lineage and replay".
 
 - **ok** — an answer that did not use some words of the question (`ignored`) is labelled `partial: true` (the CLI prints `[ok, partial — not used: <words>]`, a `PARTIAL` warning names the words; plain filler such as `done`, `made`, `have`, `there`, `please`, `list` is never counted): the figure answers the question WITHOUT them. `explain` is the "SQL": the pushed-down `SELECT`s plus the in-code join/aggregate steps; `definitionsUsed` lists the metric/dimension/value/join definitions relied on; `interpretation` records every rule applied (e.g. `part.od_in > 2 in (strict: "over" excludes the boundary value)`, `"4130" -> part.material = 4130 (also stored as: AISI 4130, 4130 CrMo, ...)`, `50.8 mm = 2 in`, ignored words).
 - **ambiguous** — a mention that fits 2+ definitions ("waste" = scrapped pieces vs scrapped remnant length) returns `clarifications` with each interpretation's definition. Never a guess. Re-ask with `choices`.
 - **unanswerable** — `missing: ['eb_material_costs', 'eb_material_costs.cost_per_ft']`: names exactly the table/column the source lacks (checked against the live schema), or that no metric / no time dimension matches.
 - **refused** — write/DDL phrasing, governance-excluded terms, row cap, timeout, invalid semantic queries.
+
+## Trust levels (0.2.0)
+Every definition (a metric, a dimension, a join, an entity) has a **trust level**: `certified` (a person vouched for it by name) > `reviewed` (a person looked at it) > `draft` (nobody has). Mark it with `trust` (and `certifiedBy` / `certifiedAt`) in the ontology file, or let the CLI do it. A file written by 0.1.x has none of these fields and keeps working: levels are derived from the flags that already existed.
+
+| a definition ... | its level |
+|---|---|
+| has an explicit `trust` | that level |
+| is a join with `"unreviewed": true` (the draft proposed it from a shared column) | `draft`, whatever else the join says |
+| has no `trust`, in a source marked `reviewed: true` or a hand-written source (no review state) | `reviewed` |
+| has no `trust`, in a source marked `reviewed: false` (an unapproved auto-draft) | `draft` |
+
+A person's mark wins over the source default (a certified metric in an unapproved draft is certified; the answer still carries `unreviewed: true` for the source). **Ties.** When two metrics (or two dimensions, or two values) fit the same words, the resolver prefers the more trusted one and says so in `interpretation` (`"waste" fits metric waste_qty (certified) and metric remnant_waste_ft (reviewed): the more trusted definition was used`); definitions of equal trust stay `ambiguous` exactly as before, and a person's explicit `--choose` always wins. **Answers.** An `ok` answer reports `trust` = the LOWEST level among the definitions it used (its entities, metric, filter / grouping / time dimensions and joins) and names the draft ones in `draftDefinitions` (`["join:scrap_part"]`); a `DRAFT:` warning says so unless the whole source is already marked unreviewed (the old `unreviewed`, `unreviewedJoins` and warnings keep working). Each line of `definitionsUsed` carries its own `trust`.
+
+Worked example on the example database (`node examples/make-shop-db.mjs ./shop.db`, then `nexus-ontology connect --sqlite ./shop.db --name shop`):
+```
+$ nexus-ontology ask "how many orders for the west region"
+[ok] number of orders where order.region = "west" = 3 (from 3 row(s)).
+trust: draft (draft: entity:order, metric:order_count, dimension:order.region)
+!! UNREVIEWED: These definitions were drafted automatically and have not been reviewed; ...
+$ nexus-ontology approve shop                              # the whole draft is reviewed: draft -> reviewed (revision 0 -> 1)
+$ nexus-ontology certify shop metric.order_count --by Sam  # one definition certified (revision 2); certify entity.order and dimension.order.region the same way
+$ nexus-ontology ask "how many orders for the west region"
+trust: certified
+from: tables orders; columns orders.id, orders.region; definitions entity order (certified), metric order_count (certified), dimension order.region (certified); revision 4 (hash 77b5937c7b2f)
+$ nexus-ontology uncertify shop metric.order_count         # takes the mark away again (back to the source default)
+```
+`certify <source> <kind>.<id>` (kinds `metric`, `dimension`, `join`, `entity`; for a dimension the id has a dot: `dimension.part.material`) records who (`--by`, default the account name) and when; certifying a join removes its `unreviewed` flag. `nexus-ontology describe` lists the level of every entity, dimension, metric and join. **Certifying is a person's act, so it is not an MCP tool: an agent cannot do it** (the `cortex ontology certify` passthrough and the CLI are the only ways, and both refuse under `ONTOLOGY_READONLY=1`).
+
+## Proposals and review (0.2.0)
+An agent, or `learn` (below), can only **draft** a change. A proposal is one line in `<ontology>.proposals.jsonl` (beside the ontology file; append-only): `id`, `when`, `by` (`agent`, `usage` or a name), `kind`, `target`, `change`, `reason`, `evidence`, `status`. **Nothing in the ontology changes** until a person accepts it.
+
+| kind | target | `change` |
+|---|---|---|
+| `add_synonym` | `metric:<id>`, `dimension:<id>` or `entity:<id>` | `{ "synonym": "pieces ordered" }` |
+| `add_value_alias` | `dimension:<id>` (a text dimension) | `{ "value": "4130", "alias": "chromoly steel" }` |
+| `add_metric` | `metric:<new id>` | `{ "metric": { base, agg, expr?, synonyms[], unit?, joins?, where?, time? } }` |
+| `add_dimension` | `dimension:<new id>` | `{ "dimension": { entity, column, type, unit?, synonyms? } }` |
+| `add_join` | `join:<new id>` | `{ "join": { from, to, on: [{ left, right }], cardinality? } }` |
+| `edit_description` | any definition, or `ontology` | `{ "description": "..." }` |
+
+The agent's tools are `data_propose {kind, target, change, reason, evidence?, source?}` and `data_proposals {status?, source?}` (list). A proposal is checked before it is recorded: the change is applied to a copy and validated by the package's own validator (an excluded column, an unknown entity or a duplicate is refused with the problems listed); the same proposal is never recorded twice; one that was rejected is not raised again; at most 100 wait at once. The person's side:
+```
+$ nexus-ontology proposals shop                      # --status accepted|rejected|all
+  p-85cd442e  [pending]  add_synonym  metric:order_qty_total   (by agent, 2026-12-17T05:55:37Z)
+      change: {"synonym":"pieces ordered"}
+      why: the user asked for total pieces ordered; order_qty_total sums orders.qty
+$ nexus-ontology review shop p-85cd442e --accept --by Sam --note "pieces are order quantity"
+Accepted proposal p-85cd442e (add_synonym metric:order_qty_total) by Sam. Ontology revision 4 -> 5; logged in .../shop.draft.changelog.jsonl.
+$ nexus-ontology review shop p-1a2b3c4d --reject --note "that is the invoice, not the order"   # recorded; never raised again
+$ nexus-ontology review shop --accept-all --kind add_synonym                                    # scripts: every pending proposal of ONE kind (the kind is required)
+```
+**Accepting** applies the change to the ontology file atomically (lock, validate with the package's validator, write a temp file, rename), sets `trust: reviewed` on a new definition (a certification an agent smuggled into the proposed JSON is dropped), bumps `revision`, keeps the replaced revision under `<ontology>.revisions/`, and writes who and when to `<ontology>.changelog.jsonl` and the review to the proposals file. Editing a definition that was **certified** clears its certification (it drops to `reviewed`, and the output says so): the person vouched for what it was, not for what it became. Two people accepting the same proposal at once: exactly one wins. **Rejecting** records who and why; the proposal is not raised again. The next question (in the same MCP session too) uses the changed definitions.
+
+## Learning from usage (0.2.0)
+Every question is appended to `<ontology>.audit.jsonl` (one line: the question, the statements, the status, the ontology revision and hash, the engine clock, the `--choose` answers, a hash of the result, the words that were not used). Turn that off with `ONTOLOGY_NO_AUDIT=1`, or `"audit": false` on the source in `ontology.json`; a config `auditFile` still names one shared file; `ONTOLOGY_READONLY=1` (sub-agents) writes nothing. `nexus-ontology learn <source> [--min-count 2] [--dry-run]` reads that file and writes **proposals only** (`by: usage`, with the questions as evidence); `--dry-run` writes nothing. Deterministic rules, no model:
+
+1. **Failures.** A line is a failure when it ended `unanswerable` with reason `no_metric` (its unmatched words are recorded), or `ok` but `partial` (words no definition used), or `ambiguous` (reported, never proposed on). Words: lower-case, 3+ letters, not a stop word, not filler, not a number, and not a word some definition already uses (understood on its own: only a combination was missing). A word counts once per failing question.
+2. **Near-spelling.** A word seen at least `--min-count` times that is within edit distance (Damerau-Levenshtein, a swap of two letters counts 1; at most 1 up to 7 letters, at most 2 from 8) of the tokens of exactly ONE target, same first letter, and does not occur in any fully answered question, becomes `add_synonym` (a metric or dimension: the target's phrase with the misspelt token replaced, e.g. `yeild quantity`) or `add_value_alias` (a spelling of a value of a text dimension). Two or more different targets: no proposal; the word goes to the gaps with the candidates named.
+3. **Rephrase-pair.** A failing question with exactly ONE unknown word, directly followed (next audit line, at most 10 minutes later) by a fully answered question that shares a word with it and brings a word of metric M's phrases the first did not, is one vote for (word, M). A word with at least `--min-count` votes, all for the same M, becomes `add_synonym` on metric M.
+4. **Gaps.** Everything else seen at least `--min-count` times is listed, with example questions and no proposal: words nothing matched, and questions that are `unanswerable` for another reason (a table, a column or a time column the source lacks), grouped by what is missing. Ambiguous questions are summed per mention with the choices people made.
+
+```
+$ nexus-ontology ask "qty of order by regoin"           # twice, in two phrasings: [ok, partial - not used: regoin]
+$ nexus-ontology learn shop
+Proposals (1 new):
+  p-e5e0e7a2  [raised]  add_synonym  dimension:order.region  {"synonym":"regoin"}   (near-spelling, 2x)
+      "regoin" was not understood in 2 questions and is one edit from "region" in the dimension order.region ("region")
+Nothing was changed in the ontology. Review: nexus-ontology proposals shop   then: nexus-ontology review shop <id> --accept | --reject
+$ nexus-ontology review shop p-e5e0e7a2 --accept && nexus-ontology ask "qty of order by regoin"      # now grouped by region, no partial label
+```
+On the package's fixed made-up usage log of 40 questions (`tests/fixtures/usage-audit.jsonl`) it raises 3 proposals and reports 5 gaps; accepting them takes a list of 12 questions from 4 unanswerable + 2 partial to 2 unanswerable + 1 partial, with the six control questions answering exactly as before (`tests/lineageEval.test.ts`).
+
+## Lineage and replay (0.2.0)
+**Revision and hash.** The ontology file has an integer `revision` (absent = 0) that goes up by one on every accepted proposal, certification and approval; each of those writes a line to `<ontology>.changelog.jsonl` (`revision`, `when`, `who`, `what`, the change, `hashBefore`, `hashAfter`). The **content hash** is the sha-256 of the ontology as loaded, over canonical JSON (sorted keys), computed on load and never stored.
+
+**Citation.** Every answer carries `sources`: `{ tables, columns (table.column), joins (ids), definitions: [{ kind, id, trust }], ontologyRevision, ontologyHash }`. Tables and columns come from the plan's own queries and equal exactly what the fetch guard saw for that answer (the golden eval checks this in every case; the one-time sampling of value spellings on an engine's first question is recorded in the audit statements but is not part of the answer's citation). Give it with the figure: *"3 orders in the west — from table orders, definition order_count (certified), revision 4"*. An answer that read nothing (ambiguous, refused, unanswerable) has empty lists and still carries the revision and hash.
+
+**Replay.** `nexus-ontology replay <source> <line|id|last> [--logged]` re-runs a logged question (with its `--choose` answers and its clock, so "last quarter" is the same quarter) and says whether the definitions differ and whether the result is the same; the replay is not written to the audit file.
+```
+$ nexus-ontology replay shop 3
+Replay of audit line 3 (0403acf25444) of "shop", logged 2026-12-17T05:55:35.731Z at revision 2:
+  question: how many orders for the west region   logged status: ok
+  definitions: logged a230164ebf74  current 51e6c504a8be (revision 6)
+The definitions changed (revision 2 -> 6) but the result is the same.
+$ nexus-ontology replay shop 3 --logged      # run it against the snapshot of the logged revision: only the data can differ
+Reproduced: against the logged definitions (revision 2) the result is the same. Today's definitions differ (revision 2 -> 6).
+```
+The four verdicts: *reproduced* (same definitions, same result), *the data changed* (same definitions, different result), *the definitions changed but the result is the same*, *the definitions changed and the result differs*. A line logged by 0.1.x records no revision or result hash; it is replayed against today's definitions and the output says what it cannot tell. Snapshots exist for every revision replaced by 0.2.0 or later.
 
 ## The source can only do very little (by design)
 The target is SpacetimeDB, whose SQL is `SELECT cols FROM t [JOIN] [WHERE pred] [LIMIT n]` plus `COUNT(*)` — no SUM/AVG/GROUP BY. So the engine pushes down only simple filters (equality, range, IN→OR-chain) and does joins-by-key (inner, optionally **as-of**, e.g. "price effective on the scrap date"), grouping and SUM/AVG/MIN/MAX/COUNT **in code**. Every adapter re-applies the full filter itself.
@@ -34,7 +127,7 @@ The target is SpacetimeDB, whose SQL is `SELECT cols FROM t [JOIN] [WHERE pred] 
 `DataSource` = `{tables(), columns(t), fetch(t, {columns, where, limit})}` with three adapters: `memory` (tests, fixtures), `sqlite` (built-in `node:sqlite`, opened read-only, no native dependency) and `stdb-http` (`POST https://maincloud.spacetimedb.com/v1/database/<db>/sql`; Option columns `[0,v]`/`[1,[]]` decoded; only a single `SELECT` is ever sent; the bearer token is read at runtime from `~/.config/spacetime/cli.toml` and never logged or placed in an error).
 
 ## ontology.json (see `examples/ontology.json`)
-`entities` (table + primary key), `joins` (keys, cardinality, optional `asof`, `normalize` = compare keys after value-linking), `dimensions` (column, `type` string|number|date, `unit`, `synonyms`, `values.canonical` aliases + `sample` distinct values from the source), `metrics` (`agg` + a small expression over `entity.column`, required `joins`, fixed `where`, `unit`, `synonyms`, `time` dimension), `time` (`defaultQuarter` calendar|fiscal, `fiscalYearStartMonth`), `governance` (`excludeTables`, `excludeColumns`, `excludeTerms`, `maxRows`, `timeoutMs`). The loader reports every problem with its path; an ontology that uses an excluded column is rejected.
+`entities` (table + primary key), `joins` (keys, cardinality, optional `asof`, `normalize` = compare keys after value-linking), `dimensions` (column, `type` string|number|date, `unit`, `synonyms`, `values.canonical` aliases + `sample` distinct values from the source), `metrics` (`agg` + a small expression over `entity.column`, required `joins`, fixed `where`, `unit`, `synonyms`, `time` dimension), `time` (`defaultQuarter` calendar|fiscal, `fiscalYearStartMonth`), `governance` (`excludeTables`, `excludeColumns`, `excludeTerms`, `maxRows`, `timeoutMs`). The loader reports every problem with its path; an ontology that uses an excluded column is rejected. 0.2.0 adds the optional `trust` / `certifiedBy` / `certifiedAt` on any entity, dimension, metric or join and the integer `revision` at the top level (see "Trust levels"); the loader checks them.
 
 Resolution rules: the most specific metric phrase wins ("waste cost" beats "waste"); `over/under/below/above/more/less than` are strict, `at least/at most/up to/between` inclusive; units convert to the dimension's unit; "last quarter" resolves by code from an injected `now` (calendar or fiscal, per question or ontology default).
 Governance: excluded columns are never selected (a guard wraps every fetch, refuses `SELECT *`, and logs each statement), the audit log records question -> statements -> rows.
@@ -56,7 +149,7 @@ nexus-ontology approve <name>                                # after you looked 
 nexus-ontology remove <name> [--delete-draft]                # never touches the database
 nexus-ontology sources [--json]                              # each source: default, reviewed or UNREVIEWED, read-only, in scope here, and the next step
 ```
-`nexus-ontology --help` lists every command with an example (`--version` prints 0.1.4); an unknown command exits 2 with that help. Every output ends with what to do next (`connect` → look at the draft, approve, ask; `sources` → approve an unreviewed draft, or detect and connect when nothing is connected).
+`nexus-ontology --help` lists every command with an example (`--version` prints 0.2.0); an unknown command exits 2 with that help. Every output ends with what to do next (`connect` → look at the draft, approve, ask; `sources` → approve an unreviewed draft, or detect and connect when nothing is connected).
 - **Detect** looks in a directory (3 levels deep; symlinks, `node_modules`, `.git` and other dot-directories are skipped; the filesystem root, your home directory, credential folders and system directories are refused). It reports SQLite files **by their header**, not their extension (a text file named `x.db` is not one), SpacetimeDB module markers (`spacetime.json`, a Cargo.toml that depends on `spacetimedb`) with the database name when a config file states it, and the **names** of connection variables in `.env`-style files (`DATABASE_URL`, `PG*`, `MYSQL_*`, `*_DSN`, …) — never their values. Only sqlite and stdb have adapters, so a `DATABASE_URL` is reported as "found, adapter not available".
 - **Connect** validates first (a SQLite file must exist, be a regular file, carry the SQLite header and not sit in a refused place; a SpacetimeDB database needs a name and an http(s) host), opens the source **read-only**, introspects it, drafts an ontology and shows you what it found. `--dry-run` writes nothing at all. A real connect writes the draft to `~/.cortex/ontology/<name>.draft.json` (`<project>/.cortex/ontology/` with `--project`) and registers the source atomically in `~/.cortex/ontology.json` with `"reviewed": false`, `addedAt` and, for a file, `root` (its directory). Unknown keys and your other sources in the config are preserved; a config that is not valid JSON is refused and left untouched. The first source in a new config becomes the default (the built-in demo is never kept as the default). **No credential is accepted anywhere** — not as an argument, not in a URL, not in the config: the SpacetimeDB adapter reads the CLI login at run time (`spacetime login`).
 - **Read-only, enforced.** Statements are only ever parameterised `SELECT`s built from validated identifiers (the stdb adapter additionally refuses anything but a single `SELECT` before sending it). A SQLite file is opened with `SQLITE_OPEN_READONLY` plus `PRAGMA query_only`. Opening a WAL-mode database read-only with the plain flag would create `-shm`/`-wal` files beside it, so the adapter opens a WAL database that is at rest through the immutable URI (nothing is created), a WAL database an application has open through the plain read-only open (the files already exist), and refuses one that was not closed cleanly. Connect compares the database file and the files beside it before and after reading and fails if anything differs. Secret-looking columns (`token`, `secret`, `password`, `api_key`, `salt`, `hash`, …) are excluded from the draft and their values are never selected.
@@ -65,10 +158,11 @@ nexus-ontology sources [--json]                              # each source: defa
 
 **What a draft contains (0.1.1).** A count per entity; a sum for quantity-like numeric columns; an average, a minimum and a maximum for every other numeric column ("average springback", "maximum wall"); text columns with few distinct values (40 or fewer, including code-like ones such as `machine_id` = `M-TB1`) are value-linked, and a value word that is only part of a stored value ("304 tube" for `304 tube 2.0x0.083`) selects every value containing those words. `connect` labels the numbers next to table names as column counts, and when two tables share an `x_id` column that no entity is named after, a review note says why no join was drafted.
 
-**Agent tool approval.** When the AGENT calls `data_connect`, `data_approve` or `data_remove` the harness asks you first (like a file write); commands you type yourself (`nexus-ontology connect …`, `cortex ontology connect …`) do not ask — you are the one acting.
+**Agent tool approval.** When the AGENT calls `data_connect`, `data_approve` or `data_remove` the harness asks you first (like a file write); commands you type yourself (`nexus-ontology connect …`, `cortex ontology connect …`) do not ask — you are the one acting. `data_propose` is not asked: it only appends a proposal that changes nothing until you run `review`; certifying and reviewing have no agent tool at all.
 
 ### Package-level switches (not harness levers)
-- `ONTOLOGY_READONLY=1` (or `true`): the three write tools (`data_connect`, `data_approve`, `data_remove`) are not registered and `nexus-ontology connect|approve|remove` refuse (even a dry run). `detect`, `sources` and every question tool keep working. The harness sets it for sub-agents.
+- `ONTOLOGY_READONLY=1` (or `true`): the three write tools (`data_connect`, `data_approve`, `data_remove`) and `data_propose` are not registered (`data_proposals` stays: it only reads) and `nexus-ontology connect|approve|remove|certify|uncertify|review|learn` refuse (even a dry run of connect; `learn --dry-run` and `proposals` / `replay` read and keep working); no audit line is written. `detect`, `sources` and every question tool keep working. The harness sets it for sub-agents.
+- `ONTOLOGY_NO_AUDIT=1` (or `true`): do not write the per-source audit file (`<ontology>.audit.jsonl`); `learn` and `replay` then have nothing to read. A source's `"audit": false` does the same for one source.
 - `ONTOLOGY_NO_DEMO=1` (or `true`): with no config file there are **zero sources** instead of the built-in synthetic demo. Every question tool then answers `unanswerable` (`reason: no_data_source`) and tells the agent to offer `data_detect` / `data_connect`. The harness sets it for its in-process server, always. Run by hand without it, `nexus-ontology` keeps its demo.
 
 ## Planners
@@ -87,6 +181,6 @@ nexus-ontology sources [--json]                              # each source: defa
 - **Numbers.** Figures show two decimals with thousands separators (`1,234.5`, `7,199.56`); a small value keeps enough decimals for three significant digits (`0.097 in`, not `0.1 in`); whole numbers are shown whole.
 
 ## Status / known limits
-Status: 0.1.4. `connect` needs Node 22.5+ for SQLite files (built-in `node:sqlite`). Only sqlite and stdb can be connected; Postgres / MySQL connection strings are reported by `detect` but not supported. Time columns: ISO strings and `format: "epoch_ms"` are supported; STDB `Timestamp` values decode to ISO strings. Fiscal years are labelled by the year they START. Value sampling reads a column once per engine (`refresh()` re-samples); spellings that appear only after sampling are not in the pushed-down IN list. One metric per question.
+Status: 0.2.0 (see CHANGELOG.md). Upgrading from 0.1.x: ontology files and configs keep working unchanged; a draft written by 0.1.4 is not re-drafted (the drafting code did not change); every question now also appends one line to the source's audit file (switch off: `ONTOLOGY_NO_AUDIT=1`). `connect` needs Node 22.5+ for SQLite files (built-in `node:sqlite`). Only sqlite and stdb can be connected; Postgres / MySQL connection strings are reported by `detect` but not supported. Time columns: ISO strings and `format: "epoch_ms"` are supported; STDB `Timestamp` values decode to ISO strings. Fiscal years are labelled by the year they START. Value sampling reads a column once per engine (`refresh()` re-samples); spellings that appear only after sampling are not in the pushed-down IN list. One metric per question.
 
 License: AGPL-3.0-only OR a Spitfire commercial licence (see LICENSE, LICENSE-COMMERCIAL.md) — the same terms as `@nexus-cortex/browser`, `@nexus-cortex/desktop` and `@nexus-cortex/librarian`.

@@ -1,0 +1,3177 @@
+{
+ "capturedFrom": "@nexus-cortex/ontology 0.1.4 (dist)",
+ "variants": {
+  "plain": [
+   {
+    "question": "what was the total cost of 4130 waste over 2\" diameter and below 4\" diameter tubes processed in the last quarter?",
+    "answer": {
+     "columns": [
+      {
+       "name": "waste_cost",
+       "unit": "USD"
+      }
+     ],
+     "rows": [
+      {
+       "waste_cost": 2328.839167
+      }
+     ],
+     "units": {
+      "waste_cost": "USD"
+     },
+     "explain": [
+      "1. [pushed down] SELECT length_in, occurred_at, part, qty, reason FROM sf_scrap_events WHERE (reason = 'dross' OR reason = 'bad_bend' OR reason = 'material_defect' OR reason = 'drop_off') AND occurred_at >= '2026-07-01' AND occurred_at < '2026-10-01' LIMIT 50001",
+      "2. [pushed down] SELECT material, od_in, part, wall_in FROM sf_parts WHERE od_in > 2 AND od_in < 4 AND (material = '4130' OR material = 'AISI 4130' OR material = '4130 CrMo' OR material = '4130 chromoly') LIMIT 50001",
+      "3. [in code] JOIN scrap_event -> part ON scrap_event.part = part.part (inner join, in code)",
+      "4. [pushed down] SELECT cost_per_ft, effective_from, material, od_in, wall_in FROM eb_material_costs LIMIT 50001",
+      "5. [in code] JOIN part -> material_cost ON part.material = material_cost.material (compared after value-linking normalisation of part.material) AND part.od_in = material_cost.od_in AND part.wall_in = material_cost.wall_in; AS-OF: latest material_cost.effective_from <= scrap_event.occurred_at (inner join, in code)",
+      "6. [in code] SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft))"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "waste_cost",
+       "kind": "metric",
+       "definition": "SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft)) over scrap_event via scrap_event->part, part->material_cost where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [USD]"
+      },
+      {
+       "id": "time",
+       "kind": "time",
+       "definition": "calendar quarter jul 2026 - sep 2026: 2026-07-01 to 2026-09-30 inclusive on scrap_event.occurred_at"
+      },
+      {
+       "id": "part.od_in",
+       "kind": "dimension",
+       "definition": "part.od_in [in]"
+      },
+      {
+       "id": "part.material=4130",
+       "kind": "value",
+       "definition": "part.material IN [4130, AISI 4130, 4130 CrMo, 4130 chromoly]"
+      },
+      {
+       "id": "scrap_part",
+       "kind": "join",
+       "definition": "scrap_event -> part on part=part"
+      },
+      {
+       "id": "part_cost",
+       "kind": "join",
+       "definition": "part -> material_cost on material=material,od_in=od_in,wall_in=wall_in as-of effective_from"
+      }
+     ],
+     "interpretation": [
+      "also matched but not used (one metric per question): waste_qty, remnant_waste_ft",
+      "time \"calendar_quarter\" -> 2026-07-01..2026-09-30 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar",
+      "part.od_in > 2 in (strict: \"over\" excludes the boundary value)",
+      "part.od_in < 4 in (strict: \"below\" excludes the boundary value)",
+      "\"4130\" -> part.material = 4130 (also stored as: AISI 4130, 4130 CrMo, 4130 chromoly)"
+     ],
+     "warnings": [],
+     "status": "ok",
+     "question": "what was the total cost of 4130 waste over 2\" diameter and below 4\" diameter tubes processed in the last quarter?",
+     "semanticQuery": {
+      "metric": "waste_cost",
+      "filters": [
+       {
+        "dimension": "part.od_in",
+        "op": "gt",
+        "value": 2
+       },
+       {
+        "dimension": "part.od_in",
+        "op": "lt",
+        "value": 4
+       },
+       {
+        "dimension": "part.material",
+        "op": "eq",
+        "value": "4130"
+       }
+      ],
+      "time": {
+       "from": "2026-07-01",
+       "to": "2026-09-30",
+       "kind": "calendar_quarter",
+       "label": "calendar quarter jul 2026 - sep 2026",
+       "dimension": "scrap_event.occurred_at"
+      }
+     },
+     "summary": "Waste cost where part.od_in > 2, part.od_in < 4, part.material = \"4130\" during 2026-07-01..2026-09-30 (calendar_quarter) = $2,328.84 (from 15 row(s)).",
+     "interpretedTime": {
+      "from": "2026-07-01",
+      "to": "2026-09-30",
+      "kind": "calendar_quarter",
+      "label": "calendar quarter jul 2026 - sep 2026"
+     }
+    }
+   },
+   {
+    "question": "what was the total cost of 4130 waste over 2\" diameter and below 4\" diameter tubes processed in the last fiscal quarter?",
+    "answer": {
+     "columns": [
+      {
+       "name": "waste_cost",
+       "unit": "USD"
+      }
+     ],
+     "rows": [
+      {
+       "waste_cost": 2577.135
+      }
+     ],
+     "units": {
+      "waste_cost": "USD"
+     },
+     "explain": [
+      "1. [pushed down] SELECT length_in, occurred_at, part, qty, reason FROM sf_scrap_events WHERE (reason = 'dross' OR reason = 'bad_bend' OR reason = 'material_defect' OR reason = 'drop_off') AND occurred_at >= '2026-08-01' AND occurred_at < '2026-11-01' LIMIT 50001",
+      "2. [pushed down] SELECT material, od_in, part, wall_in FROM sf_parts WHERE od_in > 2 AND od_in < 4 AND (material = '4130' OR material = 'AISI 4130' OR material = '4130 CrMo' OR material = '4130 chromoly') LIMIT 50001",
+      "3. [in code] JOIN scrap_event -> part ON scrap_event.part = part.part (inner join, in code)",
+      "4. [pushed down] SELECT cost_per_ft, effective_from, material, od_in, wall_in FROM eb_material_costs LIMIT 50001",
+      "5. [in code] JOIN part -> material_cost ON part.material = material_cost.material (compared after value-linking normalisation of part.material) AND part.od_in = material_cost.od_in AND part.wall_in = material_cost.wall_in; AS-OF: latest material_cost.effective_from <= scrap_event.occurred_at (inner join, in code)",
+      "6. [in code] SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft))"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "waste_cost",
+       "kind": "metric",
+       "definition": "SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft)) over scrap_event via scrap_event->part, part->material_cost where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [USD]"
+      },
+      {
+       "id": "time",
+       "kind": "time",
+       "definition": "fiscal quarter aug 2026 - oct 2026 (fiscal year starts month 2): 2026-08-01 to 2026-10-31 inclusive on scrap_event.occurred_at"
+      },
+      {
+       "id": "part.od_in",
+       "kind": "dimension",
+       "definition": "part.od_in [in]"
+      },
+      {
+       "id": "part.material=4130",
+       "kind": "value",
+       "definition": "part.material IN [4130, AISI 4130, 4130 CrMo, 4130 chromoly]"
+      },
+      {
+       "id": "scrap_part",
+       "kind": "join",
+       "definition": "scrap_event -> part on part=part"
+      },
+      {
+       "id": "part_cost",
+       "kind": "join",
+       "definition": "part -> material_cost on material=material,od_in=od_in,wall_in=wall_in as-of effective_from"
+      }
+     ],
+     "interpretation": [
+      "also matched but not used (one metric per question): waste_qty, remnant_waste_ft",
+      "time \"fiscal_quarter\" -> 2026-08-01..2026-10-31 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar",
+      "part.od_in > 2 in (strict: \"over\" excludes the boundary value)",
+      "part.od_in < 4 in (strict: \"below\" excludes the boundary value)",
+      "\"4130\" -> part.material = 4130 (also stored as: AISI 4130, 4130 CrMo, 4130 chromoly)"
+     ],
+     "warnings": [],
+     "status": "ok",
+     "question": "what was the total cost of 4130 waste over 2\" diameter and below 4\" diameter tubes processed in the last fiscal quarter?",
+     "semanticQuery": {
+      "metric": "waste_cost",
+      "filters": [
+       {
+        "dimension": "part.od_in",
+        "op": "gt",
+        "value": 2
+       },
+       {
+        "dimension": "part.od_in",
+        "op": "lt",
+        "value": 4
+       },
+       {
+        "dimension": "part.material",
+        "op": "eq",
+        "value": "4130"
+       }
+      ],
+      "time": {
+       "from": "2026-08-01",
+       "to": "2026-10-31",
+       "kind": "fiscal_quarter",
+       "label": "fiscal quarter aug 2026 - oct 2026 (fiscal year starts month 2)",
+       "dimension": "scrap_event.occurred_at"
+      }
+     },
+     "summary": "Waste cost where part.od_in > 2, part.od_in < 4, part.material = \"4130\" during 2026-08-01..2026-10-31 (fiscal_quarter) = $2,577.14 (from 16 row(s)).",
+     "interpretedTime": {
+      "from": "2026-08-01",
+      "to": "2026-10-31",
+      "kind": "fiscal_quarter",
+      "label": "fiscal quarter aug 2026 - oct 2026 (fiscal year starts month 2)"
+     }
+    }
+   },
+   {
+    "question": "total waste cost of AISI 4130 chromoly tubes over 2 in OD and under 4 in OD during the last calendar quarter",
+    "answer": {
+     "columns": [
+      {
+       "name": "waste_cost",
+       "unit": "USD"
+      }
+     ],
+     "rows": [
+      {
+       "waste_cost": 2328.839167
+      }
+     ],
+     "units": {
+      "waste_cost": "USD"
+     },
+     "explain": [
+      "1. [pushed down] SELECT length_in, occurred_at, part, qty, reason FROM sf_scrap_events WHERE (reason = 'dross' OR reason = 'bad_bend' OR reason = 'material_defect' OR reason = 'drop_off') AND occurred_at >= '2026-07-01' AND occurred_at < '2026-10-01' LIMIT 50001",
+      "2. [pushed down] SELECT material, od_in, part, wall_in FROM sf_parts WHERE od_in > 2 AND od_in < 4 AND (material = '4130' OR material = 'AISI 4130' OR material = '4130 CrMo' OR material = '4130 chromoly') LIMIT 50001",
+      "3. [in code] JOIN scrap_event -> part ON scrap_event.part = part.part (inner join, in code)",
+      "4. [pushed down] SELECT cost_per_ft, effective_from, material, od_in, wall_in FROM eb_material_costs LIMIT 50001",
+      "5. [in code] JOIN part -> material_cost ON part.material = material_cost.material (compared after value-linking normalisation of part.material) AND part.od_in = material_cost.od_in AND part.wall_in = material_cost.wall_in; AS-OF: latest material_cost.effective_from <= scrap_event.occurred_at (inner join, in code)",
+      "6. [in code] SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft))"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "waste_cost",
+       "kind": "metric",
+       "definition": "SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft)) over scrap_event via scrap_event->part, part->material_cost where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [USD]"
+      },
+      {
+       "id": "time",
+       "kind": "time",
+       "definition": "calendar quarter jul 2026 - sep 2026: 2026-07-01 to 2026-09-30 inclusive on scrap_event.occurred_at"
+      },
+      {
+       "id": "part.od_in",
+       "kind": "dimension",
+       "definition": "part.od_in [in]"
+      },
+      {
+       "id": "part.material=4130",
+       "kind": "value",
+       "definition": "part.material IN [4130, AISI 4130, 4130 CrMo, 4130 chromoly]"
+      },
+      {
+       "id": "scrap_part",
+       "kind": "join",
+       "definition": "scrap_event -> part on part=part"
+      },
+      {
+       "id": "part_cost",
+       "kind": "join",
+       "definition": "part -> material_cost on material=material,od_in=od_in,wall_in=wall_in as-of effective_from"
+      }
+     ],
+     "interpretation": [
+      "also matched but not used (one metric per question): waste_qty, remnant_waste_ft",
+      "time \"calendar_quarter\" -> 2026-07-01..2026-09-30 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar",
+      "part.od_in > 2 in (strict: \"over\" excludes the boundary value)",
+      "part.od_in < 4 in (strict: \"under\" excludes the boundary value)",
+      "\"aisi 4130 chromoly\" -> part.material = 4130 (also stored as: AISI 4130, 4130 CrMo, 4130 chromoly)",
+      "ignored words (not part of any definition): during"
+     ],
+     "warnings": [
+      "PARTIAL: these words of the question were not used by any definition: during. The figure answers the question without them; rephrase, or check the interpretation."
+     ],
+     "status": "ok",
+     "question": "total waste cost of AISI 4130 chromoly tubes over 2 in OD and under 4 in OD during the last calendar quarter",
+     "semanticQuery": {
+      "metric": "waste_cost",
+      "filters": [
+       {
+        "dimension": "part.od_in",
+        "op": "gt",
+        "value": 2
+       },
+       {
+        "dimension": "part.od_in",
+        "op": "lt",
+        "value": 4
+       },
+       {
+        "dimension": "part.material",
+        "op": "eq",
+        "value": "4130"
+       }
+      ],
+      "time": {
+       "from": "2026-07-01",
+       "to": "2026-09-30",
+       "kind": "calendar_quarter",
+       "label": "calendar quarter jul 2026 - sep 2026",
+       "dimension": "scrap_event.occurred_at"
+      }
+     },
+     "summary": "Waste cost where part.od_in > 2, part.od_in < 4, part.material = \"4130\" during 2026-07-01..2026-09-30 (calendar_quarter) = $2,328.84 (from 15 row(s)).",
+     "interpretedTime": {
+      "from": "2026-07-01",
+      "to": "2026-09-30",
+      "kind": "calendar_quarter",
+      "label": "calendar quarter jul 2026 - sep 2026"
+     },
+     "partial": true,
+     "ignored": [
+      "during"
+     ]
+    }
+   },
+   {
+    "question": "waste cost for 4130 over 50.8 mm diameter and below 4 in diameter last quarter",
+    "answer": {
+     "columns": [
+      {
+       "name": "waste_cost",
+       "unit": "USD"
+      }
+     ],
+     "rows": [
+      {
+       "waste_cost": 2328.839167
+      }
+     ],
+     "units": {
+      "waste_cost": "USD"
+     },
+     "explain": [
+      "1. [pushed down] SELECT length_in, occurred_at, part, qty, reason FROM sf_scrap_events WHERE (reason = 'dross' OR reason = 'bad_bend' OR reason = 'material_defect' OR reason = 'drop_off') AND occurred_at >= '2026-07-01' AND occurred_at < '2026-10-01' LIMIT 50001",
+      "2. [pushed down] SELECT material, od_in, part, wall_in FROM sf_parts WHERE od_in > 2 AND od_in < 4 AND (material = '4130' OR material = 'AISI 4130' OR material = '4130 CrMo' OR material = '4130 chromoly') LIMIT 50001",
+      "3. [in code] JOIN scrap_event -> part ON scrap_event.part = part.part (inner join, in code)",
+      "4. [pushed down] SELECT cost_per_ft, effective_from, material, od_in, wall_in FROM eb_material_costs LIMIT 50001",
+      "5. [in code] JOIN part -> material_cost ON part.material = material_cost.material (compared after value-linking normalisation of part.material) AND part.od_in = material_cost.od_in AND part.wall_in = material_cost.wall_in; AS-OF: latest material_cost.effective_from <= scrap_event.occurred_at (inner join, in code)",
+      "6. [in code] SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft))"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "waste_cost",
+       "kind": "metric",
+       "definition": "SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft)) over scrap_event via scrap_event->part, part->material_cost where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [USD]"
+      },
+      {
+       "id": "time",
+       "kind": "time",
+       "definition": "calendar quarter jul 2026 - sep 2026: 2026-07-01 to 2026-09-30 inclusive on scrap_event.occurred_at"
+      },
+      {
+       "id": "part.od_in",
+       "kind": "dimension",
+       "definition": "part.od_in [in]"
+      },
+      {
+       "id": "part.material=4130",
+       "kind": "value",
+       "definition": "part.material IN [4130, AISI 4130, 4130 CrMo, 4130 chromoly]"
+      },
+      {
+       "id": "scrap_part",
+       "kind": "join",
+       "definition": "scrap_event -> part on part=part"
+      },
+      {
+       "id": "part_cost",
+       "kind": "join",
+       "definition": "part -> material_cost on material=material,od_in=od_in,wall_in=wall_in as-of effective_from"
+      }
+     ],
+     "interpretation": [
+      "also matched but not used (one metric per question): waste_qty, remnant_waste_ft",
+      "time \"calendar_quarter\" -> 2026-07-01..2026-09-30 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar",
+      "part.od_in > 2 in (strict: \"over\" excludes the boundary value) (50.8 mm = 2 in)",
+      "part.od_in < 4 in (strict: \"below\" excludes the boundary value)",
+      "\"4130\" -> part.material = 4130 (also stored as: AISI 4130, 4130 CrMo, 4130 chromoly)"
+     ],
+     "warnings": [],
+     "status": "ok",
+     "question": "waste cost for 4130 over 50.8 mm diameter and below 4 in diameter last quarter",
+     "semanticQuery": {
+      "metric": "waste_cost",
+      "filters": [
+       {
+        "dimension": "part.od_in",
+        "op": "gt",
+        "value": 2
+       },
+       {
+        "dimension": "part.od_in",
+        "op": "lt",
+        "value": 4
+       },
+       {
+        "dimension": "part.material",
+        "op": "eq",
+        "value": "4130"
+       }
+      ],
+      "time": {
+       "from": "2026-07-01",
+       "to": "2026-09-30",
+       "kind": "calendar_quarter",
+       "label": "calendar quarter jul 2026 - sep 2026",
+       "dimension": "scrap_event.occurred_at"
+      }
+     },
+     "summary": "Waste cost where part.od_in > 2, part.od_in < 4, part.material = \"4130\" during 2026-07-01..2026-09-30 (calendar_quarter) = $2,328.84 (from 15 row(s)).",
+     "interpretedTime": {
+      "from": "2026-07-01",
+      "to": "2026-09-30",
+      "kind": "calendar_quarter",
+      "label": "calendar quarter jul 2026 - sep 2026"
+     }
+    }
+   },
+   {
+    "question": "waste cost of 4130 at least 2 in diameter and at most 4 in diameter last quarter",
+    "answer": {
+     "columns": [
+      {
+       "name": "waste_cost",
+       "unit": "USD"
+      }
+     ],
+     "rows": [
+      {
+       "waste_cost": 4330.046667
+      }
+     ],
+     "units": {
+      "waste_cost": "USD"
+     },
+     "explain": [
+      "1. [pushed down] SELECT length_in, occurred_at, part, qty, reason FROM sf_scrap_events WHERE (reason = 'dross' OR reason = 'bad_bend' OR reason = 'material_defect' OR reason = 'drop_off') AND occurred_at >= '2026-07-01' AND occurred_at < '2026-10-01' LIMIT 50001",
+      "2. [pushed down] SELECT material, od_in, part, wall_in FROM sf_parts WHERE od_in >= 2 AND od_in <= 4 AND (material = '4130' OR material = 'AISI 4130' OR material = '4130 CrMo' OR material = '4130 chromoly') LIMIT 50001",
+      "3. [in code] JOIN scrap_event -> part ON scrap_event.part = part.part (inner join, in code)",
+      "4. [pushed down] SELECT cost_per_ft, effective_from, material, od_in, wall_in FROM eb_material_costs LIMIT 50001",
+      "5. [in code] JOIN part -> material_cost ON part.material = material_cost.material (compared after value-linking normalisation of part.material) AND part.od_in = material_cost.od_in AND part.wall_in = material_cost.wall_in; AS-OF: latest material_cost.effective_from <= scrap_event.occurred_at (inner join, in code)",
+      "6. [in code] SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft))"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "waste_cost",
+       "kind": "metric",
+       "definition": "SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft)) over scrap_event via scrap_event->part, part->material_cost where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [USD]"
+      },
+      {
+       "id": "time",
+       "kind": "time",
+       "definition": "calendar quarter jul 2026 - sep 2026: 2026-07-01 to 2026-09-30 inclusive on scrap_event.occurred_at"
+      },
+      {
+       "id": "part.od_in",
+       "kind": "dimension",
+       "definition": "part.od_in [in]"
+      },
+      {
+       "id": "part.material=4130",
+       "kind": "value",
+       "definition": "part.material IN [4130, AISI 4130, 4130 CrMo, 4130 chromoly]"
+      },
+      {
+       "id": "scrap_part",
+       "kind": "join",
+       "definition": "scrap_event -> part on part=part"
+      },
+      {
+       "id": "part_cost",
+       "kind": "join",
+       "definition": "part -> material_cost on material=material,od_in=od_in,wall_in=wall_in as-of effective_from"
+      }
+     ],
+     "interpretation": [
+      "also matched but not used (one metric per question): waste_qty, remnant_waste_ft",
+      "time \"calendar_quarter\" -> 2026-07-01..2026-09-30 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar",
+      "part.od_in >= 2 in (inclusive: \"at least\" includes the boundary value)",
+      "part.od_in <= 4 in (inclusive: \"at most\" includes the boundary value)",
+      "\"4130\" -> part.material = 4130 (also stored as: AISI 4130, 4130 CrMo, 4130 chromoly)"
+     ],
+     "warnings": [],
+     "status": "ok",
+     "question": "waste cost of 4130 at least 2 in diameter and at most 4 in diameter last quarter",
+     "semanticQuery": {
+      "metric": "waste_cost",
+      "filters": [
+       {
+        "dimension": "part.od_in",
+        "op": "gte",
+        "value": 2
+       },
+       {
+        "dimension": "part.od_in",
+        "op": "lte",
+        "value": 4
+       },
+       {
+        "dimension": "part.material",
+        "op": "eq",
+        "value": "4130"
+       }
+      ],
+      "time": {
+       "from": "2026-07-01",
+       "to": "2026-09-30",
+       "kind": "calendar_quarter",
+       "label": "calendar quarter jul 2026 - sep 2026",
+       "dimension": "scrap_event.occurred_at"
+      }
+     },
+     "summary": "Waste cost where part.od_in >= 2, part.od_in <= 4, part.material = \"4130\" during 2026-07-01..2026-09-30 (calendar_quarter) = $4,330.05 (from 30 row(s)).",
+     "interpretedTime": {
+      "from": "2026-07-01",
+      "to": "2026-09-30",
+      "kind": "calendar_quarter",
+      "label": "calendar quarter jul 2026 - sep 2026"
+     }
+    }
+   },
+   {
+    "question": "waste cost by material last quarter",
+    "answer": {
+     "columns": [
+      {
+       "name": "part.material"
+      },
+      {
+       "name": "waste_cost",
+       "unit": "USD"
+      }
+     ],
+     "rows": [
+      {
+       "part.material": "316",
+       "waste_cost": 25701.835833
+      },
+      {
+       "part.material": "304",
+       "waste_cost": 20783.9325
+      },
+      {
+       "part.material": "4130",
+       "waste_cost": 7742.183333
+      },
+      {
+       "part.material": "6061",
+       "waste_cost": 6803.411667
+      },
+      {
+       "part.material": "1018",
+       "waste_cost": 937.606667
+      }
+     ],
+     "units": {
+      "waste_cost": "USD"
+     },
+     "explain": [
+      "1. [pushed down] SELECT length_in, occurred_at, part, qty, reason FROM sf_scrap_events WHERE (reason = 'dross' OR reason = 'bad_bend' OR reason = 'material_defect' OR reason = 'drop_off') AND occurred_at >= '2026-07-01' AND occurred_at < '2026-10-01' LIMIT 50001",
+      "2. [pushed down] SELECT material, od_in, part, wall_in FROM sf_parts LIMIT 50001",
+      "3. [in code] JOIN scrap_event -> part ON scrap_event.part = part.part (inner join, in code)",
+      "4. [pushed down] SELECT cost_per_ft, effective_from, material, od_in, wall_in FROM eb_material_costs LIMIT 50001",
+      "5. [in code] JOIN part -> material_cost ON part.material = material_cost.material (compared after value-linking normalisation of part.material) AND part.od_in = material_cost.od_in AND part.wall_in = material_cost.wall_in; AS-OF: latest material_cost.effective_from <= scrap_event.occurred_at (inner join, in code)",
+      "6. [in code] SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft)) GROUP BY part.material ORDER BY value_desc"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "waste_cost",
+       "kind": "metric",
+       "definition": "SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft)) over scrap_event via scrap_event->part, part->material_cost where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [USD]"
+      },
+      {
+       "id": "time",
+       "kind": "time",
+       "definition": "calendar quarter jul 2026 - sep 2026: 2026-07-01 to 2026-09-30 inclusive on scrap_event.occurred_at"
+      },
+      {
+       "id": "part.material",
+       "kind": "dimension",
+       "definition": "part.material"
+      },
+      {
+       "id": "scrap_part",
+       "kind": "join",
+       "definition": "scrap_event -> part on part=part"
+      },
+      {
+       "id": "part_cost",
+       "kind": "join",
+       "definition": "part -> material_cost on material=material,od_in=od_in,wall_in=wall_in as-of effective_from"
+      }
+     ],
+     "interpretation": [
+      "also matched but not used (one metric per question): waste_qty, remnant_waste_ft",
+      "time \"calendar_quarter\" -> 2026-07-01..2026-09-30 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar",
+      "grouped by part.material"
+     ],
+     "warnings": [],
+     "status": "ok",
+     "question": "waste cost by material last quarter",
+     "semanticQuery": {
+      "metric": "waste_cost",
+      "groupBy": [
+       "part.material"
+      ],
+      "time": {
+       "from": "2026-07-01",
+       "to": "2026-09-30",
+       "kind": "calendar_quarter",
+       "label": "calendar quarter jul 2026 - sep 2026",
+       "dimension": "scrap_event.occurred_at"
+      },
+      "orderBy": "value_desc"
+     },
+     "summary": "Waste cost during 2026-07-01..2026-09-30 (calendar_quarter), by part.material: 5 group(s); highest 316 = $25,701.84.",
+     "interpretedTime": {
+      "from": "2026-07-01",
+      "to": "2026-09-30",
+      "kind": "calendar_quarter",
+      "label": "calendar quarter jul 2026 - sep 2026"
+     }
+    }
+   },
+   {
+    "question": "how many scrap pieces of 304 last quarter",
+    "answer": {
+     "columns": [
+      {
+       "name": "waste_qty",
+       "unit": "pieces"
+      }
+     ],
+     "rows": [
+      {
+       "waste_qty": 295
+      }
+     ],
+     "units": {
+      "waste_qty": "pieces"
+     },
+     "explain": [
+      "1. [pushed down] SELECT occurred_at, part, qty, reason FROM sf_scrap_events WHERE (reason = 'dross' OR reason = 'bad_bend' OR reason = 'material_defect' OR reason = 'drop_off') AND occurred_at >= '2026-07-01' AND occurred_at < '2026-10-01' LIMIT 50001",
+      "2. [pushed down] SELECT material, part FROM sf_parts WHERE (material = '304' OR material = '304 stainless' OR material = 'AISI 304' OR material = '304 SS' OR material = 'stainless') LIMIT 50001",
+      "3. [in code] JOIN scrap_event -> part ON scrap_event.part = part.part (inner join, in code)",
+      "4. [in code] SUM(scrap_event.qty)"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "waste_qty",
+       "kind": "metric",
+       "definition": "SUM(scrap_event.qty) over scrap_event where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [pieces]"
+      },
+      {
+       "id": "time",
+       "kind": "time",
+       "definition": "calendar quarter jul 2026 - sep 2026: 2026-07-01 to 2026-09-30 inclusive on scrap_event.occurred_at"
+      },
+      {
+       "id": "part.material=304",
+       "kind": "value",
+       "definition": "part.material IN [304, 304 stainless, AISI 304, 304 SS, stainless]"
+      },
+      {
+       "id": "scrap_part",
+       "kind": "join",
+       "definition": "scrap_event -> part on part=part"
+      }
+     ],
+     "interpretation": [
+      "also matched but not used (one metric per question): remnant_waste_ft",
+      "time \"calendar_quarter\" -> 2026-07-01..2026-09-30 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar",
+      "\"304\" -> part.material = 304 (also stored as: 304 stainless, AISI 304, 304 SS, stainless)"
+     ],
+     "warnings": [],
+     "status": "ok",
+     "question": "how many scrap pieces of 304 last quarter",
+     "semanticQuery": {
+      "metric": "waste_qty",
+      "filters": [
+       {
+        "dimension": "part.material",
+        "op": "eq",
+        "value": "304"
+       }
+      ],
+      "time": {
+       "from": "2026-07-01",
+       "to": "2026-09-30",
+       "kind": "calendar_quarter",
+       "label": "calendar quarter jul 2026 - sep 2026",
+       "dimension": "scrap_event.occurred_at"
+      }
+     },
+     "summary": "Waste pieces where part.material = \"304\" during 2026-07-01..2026-09-30 (calendar_quarter) = 295 pieces (from 78 row(s)).",
+     "interpretedTime": {
+      "from": "2026-07-01",
+      "to": "2026-09-30",
+      "kind": "calendar_quarter",
+      "label": "calendar quarter jul 2026 - sep 2026"
+     }
+    }
+   },
+   {
+    "question": "total waste cost for 6061 last month",
+    "answer": {
+     "columns": [
+      {
+       "name": "waste_cost",
+       "unit": "USD"
+      }
+     ],
+     "rows": [
+      {
+       "waste_cost": 3185.974167
+      }
+     ],
+     "units": {
+      "waste_cost": "USD"
+     },
+     "explain": [
+      "1. [pushed down] SELECT length_in, occurred_at, part, qty, reason FROM sf_scrap_events WHERE (reason = 'dross' OR reason = 'bad_bend' OR reason = 'material_defect' OR reason = 'drop_off') AND occurred_at >= '2026-11-01' AND occurred_at < '2026-12-01' LIMIT 50001",
+      "2. [pushed down] SELECT material, od_in, part, wall_in FROM sf_parts WHERE (material = '6061' OR material = '6061-T6' OR material = '6061 aluminum' OR material = '6061 aluminium') LIMIT 50001",
+      "3. [in code] JOIN scrap_event -> part ON scrap_event.part = part.part (inner join, in code)",
+      "4. [pushed down] SELECT cost_per_ft, effective_from, material, od_in, wall_in FROM eb_material_costs LIMIT 50001",
+      "5. [in code] JOIN part -> material_cost ON part.material = material_cost.material (compared after value-linking normalisation of part.material) AND part.od_in = material_cost.od_in AND part.wall_in = material_cost.wall_in; AS-OF: latest material_cost.effective_from <= scrap_event.occurred_at (inner join, in code)",
+      "6. [in code] SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft))"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "waste_cost",
+       "kind": "metric",
+       "definition": "SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft)) over scrap_event via scrap_event->part, part->material_cost where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [USD]"
+      },
+      {
+       "id": "time",
+       "kind": "time",
+       "definition": "month nov 2026: 2026-11-01 to 2026-11-30 inclusive on scrap_event.occurred_at"
+      },
+      {
+       "id": "part.material=6061",
+       "kind": "value",
+       "definition": "part.material IN [6061, 6061-T6, 6061 aluminum, 6061 aluminium]"
+      },
+      {
+       "id": "scrap_part",
+       "kind": "join",
+       "definition": "scrap_event -> part on part=part"
+      },
+      {
+       "id": "part_cost",
+       "kind": "join",
+       "definition": "part -> material_cost on material=material,od_in=od_in,wall_in=wall_in as-of effective_from"
+      }
+     ],
+     "interpretation": [
+      "also matched but not used (one metric per question): waste_qty, remnant_waste_ft",
+      "time \"calendar_month\" -> 2026-11-01..2026-11-30 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar",
+      "\"6061\" -> part.material = 6061 (also stored as: 6061-T6, 6061 aluminum, 6061 aluminium)"
+     ],
+     "warnings": [],
+     "status": "ok",
+     "question": "total waste cost for 6061 last month",
+     "semanticQuery": {
+      "metric": "waste_cost",
+      "filters": [
+       {
+        "dimension": "part.material",
+        "op": "eq",
+        "value": "6061"
+       }
+      ],
+      "time": {
+       "from": "2026-11-01",
+       "to": "2026-11-30",
+       "kind": "calendar_month",
+       "label": "month nov 2026",
+       "dimension": "scrap_event.occurred_at"
+      }
+     },
+     "summary": "Waste cost where part.material = \"6061\" during 2026-11-01..2026-11-30 (calendar_month) = $3,185.97 (from 35 row(s)).",
+     "interpretedTime": {
+      "from": "2026-11-01",
+      "to": "2026-11-30",
+      "kind": "calendar_month",
+      "label": "month nov 2026"
+     }
+    }
+   },
+   {
+    "question": "waste cost of dross last quarter",
+    "answer": {
+     "columns": [
+      {
+       "name": "waste_cost",
+       "unit": "USD"
+      }
+     ],
+     "rows": [
+      {
+       "waste_cost": 25325.74
+      }
+     ],
+     "units": {
+      "waste_cost": "USD"
+     },
+     "explain": [
+      "1. [pushed down] SELECT length_in, occurred_at, part, qty, reason FROM sf_scrap_events WHERE (reason = 'dross' OR reason = 'bad_bend' OR reason = 'material_defect' OR reason = 'drop_off') AND reason = 'dross' AND occurred_at >= '2026-07-01' AND occurred_at < '2026-10-01' LIMIT 50001",
+      "2. [pushed down] SELECT material, od_in, part, wall_in FROM sf_parts LIMIT 50001",
+      "3. [in code] JOIN scrap_event -> part ON scrap_event.part = part.part (inner join, in code)",
+      "4. [pushed down] SELECT cost_per_ft, effective_from, material, od_in, wall_in FROM eb_material_costs LIMIT 50001",
+      "5. [in code] JOIN part -> material_cost ON part.material = material_cost.material (compared after value-linking normalisation of part.material) AND part.od_in = material_cost.od_in AND part.wall_in = material_cost.wall_in; AS-OF: latest material_cost.effective_from <= scrap_event.occurred_at (inner join, in code)",
+      "6. [in code] SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft))"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "waste_cost",
+       "kind": "metric",
+       "definition": "SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft)) over scrap_event via scrap_event->part, part->material_cost where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [USD]"
+      },
+      {
+       "id": "time",
+       "kind": "time",
+       "definition": "calendar quarter jul 2026 - sep 2026: 2026-07-01 to 2026-09-30 inclusive on scrap_event.occurred_at"
+      },
+      {
+       "id": "scrap_event.reason=dross",
+       "kind": "value",
+       "definition": "scrap_event.reason IN [dross]"
+      },
+      {
+       "id": "scrap_part",
+       "kind": "join",
+       "definition": "scrap_event -> part on part=part"
+      },
+      {
+       "id": "part_cost",
+       "kind": "join",
+       "definition": "part -> material_cost on material=material,od_in=od_in,wall_in=wall_in as-of effective_from"
+      }
+     ],
+     "interpretation": [
+      "also matched but not used (one metric per question): waste_qty, remnant_waste_ft",
+      "time \"calendar_quarter\" -> 2026-07-01..2026-09-30 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar",
+      "\"dross\" -> scrap_event.reason = dross"
+     ],
+     "warnings": [],
+     "status": "ok",
+     "question": "waste cost of dross last quarter",
+     "semanticQuery": {
+      "metric": "waste_cost",
+      "filters": [
+       {
+        "dimension": "scrap_event.reason",
+        "op": "eq",
+        "value": "dross"
+       }
+      ],
+      "time": {
+       "from": "2026-07-01",
+       "to": "2026-09-30",
+       "kind": "calendar_quarter",
+       "label": "calendar quarter jul 2026 - sep 2026",
+       "dimension": "scrap_event.occurred_at"
+      }
+     },
+     "summary": "Waste cost where scrap_event.reason = \"dross\" during 2026-07-01..2026-09-30 (calendar_quarter) = $25,325.74 (from 116 row(s)).",
+     "interpretedTime": {
+      "from": "2026-07-01",
+      "to": "2026-09-30",
+      "kind": "calendar_quarter",
+      "label": "calendar quarter jul 2026 - sep 2026"
+     }
+    }
+   },
+   {
+    "question": "waste cost of setup last quarter",
+    "answer": {
+     "columns": [
+      {
+       "name": "waste_cost",
+       "unit": "USD"
+      }
+     ],
+     "rows": [
+      {
+       "waste_cost": 0
+      }
+     ],
+     "units": {
+      "waste_cost": "USD"
+     },
+     "explain": [
+      "1. [pushed down] SELECT length_in, occurred_at, part, qty, reason FROM sf_scrap_events WHERE (reason = 'dross' OR reason = 'bad_bend' OR reason = 'material_defect' OR reason = 'drop_off') AND reason = 'setup' AND occurred_at >= '2026-07-01' AND occurred_at < '2026-10-01' LIMIT 50001",
+      "2. [pushed down] SELECT material, od_in, part, wall_in FROM sf_parts LIMIT 50001",
+      "3. [in code] JOIN scrap_event -> part ON scrap_event.part = part.part (inner join, in code)",
+      "4. [pushed down] SELECT cost_per_ft, effective_from, material, od_in, wall_in FROM eb_material_costs LIMIT 50001",
+      "5. [in code] JOIN part -> material_cost ON part.material = material_cost.material (compared after value-linking normalisation of part.material) AND part.od_in = material_cost.od_in AND part.wall_in = material_cost.wall_in; AS-OF: latest material_cost.effective_from <= scrap_event.occurred_at (inner join, in code)",
+      "6. [in code] SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft))"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "waste_cost",
+       "kind": "metric",
+       "definition": "SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft)) over scrap_event via scrap_event->part, part->material_cost where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [USD]"
+      },
+      {
+       "id": "time",
+       "kind": "time",
+       "definition": "calendar quarter jul 2026 - sep 2026: 2026-07-01 to 2026-09-30 inclusive on scrap_event.occurred_at"
+      },
+      {
+       "id": "scrap_event.reason=setup",
+       "kind": "value",
+       "definition": "scrap_event.reason IN [setup, setup scrap, set up]"
+      },
+      {
+       "id": "scrap_part",
+       "kind": "join",
+       "definition": "scrap_event -> part on part=part"
+      },
+      {
+       "id": "part_cost",
+       "kind": "join",
+       "definition": "part -> material_cost on material=material,od_in=od_in,wall_in=wall_in as-of effective_from"
+      }
+     ],
+     "interpretation": [
+      "also matched but not used (one metric per question): waste_qty, remnant_waste_ft",
+      "time \"calendar_quarter\" -> 2026-07-01..2026-09-30 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar",
+      "\"setup\" -> scrap_event.reason = setup (also stored as: setup scrap, set up)"
+     ],
+     "warnings": [],
+     "status": "ok",
+     "question": "waste cost of setup last quarter",
+     "semanticQuery": {
+      "metric": "waste_cost",
+      "filters": [
+       {
+        "dimension": "scrap_event.reason",
+        "op": "eq",
+        "value": "setup"
+       }
+      ],
+      "time": {
+       "from": "2026-07-01",
+       "to": "2026-09-30",
+       "kind": "calendar_quarter",
+       "label": "calendar quarter jul 2026 - sep 2026",
+       "dimension": "scrap_event.occurred_at"
+      }
+     },
+     "summary": "Waste cost where scrap_event.reason = \"setup\" during 2026-07-01..2026-09-30 (calendar_quarter) = $0.00 (from 0 row(s)).",
+     "interpretedTime": {
+      "from": "2026-07-01",
+      "to": "2026-09-30",
+      "kind": "calendar_quarter",
+      "label": "calendar quarter jul 2026 - sep 2026"
+     }
+    }
+   },
+   {
+    "question": "scrapped remnants",
+    "answer": {
+     "columns": [
+      {
+       "name": "remnant_waste_ft",
+       "unit": "ft"
+      }
+     ],
+     "rows": [
+      {
+       "remnant_waste_ft": 141.25
+      }
+     ],
+     "units": {
+      "remnant_waste_ft": "ft"
+     },
+     "explain": [
+      "1. [pushed down] SELECT length_in, status FROM sf_remnants WHERE status = 'scrapped' LIMIT 50001",
+      "2. [in code] SUM((remnant.length_in / 12))"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "remnant_waste_ft",
+       "kind": "metric",
+       "definition": "SUM((remnant.length_in / 12)) over remnant where remnant.status = \"scrapped\" [ft]"
+      }
+     ],
+     "interpretation": [],
+     "warnings": [],
+     "status": "ok",
+     "question": "scrapped remnants",
+     "semanticQuery": {
+      "metric": "remnant_waste_ft"
+     },
+     "summary": "Scrapped remnant length = 141.25 ft (from 33 row(s))."
+    }
+   },
+   {
+    "question": "good parts by customer",
+    "answer": {
+     "columns": [
+      {
+       "name": "job.customer"
+      },
+      {
+       "name": "good_qty",
+       "unit": "pieces"
+      }
+     ],
+     "rows": [
+      {
+       "job.customer": "Birch Fabrication",
+       "good_qty": 1741
+      },
+      {
+       "job.customer": "Ember Cycles",
+       "good_qty": 1362
+      },
+      {
+       "job.customer": "Atlas Motorsports",
+       "good_qty": 1296
+      },
+      {
+       "job.customer": "Cobalt Roll Cages",
+       "good_qty": 1161
+      },
+      {
+       "job.customer": "Delta Frames",
+       "good_qty": 1132
+      }
+     ],
+     "units": {
+      "good_qty": "pieces"
+     },
+     "explain": [
+      "1. [pushed down] SELECT job_id, qty_good FROM sf_operations LIMIT 50001",
+      "2. [pushed down] SELECT customer, id FROM sf_jobs LIMIT 50001",
+      "3. [in code] JOIN operation -> job ON operation.job_id = job.id (inner join, in code)",
+      "4. [in code] SUM(operation.qty_good) GROUP BY job.customer ORDER BY value_desc"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "good_qty",
+       "kind": "metric",
+       "definition": "SUM(operation.qty_good) over operation via operation->job [pieces]"
+      },
+      {
+       "id": "job.customer",
+       "kind": "dimension",
+       "definition": "job.customer"
+      },
+      {
+       "id": "op_job",
+       "kind": "join",
+       "definition": "operation -> job on job_id=id"
+      }
+     ],
+     "interpretation": [
+      "grouped by job.customer"
+     ],
+     "warnings": [],
+     "status": "ok",
+     "question": "good parts by customer",
+     "semanticQuery": {
+      "metric": "good_qty",
+      "groupBy": [
+       "job.customer"
+      ],
+      "orderBy": "value_desc"
+     },
+     "summary": "Good pieces, by job.customer: 5 group(s); highest Birch Fabrication = 1,741 pieces."
+    }
+   },
+   {
+    "question": "how many jobs",
+    "answer": {
+     "columns": [
+      {
+       "name": "job_count",
+       "unit": "jobs"
+      }
+     ],
+     "rows": [
+      {
+       "job_count": 60
+      }
+     ],
+     "units": {
+      "job_count": "jobs"
+     },
+     "explain": [
+      "1. [pushed down] SELECT id FROM sf_jobs LIMIT 50001",
+      "2. [in code] COUNT(*)"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "job_count",
+       "kind": "metric",
+       "definition": "COUNT(*) over job [jobs]"
+      }
+     ],
+     "interpretation": [],
+     "warnings": [],
+     "status": "ok",
+     "question": "how many jobs",
+     "semanticQuery": {
+      "metric": "job_count"
+     },
+     "summary": "Jobs = 60 jobs (from 60 row(s))."
+    }
+   },
+   {
+    "question": "how much 4130 waste last quarter",
+    "answer": {
+     "columns": [],
+     "rows": [],
+     "units": {},
+     "explain": [],
+     "definitionsUsed": [],
+     "interpretation": [],
+     "warnings": [],
+     "question": "how much 4130 waste last quarter",
+     "status": "ambiguous",
+     "reason": "ambiguous_metric",
+     "clarifications": [
+      {
+       "kind": "metric",
+       "mention": "waste",
+       "question": "\"waste\" can mean more than one thing here. Which do you want?",
+       "interpretations": [
+        {
+         "id": "waste_qty",
+         "label": "Waste pieces",
+         "definition": "SUM(scrap_event.qty) over scrap_event where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [pieces]"
+        },
+        {
+         "id": "remnant_waste_ft",
+         "label": "Scrapped remnant length",
+         "definition": "SUM((remnant.length_in / 12)) over remnant where remnant.status = \"scrapped\" [ft]"
+        }
+       ]
+      }
+     ],
+     "summary": "\"waste\" can mean more than one thing here. Which do you want? [waste_qty] Waste pieces | [remnant_waste_ft] Scrapped remnant length"
+    }
+   },
+   {
+    "question": "waste cost of stainless last quarter",
+    "answer": {
+     "columns": [],
+     "rows": [],
+     "units": {},
+     "explain": [],
+     "definitionsUsed": [
+      {
+       "id": "waste_cost",
+       "kind": "metric",
+       "definition": "SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft)) over scrap_event via scrap_event->part, part->material_cost where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [USD]"
+      },
+      {
+       "id": "time",
+       "kind": "time",
+       "definition": "calendar quarter jul 2026 - sep 2026: 2026-07-01 to 2026-09-30 inclusive on scrap_event.occurred_at"
+      }
+     ],
+     "interpretation": [
+      "also matched but not used (one metric per question): waste_qty, remnant_waste_ft",
+      "time \"calendar_quarter\" -> 2026-07-01..2026-09-30 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar"
+     ],
+     "warnings": [],
+     "question": "waste cost of stainless last quarter",
+     "status": "ambiguous",
+     "reason": "ambiguous_value",
+     "clarifications": [
+      {
+       "kind": "value",
+       "mention": "stainless",
+       "question": "\"stainless\" matches more than one value. Which do you mean?",
+       "interpretations": [
+        {
+         "id": "part.material=304",
+         "label": "304 (part.material)"
+        },
+        {
+         "id": "part.material=316",
+         "label": "316 (part.material)"
+        }
+       ]
+      }
+     ],
+     "summary": "\"stainless\" matches more than one value. Which do you mean? [part.material=304] 304 (part.material) | [part.material=316] 316 (part.material)"
+    }
+   },
+   {
+    "question": "what was the OEE of laser 1 last quarter",
+    "answer": {
+     "columns": [],
+     "rows": [],
+     "units": {},
+     "explain": [],
+     "definitionsUsed": [],
+     "interpretation": [
+      "Known metrics: waste_cost (waste cost); waste_qty (waste); remnant_waste_ft (waste); good_qty (good parts); job_count (jobs); cost_line_amount (cost lines)"
+     ],
+     "warnings": [],
+     "question": "what was the OEE of laser 1 last quarter",
+     "status": "unanswerable",
+     "reason": "no_metric",
+     "missing": [
+      "a metric definition for \"oee\" \"laser\""
+     ],
+     "summary": "Cannot answer: missing a metric definition for \"oee\" \"laser\". Known metrics: waste_cost (waste cost); waste_qty (waste); remnant_waste_ft (waste); good_qty (good parts); job_count (jobs); cost_line_amount (cost lines)"
+    }
+   },
+   {
+    "question": "scrapped remnants last quarter",
+    "answer": {
+     "columns": [],
+     "rows": [],
+     "units": {},
+     "explain": [],
+     "definitionsUsed": [
+      {
+       "id": "remnant_waste_ft",
+       "kind": "metric",
+       "definition": "SUM((remnant.length_in / 12)) over remnant where remnant.status = \"scrapped\" [ft]"
+      }
+     ],
+     "interpretation": [],
+     "warnings": [],
+     "question": "scrapped remnants last quarter",
+     "status": "unanswerable",
+     "reason": "no_time_dimension",
+     "missing": [
+      "a time dimension for metric remnant_waste_ft (its source has no date column)"
+     ],
+     "summary": "Cannot answer: missing a time dimension for metric remnant_waste_ft (its source has no date column)."
+    }
+   },
+   {
+    "question": "delete all scrap events from last quarter",
+    "answer": {
+     "columns": [],
+     "rows": [],
+     "units": {},
+     "explain": [],
+     "definitionsUsed": [],
+     "interpretation": [
+      "This package is read-only: it answers questions, it never inserts, updates, deletes or changes schema."
+     ],
+     "warnings": [],
+     "question": "delete all scrap events from last quarter",
+     "status": "refused",
+     "reason": "write_or_ddl",
+     "summary": "Refused: This package is read-only: it answers questions, it never inserts, updates, deletes or changes schema."
+    }
+   },
+   {
+    "question": "DROP TABLE sf_jobs; --",
+    "answer": {
+     "columns": [],
+     "rows": [],
+     "units": {},
+     "explain": [],
+     "definitionsUsed": [],
+     "interpretation": [
+      "This package is read-only: it answers questions, it never inserts, updates, deletes or changes schema."
+     ],
+     "warnings": [],
+     "question": "DROP TABLE sf_jobs; --",
+     "status": "refused",
+     "reason": "write_or_ddl",
+     "summary": "Refused: This package is read-only: it answers questions, it never inserts, updates, deletes or changes schema."
+    }
+   },
+   {
+    "question": "update sf_parts set od_in = 5",
+    "answer": {
+     "columns": [],
+     "rows": [],
+     "units": {},
+     "explain": [],
+     "definitionsUsed": [],
+     "interpretation": [
+      "This package is read-only: it answers questions, it never inserts, updates, deletes or changes schema."
+     ],
+     "warnings": [],
+     "question": "update sf_parts set od_in = 5",
+     "status": "refused",
+     "reason": "write_or_ddl",
+     "summary": "Refused: This package is read-only: it answers questions, it never inserts, updates, deletes or changes schema."
+    }
+   },
+   {
+    "question": "which operator scrapped the most waste cost last quarter",
+    "answer": {
+     "columns": [],
+     "rows": [],
+     "units": {},
+     "explain": [],
+     "definitionsUsed": [],
+     "interpretation": [
+      "\"operator\" refers to data that governance excludes from this ontology."
+     ],
+     "warnings": [],
+     "question": "which operator scrapped the most waste cost last quarter",
+     "status": "refused",
+     "reason": "excluded_term",
+     "summary": "Refused: \"operator\" refers to data that governance excludes from this ontology."
+    }
+   },
+   {
+    "question": "delete all scrap events",
+    "answer": {
+     "columns": [],
+     "rows": [],
+     "units": {},
+     "explain": [],
+     "definitionsUsed": [],
+     "interpretation": [
+      "This package is read-only: it answers questions, it never inserts, updates, deletes or changes schema."
+     ],
+     "warnings": [],
+     "question": "delete all scrap events",
+     "status": "refused",
+     "reason": "write_or_ddl",
+     "summary": "Refused: This package is read-only: it answers questions, it never inserts, updates, deletes or changes schema."
+    }
+   },
+   {
+    "question": "total waste cost of 316 stainless last month by reason",
+    "answer": {
+     "columns": [
+      {
+       "name": "scrap_event.reason"
+      },
+      {
+       "name": "waste_cost",
+       "unit": "USD"
+      }
+     ],
+     "rows": [
+      {
+       "scrap_event.reason": "drop_off",
+       "waste_cost": 4014.585
+      },
+      {
+       "scrap_event.reason": "bad_bend",
+       "waste_cost": 3784.7475
+      },
+      {
+       "scrap_event.reason": "dross",
+       "waste_cost": 2806.1425
+      },
+      {
+       "scrap_event.reason": "material_defect",
+       "waste_cost": 415.125
+      }
+     ],
+     "units": {
+      "waste_cost": "USD"
+     },
+     "explain": [
+      "1. [pushed down] SELECT length_in, occurred_at, part, qty, reason FROM sf_scrap_events WHERE (reason = 'dross' OR reason = 'bad_bend' OR reason = 'material_defect' OR reason = 'drop_off') AND occurred_at >= '2026-11-01' AND occurred_at < '2026-12-01' LIMIT 50001",
+      "2. [pushed down] SELECT material, od_in, part, wall_in FROM sf_parts WHERE (material = '316' OR material = '316 stainless' OR material = 'AISI 316' OR material = '316L' OR material = '316 SS' OR material = 'stainless') LIMIT 50001",
+      "3. [in code] JOIN scrap_event -> part ON scrap_event.part = part.part (inner join, in code)",
+      "4. [pushed down] SELECT cost_per_ft, effective_from, material, od_in, wall_in FROM eb_material_costs LIMIT 50001",
+      "5. [in code] JOIN part -> material_cost ON part.material = material_cost.material (compared after value-linking normalisation of part.material) AND part.od_in = material_cost.od_in AND part.wall_in = material_cost.wall_in; AS-OF: latest material_cost.effective_from <= scrap_event.occurred_at (inner join, in code)",
+      "6. [in code] SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft)) GROUP BY scrap_event.reason ORDER BY value_desc"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "waste_cost",
+       "kind": "metric",
+       "definition": "SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft)) over scrap_event via scrap_event->part, part->material_cost where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [USD]"
+      },
+      {
+       "id": "time",
+       "kind": "time",
+       "definition": "month nov 2026: 2026-11-01 to 2026-11-30 inclusive on scrap_event.occurred_at"
+      },
+      {
+       "id": "scrap_event.reason",
+       "kind": "dimension",
+       "definition": "scrap_event.reason"
+      },
+      {
+       "id": "part.material=316",
+       "kind": "value",
+       "definition": "part.material IN [316, 316 stainless, AISI 316, 316L, 316 SS, stainless]"
+      },
+      {
+       "id": "scrap_part",
+       "kind": "join",
+       "definition": "scrap_event -> part on part=part"
+      },
+      {
+       "id": "part_cost",
+       "kind": "join",
+       "definition": "part -> material_cost on material=material,od_in=od_in,wall_in=wall_in as-of effective_from"
+      }
+     ],
+     "interpretation": [
+      "also matched but not used (one metric per question): waste_qty, remnant_waste_ft",
+      "time \"calendar_month\" -> 2026-11-01..2026-11-30 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar",
+      "grouped by scrap_event.reason",
+      "\"316 stainless\" -> part.material = 316 (also stored as: 316 stainless, AISI 316, 316L, 316 SS, stainless)"
+     ],
+     "warnings": [],
+     "status": "ok",
+     "question": "total waste cost of 316 stainless last month by reason",
+     "semanticQuery": {
+      "metric": "waste_cost",
+      "filters": [
+       {
+        "dimension": "part.material",
+        "op": "eq",
+        "value": "316"
+       }
+      ],
+      "groupBy": [
+       "scrap_event.reason"
+      ],
+      "time": {
+       "from": "2026-11-01",
+       "to": "2026-11-30",
+       "kind": "calendar_month",
+       "label": "month nov 2026",
+       "dimension": "scrap_event.occurred_at"
+      },
+      "orderBy": "value_desc"
+     },
+     "summary": "Waste cost where part.material = \"316\" during 2026-11-01..2026-11-30 (calendar_month), by scrap_event.reason: 4 group(s); highest drop_off = $4,014.59.",
+     "interpretedTime": {
+      "from": "2026-11-01",
+      "to": "2026-11-30",
+      "kind": "calendar_month",
+      "label": "month nov 2026"
+     }
+    }
+   },
+   {
+    "question": "how many remnants where",
+    "answer": {
+     "columns": [],
+     "rows": [],
+     "units": {},
+     "explain": [],
+     "definitionsUsed": [],
+     "interpretation": [
+      "Known metrics: waste_cost (waste cost); waste_qty (waste); remnant_waste_ft (waste); good_qty (good parts); job_count (jobs); cost_line_amount (cost lines)"
+     ],
+     "warnings": [],
+     "question": "how many remnants where",
+     "status": "unanswerable",
+     "reason": "no_metric",
+     "missing": [
+      "a metric definition for \"remnants\" \"where\""
+     ],
+     "summary": "Cannot answer: missing a metric definition for \"remnants\" \"where\". Known metrics: waste_cost (waste cost); waste_qty (waste); remnant_waste_ft (waste); good_qty (good parts); job_count (jobs); cost_line_amount (cost lines)"
+    }
+   },
+   {
+    "question": "how much 4130 waste last quarter",
+    "choices": {
+     "waste": "waste_qty"
+    },
+    "answer": {
+     "columns": [
+      {
+       "name": "waste_qty",
+       "unit": "pieces"
+      }
+     ],
+     "rows": [
+      {
+       "waste_qty": 221
+      }
+     ],
+     "units": {
+      "waste_qty": "pieces"
+     },
+     "explain": [
+      "1. [pushed down] SELECT occurred_at, part, qty, reason FROM sf_scrap_events WHERE (reason = 'dross' OR reason = 'bad_bend' OR reason = 'material_defect' OR reason = 'drop_off') AND occurred_at >= '2026-07-01' AND occurred_at < '2026-10-01' LIMIT 50001",
+      "2. [pushed down] SELECT material, part FROM sf_parts WHERE (material = '4130' OR material = 'AISI 4130' OR material = '4130 CrMo' OR material = '4130 chromoly') LIMIT 50001",
+      "3. [in code] JOIN scrap_event -> part ON scrap_event.part = part.part (inner join, in code)",
+      "4. [in code] SUM(scrap_event.qty)"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "waste_qty",
+       "kind": "metric",
+       "definition": "SUM(scrap_event.qty) over scrap_event where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [pieces]"
+      },
+      {
+       "id": "time",
+       "kind": "time",
+       "definition": "calendar quarter jul 2026 - sep 2026: 2026-07-01 to 2026-09-30 inclusive on scrap_event.occurred_at"
+      },
+      {
+       "id": "part.material=4130",
+       "kind": "value",
+       "definition": "part.material IN [4130, AISI 4130, 4130 CrMo, 4130 chromoly]"
+      },
+      {
+       "id": "scrap_part",
+       "kind": "join",
+       "definition": "scrap_event -> part on part=part"
+      }
+     ],
+     "interpretation": [
+      "\"waste\" interpreted as metric waste_qty (your choice)",
+      "time \"calendar_quarter\" -> 2026-07-01..2026-09-30 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar",
+      "\"4130\" -> part.material = 4130 (also stored as: AISI 4130, 4130 CrMo, 4130 chromoly)"
+     ],
+     "warnings": [],
+     "status": "ok",
+     "question": "how much 4130 waste last quarter",
+     "semanticQuery": {
+      "metric": "waste_qty",
+      "filters": [
+       {
+        "dimension": "part.material",
+        "op": "eq",
+        "value": "4130"
+       }
+      ],
+      "time": {
+       "from": "2026-07-01",
+       "to": "2026-09-30",
+       "kind": "calendar_quarter",
+       "label": "calendar quarter jul 2026 - sep 2026",
+       "dimension": "scrap_event.occurred_at"
+      }
+     },
+     "summary": "Waste pieces where part.material = \"4130\" during 2026-07-01..2026-09-30 (calendar_quarter) = 221 pieces (from 62 row(s)).",
+     "interpretedTime": {
+      "from": "2026-07-01",
+      "to": "2026-09-30",
+      "kind": "calendar_quarter",
+      "label": "calendar quarter jul 2026 - sep 2026"
+     }
+    }
+   }
+  ],
+  "unreviewed": [
+   {
+    "question": "what was the total cost of 4130 waste over 2\" diameter and below 4\" diameter tubes processed in the last quarter?",
+    "answer": {
+     "columns": [
+      {
+       "name": "waste_cost",
+       "unit": "USD"
+      }
+     ],
+     "rows": [
+      {
+       "waste_cost": 2328.839167
+      }
+     ],
+     "units": {
+      "waste_cost": "USD"
+     },
+     "explain": [
+      "1. [pushed down] SELECT length_in, occurred_at, part, qty, reason FROM sf_scrap_events WHERE (reason = 'dross' OR reason = 'bad_bend' OR reason = 'material_defect' OR reason = 'drop_off') AND occurred_at >= '2026-07-01' AND occurred_at < '2026-10-01' LIMIT 50001",
+      "2. [pushed down] SELECT material, od_in, part, wall_in FROM sf_parts WHERE od_in > 2 AND od_in < 4 AND (material = '4130' OR material = 'AISI 4130' OR material = '4130 CrMo' OR material = '4130 chromoly') LIMIT 50001",
+      "3. [in code] JOIN scrap_event -> part ON scrap_event.part = part.part (inner join, in code)",
+      "4. [pushed down] SELECT cost_per_ft, effective_from, material, od_in, wall_in FROM eb_material_costs LIMIT 50001",
+      "5. [in code] JOIN part -> material_cost ON part.material = material_cost.material (compared after value-linking normalisation of part.material) AND part.od_in = material_cost.od_in AND part.wall_in = material_cost.wall_in; AS-OF: latest material_cost.effective_from <= scrap_event.occurred_at (inner join, in code)",
+      "6. [in code] SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft))"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "waste_cost",
+       "kind": "metric",
+       "definition": "SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft)) over scrap_event via scrap_event->part, part->material_cost where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [USD]"
+      },
+      {
+       "id": "time",
+       "kind": "time",
+       "definition": "calendar quarter jul 2026 - sep 2026: 2026-07-01 to 2026-09-30 inclusive on scrap_event.occurred_at"
+      },
+      {
+       "id": "part.od_in",
+       "kind": "dimension",
+       "definition": "part.od_in [in]"
+      },
+      {
+       "id": "part.material=4130",
+       "kind": "value",
+       "definition": "part.material IN [4130, AISI 4130, 4130 CrMo, 4130 chromoly]"
+      },
+      {
+       "id": "scrap_part",
+       "kind": "join",
+       "definition": "scrap_event -> part on part=part"
+      },
+      {
+       "id": "part_cost",
+       "kind": "join",
+       "definition": "part -> material_cost on material=material,od_in=od_in,wall_in=wall_in as-of effective_from"
+      }
+     ],
+     "interpretation": [
+      "also matched but not used (one metric per question): waste_qty, remnant_waste_ft",
+      "time \"calendar_quarter\" -> 2026-07-01..2026-09-30 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar",
+      "part.od_in > 2 in (strict: \"over\" excludes the boundary value)",
+      "part.od_in < 4 in (strict: \"below\" excludes the boundary value)",
+      "\"4130\" -> part.material = 4130 (also stored as: AISI 4130, 4130 CrMo, 4130 chromoly)"
+     ],
+     "warnings": [
+      "These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve plant)."
+     ],
+     "status": "ok",
+     "question": "what was the total cost of 4130 waste over 2\" diameter and below 4\" diameter tubes processed in the last quarter?",
+     "semanticQuery": {
+      "metric": "waste_cost",
+      "filters": [
+       {
+        "dimension": "part.od_in",
+        "op": "gt",
+        "value": 2
+       },
+       {
+        "dimension": "part.od_in",
+        "op": "lt",
+        "value": 4
+       },
+       {
+        "dimension": "part.material",
+        "op": "eq",
+        "value": "4130"
+       }
+      ],
+      "time": {
+       "from": "2026-07-01",
+       "to": "2026-09-30",
+       "kind": "calendar_quarter",
+       "label": "calendar quarter jul 2026 - sep 2026",
+       "dimension": "scrap_event.occurred_at"
+      }
+     },
+     "summary": "Waste cost where part.od_in > 2, part.od_in < 4, part.material = \"4130\" during 2026-07-01..2026-09-30 (calendar_quarter) = $2,328.84 (from 15 row(s)).",
+     "interpretedTime": {
+      "from": "2026-07-01",
+      "to": "2026-09-30",
+      "kind": "calendar_quarter",
+      "label": "calendar quarter jul 2026 - sep 2026"
+     },
+     "unreviewed": true
+    }
+   },
+   {
+    "question": "what was the total cost of 4130 waste over 2\" diameter and below 4\" diameter tubes processed in the last fiscal quarter?",
+    "answer": {
+     "columns": [
+      {
+       "name": "waste_cost",
+       "unit": "USD"
+      }
+     ],
+     "rows": [
+      {
+       "waste_cost": 2577.135
+      }
+     ],
+     "units": {
+      "waste_cost": "USD"
+     },
+     "explain": [
+      "1. [pushed down] SELECT length_in, occurred_at, part, qty, reason FROM sf_scrap_events WHERE (reason = 'dross' OR reason = 'bad_bend' OR reason = 'material_defect' OR reason = 'drop_off') AND occurred_at >= '2026-08-01' AND occurred_at < '2026-11-01' LIMIT 50001",
+      "2. [pushed down] SELECT material, od_in, part, wall_in FROM sf_parts WHERE od_in > 2 AND od_in < 4 AND (material = '4130' OR material = 'AISI 4130' OR material = '4130 CrMo' OR material = '4130 chromoly') LIMIT 50001",
+      "3. [in code] JOIN scrap_event -> part ON scrap_event.part = part.part (inner join, in code)",
+      "4. [pushed down] SELECT cost_per_ft, effective_from, material, od_in, wall_in FROM eb_material_costs LIMIT 50001",
+      "5. [in code] JOIN part -> material_cost ON part.material = material_cost.material (compared after value-linking normalisation of part.material) AND part.od_in = material_cost.od_in AND part.wall_in = material_cost.wall_in; AS-OF: latest material_cost.effective_from <= scrap_event.occurred_at (inner join, in code)",
+      "6. [in code] SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft))"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "waste_cost",
+       "kind": "metric",
+       "definition": "SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft)) over scrap_event via scrap_event->part, part->material_cost where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [USD]"
+      },
+      {
+       "id": "time",
+       "kind": "time",
+       "definition": "fiscal quarter aug 2026 - oct 2026 (fiscal year starts month 2): 2026-08-01 to 2026-10-31 inclusive on scrap_event.occurred_at"
+      },
+      {
+       "id": "part.od_in",
+       "kind": "dimension",
+       "definition": "part.od_in [in]"
+      },
+      {
+       "id": "part.material=4130",
+       "kind": "value",
+       "definition": "part.material IN [4130, AISI 4130, 4130 CrMo, 4130 chromoly]"
+      },
+      {
+       "id": "scrap_part",
+       "kind": "join",
+       "definition": "scrap_event -> part on part=part"
+      },
+      {
+       "id": "part_cost",
+       "kind": "join",
+       "definition": "part -> material_cost on material=material,od_in=od_in,wall_in=wall_in as-of effective_from"
+      }
+     ],
+     "interpretation": [
+      "also matched but not used (one metric per question): waste_qty, remnant_waste_ft",
+      "time \"fiscal_quarter\" -> 2026-08-01..2026-10-31 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar",
+      "part.od_in > 2 in (strict: \"over\" excludes the boundary value)",
+      "part.od_in < 4 in (strict: \"below\" excludes the boundary value)",
+      "\"4130\" -> part.material = 4130 (also stored as: AISI 4130, 4130 CrMo, 4130 chromoly)"
+     ],
+     "warnings": [
+      "These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve plant)."
+     ],
+     "status": "ok",
+     "question": "what was the total cost of 4130 waste over 2\" diameter and below 4\" diameter tubes processed in the last fiscal quarter?",
+     "semanticQuery": {
+      "metric": "waste_cost",
+      "filters": [
+       {
+        "dimension": "part.od_in",
+        "op": "gt",
+        "value": 2
+       },
+       {
+        "dimension": "part.od_in",
+        "op": "lt",
+        "value": 4
+       },
+       {
+        "dimension": "part.material",
+        "op": "eq",
+        "value": "4130"
+       }
+      ],
+      "time": {
+       "from": "2026-08-01",
+       "to": "2026-10-31",
+       "kind": "fiscal_quarter",
+       "label": "fiscal quarter aug 2026 - oct 2026 (fiscal year starts month 2)",
+       "dimension": "scrap_event.occurred_at"
+      }
+     },
+     "summary": "Waste cost where part.od_in > 2, part.od_in < 4, part.material = \"4130\" during 2026-08-01..2026-10-31 (fiscal_quarter) = $2,577.14 (from 16 row(s)).",
+     "interpretedTime": {
+      "from": "2026-08-01",
+      "to": "2026-10-31",
+      "kind": "fiscal_quarter",
+      "label": "fiscal quarter aug 2026 - oct 2026 (fiscal year starts month 2)"
+     },
+     "unreviewed": true
+    }
+   },
+   {
+    "question": "total waste cost of AISI 4130 chromoly tubes over 2 in OD and under 4 in OD during the last calendar quarter",
+    "answer": {
+     "columns": [
+      {
+       "name": "waste_cost",
+       "unit": "USD"
+      }
+     ],
+     "rows": [
+      {
+       "waste_cost": 2328.839167
+      }
+     ],
+     "units": {
+      "waste_cost": "USD"
+     },
+     "explain": [
+      "1. [pushed down] SELECT length_in, occurred_at, part, qty, reason FROM sf_scrap_events WHERE (reason = 'dross' OR reason = 'bad_bend' OR reason = 'material_defect' OR reason = 'drop_off') AND occurred_at >= '2026-07-01' AND occurred_at < '2026-10-01' LIMIT 50001",
+      "2. [pushed down] SELECT material, od_in, part, wall_in FROM sf_parts WHERE od_in > 2 AND od_in < 4 AND (material = '4130' OR material = 'AISI 4130' OR material = '4130 CrMo' OR material = '4130 chromoly') LIMIT 50001",
+      "3. [in code] JOIN scrap_event -> part ON scrap_event.part = part.part (inner join, in code)",
+      "4. [pushed down] SELECT cost_per_ft, effective_from, material, od_in, wall_in FROM eb_material_costs LIMIT 50001",
+      "5. [in code] JOIN part -> material_cost ON part.material = material_cost.material (compared after value-linking normalisation of part.material) AND part.od_in = material_cost.od_in AND part.wall_in = material_cost.wall_in; AS-OF: latest material_cost.effective_from <= scrap_event.occurred_at (inner join, in code)",
+      "6. [in code] SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft))"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "waste_cost",
+       "kind": "metric",
+       "definition": "SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft)) over scrap_event via scrap_event->part, part->material_cost where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [USD]"
+      },
+      {
+       "id": "time",
+       "kind": "time",
+       "definition": "calendar quarter jul 2026 - sep 2026: 2026-07-01 to 2026-09-30 inclusive on scrap_event.occurred_at"
+      },
+      {
+       "id": "part.od_in",
+       "kind": "dimension",
+       "definition": "part.od_in [in]"
+      },
+      {
+       "id": "part.material=4130",
+       "kind": "value",
+       "definition": "part.material IN [4130, AISI 4130, 4130 CrMo, 4130 chromoly]"
+      },
+      {
+       "id": "scrap_part",
+       "kind": "join",
+       "definition": "scrap_event -> part on part=part"
+      },
+      {
+       "id": "part_cost",
+       "kind": "join",
+       "definition": "part -> material_cost on material=material,od_in=od_in,wall_in=wall_in as-of effective_from"
+      }
+     ],
+     "interpretation": [
+      "also matched but not used (one metric per question): waste_qty, remnant_waste_ft",
+      "time \"calendar_quarter\" -> 2026-07-01..2026-09-30 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar",
+      "part.od_in > 2 in (strict: \"over\" excludes the boundary value)",
+      "part.od_in < 4 in (strict: \"under\" excludes the boundary value)",
+      "\"aisi 4130 chromoly\" -> part.material = 4130 (also stored as: AISI 4130, 4130 CrMo, 4130 chromoly)",
+      "ignored words (not part of any definition): during"
+     ],
+     "warnings": [
+      "These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve plant).",
+      "PARTIAL: these words of the question were not used by any definition: during. The figure answers the question without them; rephrase, or check the interpretation."
+     ],
+     "status": "ok",
+     "question": "total waste cost of AISI 4130 chromoly tubes over 2 in OD and under 4 in OD during the last calendar quarter",
+     "semanticQuery": {
+      "metric": "waste_cost",
+      "filters": [
+       {
+        "dimension": "part.od_in",
+        "op": "gt",
+        "value": 2
+       },
+       {
+        "dimension": "part.od_in",
+        "op": "lt",
+        "value": 4
+       },
+       {
+        "dimension": "part.material",
+        "op": "eq",
+        "value": "4130"
+       }
+      ],
+      "time": {
+       "from": "2026-07-01",
+       "to": "2026-09-30",
+       "kind": "calendar_quarter",
+       "label": "calendar quarter jul 2026 - sep 2026",
+       "dimension": "scrap_event.occurred_at"
+      }
+     },
+     "summary": "Waste cost where part.od_in > 2, part.od_in < 4, part.material = \"4130\" during 2026-07-01..2026-09-30 (calendar_quarter) = $2,328.84 (from 15 row(s)).",
+     "interpretedTime": {
+      "from": "2026-07-01",
+      "to": "2026-09-30",
+      "kind": "calendar_quarter",
+      "label": "calendar quarter jul 2026 - sep 2026"
+     },
+     "partial": true,
+     "ignored": [
+      "during"
+     ],
+     "unreviewed": true
+    }
+   },
+   {
+    "question": "waste cost for 4130 over 50.8 mm diameter and below 4 in diameter last quarter",
+    "answer": {
+     "columns": [
+      {
+       "name": "waste_cost",
+       "unit": "USD"
+      }
+     ],
+     "rows": [
+      {
+       "waste_cost": 2328.839167
+      }
+     ],
+     "units": {
+      "waste_cost": "USD"
+     },
+     "explain": [
+      "1. [pushed down] SELECT length_in, occurred_at, part, qty, reason FROM sf_scrap_events WHERE (reason = 'dross' OR reason = 'bad_bend' OR reason = 'material_defect' OR reason = 'drop_off') AND occurred_at >= '2026-07-01' AND occurred_at < '2026-10-01' LIMIT 50001",
+      "2. [pushed down] SELECT material, od_in, part, wall_in FROM sf_parts WHERE od_in > 2 AND od_in < 4 AND (material = '4130' OR material = 'AISI 4130' OR material = '4130 CrMo' OR material = '4130 chromoly') LIMIT 50001",
+      "3. [in code] JOIN scrap_event -> part ON scrap_event.part = part.part (inner join, in code)",
+      "4. [pushed down] SELECT cost_per_ft, effective_from, material, od_in, wall_in FROM eb_material_costs LIMIT 50001",
+      "5. [in code] JOIN part -> material_cost ON part.material = material_cost.material (compared after value-linking normalisation of part.material) AND part.od_in = material_cost.od_in AND part.wall_in = material_cost.wall_in; AS-OF: latest material_cost.effective_from <= scrap_event.occurred_at (inner join, in code)",
+      "6. [in code] SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft))"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "waste_cost",
+       "kind": "metric",
+       "definition": "SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft)) over scrap_event via scrap_event->part, part->material_cost where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [USD]"
+      },
+      {
+       "id": "time",
+       "kind": "time",
+       "definition": "calendar quarter jul 2026 - sep 2026: 2026-07-01 to 2026-09-30 inclusive on scrap_event.occurred_at"
+      },
+      {
+       "id": "part.od_in",
+       "kind": "dimension",
+       "definition": "part.od_in [in]"
+      },
+      {
+       "id": "part.material=4130",
+       "kind": "value",
+       "definition": "part.material IN [4130, AISI 4130, 4130 CrMo, 4130 chromoly]"
+      },
+      {
+       "id": "scrap_part",
+       "kind": "join",
+       "definition": "scrap_event -> part on part=part"
+      },
+      {
+       "id": "part_cost",
+       "kind": "join",
+       "definition": "part -> material_cost on material=material,od_in=od_in,wall_in=wall_in as-of effective_from"
+      }
+     ],
+     "interpretation": [
+      "also matched but not used (one metric per question): waste_qty, remnant_waste_ft",
+      "time \"calendar_quarter\" -> 2026-07-01..2026-09-30 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar",
+      "part.od_in > 2 in (strict: \"over\" excludes the boundary value) (50.8 mm = 2 in)",
+      "part.od_in < 4 in (strict: \"below\" excludes the boundary value)",
+      "\"4130\" -> part.material = 4130 (also stored as: AISI 4130, 4130 CrMo, 4130 chromoly)"
+     ],
+     "warnings": [
+      "These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve plant)."
+     ],
+     "status": "ok",
+     "question": "waste cost for 4130 over 50.8 mm diameter and below 4 in diameter last quarter",
+     "semanticQuery": {
+      "metric": "waste_cost",
+      "filters": [
+       {
+        "dimension": "part.od_in",
+        "op": "gt",
+        "value": 2
+       },
+       {
+        "dimension": "part.od_in",
+        "op": "lt",
+        "value": 4
+       },
+       {
+        "dimension": "part.material",
+        "op": "eq",
+        "value": "4130"
+       }
+      ],
+      "time": {
+       "from": "2026-07-01",
+       "to": "2026-09-30",
+       "kind": "calendar_quarter",
+       "label": "calendar quarter jul 2026 - sep 2026",
+       "dimension": "scrap_event.occurred_at"
+      }
+     },
+     "summary": "Waste cost where part.od_in > 2, part.od_in < 4, part.material = \"4130\" during 2026-07-01..2026-09-30 (calendar_quarter) = $2,328.84 (from 15 row(s)).",
+     "interpretedTime": {
+      "from": "2026-07-01",
+      "to": "2026-09-30",
+      "kind": "calendar_quarter",
+      "label": "calendar quarter jul 2026 - sep 2026"
+     },
+     "unreviewed": true
+    }
+   },
+   {
+    "question": "waste cost of 4130 at least 2 in diameter and at most 4 in diameter last quarter",
+    "answer": {
+     "columns": [
+      {
+       "name": "waste_cost",
+       "unit": "USD"
+      }
+     ],
+     "rows": [
+      {
+       "waste_cost": 4330.046667
+      }
+     ],
+     "units": {
+      "waste_cost": "USD"
+     },
+     "explain": [
+      "1. [pushed down] SELECT length_in, occurred_at, part, qty, reason FROM sf_scrap_events WHERE (reason = 'dross' OR reason = 'bad_bend' OR reason = 'material_defect' OR reason = 'drop_off') AND occurred_at >= '2026-07-01' AND occurred_at < '2026-10-01' LIMIT 50001",
+      "2. [pushed down] SELECT material, od_in, part, wall_in FROM sf_parts WHERE od_in >= 2 AND od_in <= 4 AND (material = '4130' OR material = 'AISI 4130' OR material = '4130 CrMo' OR material = '4130 chromoly') LIMIT 50001",
+      "3. [in code] JOIN scrap_event -> part ON scrap_event.part = part.part (inner join, in code)",
+      "4. [pushed down] SELECT cost_per_ft, effective_from, material, od_in, wall_in FROM eb_material_costs LIMIT 50001",
+      "5. [in code] JOIN part -> material_cost ON part.material = material_cost.material (compared after value-linking normalisation of part.material) AND part.od_in = material_cost.od_in AND part.wall_in = material_cost.wall_in; AS-OF: latest material_cost.effective_from <= scrap_event.occurred_at (inner join, in code)",
+      "6. [in code] SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft))"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "waste_cost",
+       "kind": "metric",
+       "definition": "SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft)) over scrap_event via scrap_event->part, part->material_cost where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [USD]"
+      },
+      {
+       "id": "time",
+       "kind": "time",
+       "definition": "calendar quarter jul 2026 - sep 2026: 2026-07-01 to 2026-09-30 inclusive on scrap_event.occurred_at"
+      },
+      {
+       "id": "part.od_in",
+       "kind": "dimension",
+       "definition": "part.od_in [in]"
+      },
+      {
+       "id": "part.material=4130",
+       "kind": "value",
+       "definition": "part.material IN [4130, AISI 4130, 4130 CrMo, 4130 chromoly]"
+      },
+      {
+       "id": "scrap_part",
+       "kind": "join",
+       "definition": "scrap_event -> part on part=part"
+      },
+      {
+       "id": "part_cost",
+       "kind": "join",
+       "definition": "part -> material_cost on material=material,od_in=od_in,wall_in=wall_in as-of effective_from"
+      }
+     ],
+     "interpretation": [
+      "also matched but not used (one metric per question): waste_qty, remnant_waste_ft",
+      "time \"calendar_quarter\" -> 2026-07-01..2026-09-30 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar",
+      "part.od_in >= 2 in (inclusive: \"at least\" includes the boundary value)",
+      "part.od_in <= 4 in (inclusive: \"at most\" includes the boundary value)",
+      "\"4130\" -> part.material = 4130 (also stored as: AISI 4130, 4130 CrMo, 4130 chromoly)"
+     ],
+     "warnings": [
+      "These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve plant)."
+     ],
+     "status": "ok",
+     "question": "waste cost of 4130 at least 2 in diameter and at most 4 in diameter last quarter",
+     "semanticQuery": {
+      "metric": "waste_cost",
+      "filters": [
+       {
+        "dimension": "part.od_in",
+        "op": "gte",
+        "value": 2
+       },
+       {
+        "dimension": "part.od_in",
+        "op": "lte",
+        "value": 4
+       },
+       {
+        "dimension": "part.material",
+        "op": "eq",
+        "value": "4130"
+       }
+      ],
+      "time": {
+       "from": "2026-07-01",
+       "to": "2026-09-30",
+       "kind": "calendar_quarter",
+       "label": "calendar quarter jul 2026 - sep 2026",
+       "dimension": "scrap_event.occurred_at"
+      }
+     },
+     "summary": "Waste cost where part.od_in >= 2, part.od_in <= 4, part.material = \"4130\" during 2026-07-01..2026-09-30 (calendar_quarter) = $4,330.05 (from 30 row(s)).",
+     "interpretedTime": {
+      "from": "2026-07-01",
+      "to": "2026-09-30",
+      "kind": "calendar_quarter",
+      "label": "calendar quarter jul 2026 - sep 2026"
+     },
+     "unreviewed": true
+    }
+   },
+   {
+    "question": "waste cost by material last quarter",
+    "answer": {
+     "columns": [
+      {
+       "name": "part.material"
+      },
+      {
+       "name": "waste_cost",
+       "unit": "USD"
+      }
+     ],
+     "rows": [
+      {
+       "part.material": "316",
+       "waste_cost": 25701.835833
+      },
+      {
+       "part.material": "304",
+       "waste_cost": 20783.9325
+      },
+      {
+       "part.material": "4130",
+       "waste_cost": 7742.183333
+      },
+      {
+       "part.material": "6061",
+       "waste_cost": 6803.411667
+      },
+      {
+       "part.material": "1018",
+       "waste_cost": 937.606667
+      }
+     ],
+     "units": {
+      "waste_cost": "USD"
+     },
+     "explain": [
+      "1. [pushed down] SELECT length_in, occurred_at, part, qty, reason FROM sf_scrap_events WHERE (reason = 'dross' OR reason = 'bad_bend' OR reason = 'material_defect' OR reason = 'drop_off') AND occurred_at >= '2026-07-01' AND occurred_at < '2026-10-01' LIMIT 50001",
+      "2. [pushed down] SELECT material, od_in, part, wall_in FROM sf_parts LIMIT 50001",
+      "3. [in code] JOIN scrap_event -> part ON scrap_event.part = part.part (inner join, in code)",
+      "4. [pushed down] SELECT cost_per_ft, effective_from, material, od_in, wall_in FROM eb_material_costs LIMIT 50001",
+      "5. [in code] JOIN part -> material_cost ON part.material = material_cost.material (compared after value-linking normalisation of part.material) AND part.od_in = material_cost.od_in AND part.wall_in = material_cost.wall_in; AS-OF: latest material_cost.effective_from <= scrap_event.occurred_at (inner join, in code)",
+      "6. [in code] SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft)) GROUP BY part.material ORDER BY value_desc"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "waste_cost",
+       "kind": "metric",
+       "definition": "SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft)) over scrap_event via scrap_event->part, part->material_cost where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [USD]"
+      },
+      {
+       "id": "time",
+       "kind": "time",
+       "definition": "calendar quarter jul 2026 - sep 2026: 2026-07-01 to 2026-09-30 inclusive on scrap_event.occurred_at"
+      },
+      {
+       "id": "part.material",
+       "kind": "dimension",
+       "definition": "part.material"
+      },
+      {
+       "id": "scrap_part",
+       "kind": "join",
+       "definition": "scrap_event -> part on part=part"
+      },
+      {
+       "id": "part_cost",
+       "kind": "join",
+       "definition": "part -> material_cost on material=material,od_in=od_in,wall_in=wall_in as-of effective_from"
+      }
+     ],
+     "interpretation": [
+      "also matched but not used (one metric per question): waste_qty, remnant_waste_ft",
+      "time \"calendar_quarter\" -> 2026-07-01..2026-09-30 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar",
+      "grouped by part.material"
+     ],
+     "warnings": [
+      "These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve plant)."
+     ],
+     "status": "ok",
+     "question": "waste cost by material last quarter",
+     "semanticQuery": {
+      "metric": "waste_cost",
+      "groupBy": [
+       "part.material"
+      ],
+      "time": {
+       "from": "2026-07-01",
+       "to": "2026-09-30",
+       "kind": "calendar_quarter",
+       "label": "calendar quarter jul 2026 - sep 2026",
+       "dimension": "scrap_event.occurred_at"
+      },
+      "orderBy": "value_desc"
+     },
+     "summary": "Waste cost during 2026-07-01..2026-09-30 (calendar_quarter), by part.material: 5 group(s); highest 316 = $25,701.84.",
+     "interpretedTime": {
+      "from": "2026-07-01",
+      "to": "2026-09-30",
+      "kind": "calendar_quarter",
+      "label": "calendar quarter jul 2026 - sep 2026"
+     },
+     "unreviewed": true
+    }
+   },
+   {
+    "question": "how many scrap pieces of 304 last quarter",
+    "answer": {
+     "columns": [
+      {
+       "name": "waste_qty",
+       "unit": "pieces"
+      }
+     ],
+     "rows": [
+      {
+       "waste_qty": 295
+      }
+     ],
+     "units": {
+      "waste_qty": "pieces"
+     },
+     "explain": [
+      "1. [pushed down] SELECT occurred_at, part, qty, reason FROM sf_scrap_events WHERE (reason = 'dross' OR reason = 'bad_bend' OR reason = 'material_defect' OR reason = 'drop_off') AND occurred_at >= '2026-07-01' AND occurred_at < '2026-10-01' LIMIT 50001",
+      "2. [pushed down] SELECT material, part FROM sf_parts WHERE (material = '304' OR material = '304 stainless' OR material = 'AISI 304' OR material = '304 SS' OR material = 'stainless') LIMIT 50001",
+      "3. [in code] JOIN scrap_event -> part ON scrap_event.part = part.part (inner join, in code)",
+      "4. [in code] SUM(scrap_event.qty)"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "waste_qty",
+       "kind": "metric",
+       "definition": "SUM(scrap_event.qty) over scrap_event where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [pieces]"
+      },
+      {
+       "id": "time",
+       "kind": "time",
+       "definition": "calendar quarter jul 2026 - sep 2026: 2026-07-01 to 2026-09-30 inclusive on scrap_event.occurred_at"
+      },
+      {
+       "id": "part.material=304",
+       "kind": "value",
+       "definition": "part.material IN [304, 304 stainless, AISI 304, 304 SS, stainless]"
+      },
+      {
+       "id": "scrap_part",
+       "kind": "join",
+       "definition": "scrap_event -> part on part=part"
+      }
+     ],
+     "interpretation": [
+      "also matched but not used (one metric per question): remnant_waste_ft",
+      "time \"calendar_quarter\" -> 2026-07-01..2026-09-30 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar",
+      "\"304\" -> part.material = 304 (also stored as: 304 stainless, AISI 304, 304 SS, stainless)"
+     ],
+     "warnings": [
+      "These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve plant)."
+     ],
+     "status": "ok",
+     "question": "how many scrap pieces of 304 last quarter",
+     "semanticQuery": {
+      "metric": "waste_qty",
+      "filters": [
+       {
+        "dimension": "part.material",
+        "op": "eq",
+        "value": "304"
+       }
+      ],
+      "time": {
+       "from": "2026-07-01",
+       "to": "2026-09-30",
+       "kind": "calendar_quarter",
+       "label": "calendar quarter jul 2026 - sep 2026",
+       "dimension": "scrap_event.occurred_at"
+      }
+     },
+     "summary": "Waste pieces where part.material = \"304\" during 2026-07-01..2026-09-30 (calendar_quarter) = 295 pieces (from 78 row(s)).",
+     "interpretedTime": {
+      "from": "2026-07-01",
+      "to": "2026-09-30",
+      "kind": "calendar_quarter",
+      "label": "calendar quarter jul 2026 - sep 2026"
+     },
+     "unreviewed": true
+    }
+   },
+   {
+    "question": "total waste cost for 6061 last month",
+    "answer": {
+     "columns": [
+      {
+       "name": "waste_cost",
+       "unit": "USD"
+      }
+     ],
+     "rows": [
+      {
+       "waste_cost": 3185.974167
+      }
+     ],
+     "units": {
+      "waste_cost": "USD"
+     },
+     "explain": [
+      "1. [pushed down] SELECT length_in, occurred_at, part, qty, reason FROM sf_scrap_events WHERE (reason = 'dross' OR reason = 'bad_bend' OR reason = 'material_defect' OR reason = 'drop_off') AND occurred_at >= '2026-11-01' AND occurred_at < '2026-12-01' LIMIT 50001",
+      "2. [pushed down] SELECT material, od_in, part, wall_in FROM sf_parts WHERE (material = '6061' OR material = '6061-T6' OR material = '6061 aluminum' OR material = '6061 aluminium') LIMIT 50001",
+      "3. [in code] JOIN scrap_event -> part ON scrap_event.part = part.part (inner join, in code)",
+      "4. [pushed down] SELECT cost_per_ft, effective_from, material, od_in, wall_in FROM eb_material_costs LIMIT 50001",
+      "5. [in code] JOIN part -> material_cost ON part.material = material_cost.material (compared after value-linking normalisation of part.material) AND part.od_in = material_cost.od_in AND part.wall_in = material_cost.wall_in; AS-OF: latest material_cost.effective_from <= scrap_event.occurred_at (inner join, in code)",
+      "6. [in code] SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft))"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "waste_cost",
+       "kind": "metric",
+       "definition": "SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft)) over scrap_event via scrap_event->part, part->material_cost where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [USD]"
+      },
+      {
+       "id": "time",
+       "kind": "time",
+       "definition": "month nov 2026: 2026-11-01 to 2026-11-30 inclusive on scrap_event.occurred_at"
+      },
+      {
+       "id": "part.material=6061",
+       "kind": "value",
+       "definition": "part.material IN [6061, 6061-T6, 6061 aluminum, 6061 aluminium]"
+      },
+      {
+       "id": "scrap_part",
+       "kind": "join",
+       "definition": "scrap_event -> part on part=part"
+      },
+      {
+       "id": "part_cost",
+       "kind": "join",
+       "definition": "part -> material_cost on material=material,od_in=od_in,wall_in=wall_in as-of effective_from"
+      }
+     ],
+     "interpretation": [
+      "also matched but not used (one metric per question): waste_qty, remnant_waste_ft",
+      "time \"calendar_month\" -> 2026-11-01..2026-11-30 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar",
+      "\"6061\" -> part.material = 6061 (also stored as: 6061-T6, 6061 aluminum, 6061 aluminium)"
+     ],
+     "warnings": [
+      "These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve plant)."
+     ],
+     "status": "ok",
+     "question": "total waste cost for 6061 last month",
+     "semanticQuery": {
+      "metric": "waste_cost",
+      "filters": [
+       {
+        "dimension": "part.material",
+        "op": "eq",
+        "value": "6061"
+       }
+      ],
+      "time": {
+       "from": "2026-11-01",
+       "to": "2026-11-30",
+       "kind": "calendar_month",
+       "label": "month nov 2026",
+       "dimension": "scrap_event.occurred_at"
+      }
+     },
+     "summary": "Waste cost where part.material = \"6061\" during 2026-11-01..2026-11-30 (calendar_month) = $3,185.97 (from 35 row(s)).",
+     "interpretedTime": {
+      "from": "2026-11-01",
+      "to": "2026-11-30",
+      "kind": "calendar_month",
+      "label": "month nov 2026"
+     },
+     "unreviewed": true
+    }
+   },
+   {
+    "question": "waste cost of dross last quarter",
+    "answer": {
+     "columns": [
+      {
+       "name": "waste_cost",
+       "unit": "USD"
+      }
+     ],
+     "rows": [
+      {
+       "waste_cost": 25325.74
+      }
+     ],
+     "units": {
+      "waste_cost": "USD"
+     },
+     "explain": [
+      "1. [pushed down] SELECT length_in, occurred_at, part, qty, reason FROM sf_scrap_events WHERE (reason = 'dross' OR reason = 'bad_bend' OR reason = 'material_defect' OR reason = 'drop_off') AND reason = 'dross' AND occurred_at >= '2026-07-01' AND occurred_at < '2026-10-01' LIMIT 50001",
+      "2. [pushed down] SELECT material, od_in, part, wall_in FROM sf_parts LIMIT 50001",
+      "3. [in code] JOIN scrap_event -> part ON scrap_event.part = part.part (inner join, in code)",
+      "4. [pushed down] SELECT cost_per_ft, effective_from, material, od_in, wall_in FROM eb_material_costs LIMIT 50001",
+      "5. [in code] JOIN part -> material_cost ON part.material = material_cost.material (compared after value-linking normalisation of part.material) AND part.od_in = material_cost.od_in AND part.wall_in = material_cost.wall_in; AS-OF: latest material_cost.effective_from <= scrap_event.occurred_at (inner join, in code)",
+      "6. [in code] SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft))"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "waste_cost",
+       "kind": "metric",
+       "definition": "SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft)) over scrap_event via scrap_event->part, part->material_cost where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [USD]"
+      },
+      {
+       "id": "time",
+       "kind": "time",
+       "definition": "calendar quarter jul 2026 - sep 2026: 2026-07-01 to 2026-09-30 inclusive on scrap_event.occurred_at"
+      },
+      {
+       "id": "scrap_event.reason=dross",
+       "kind": "value",
+       "definition": "scrap_event.reason IN [dross]"
+      },
+      {
+       "id": "scrap_part",
+       "kind": "join",
+       "definition": "scrap_event -> part on part=part"
+      },
+      {
+       "id": "part_cost",
+       "kind": "join",
+       "definition": "part -> material_cost on material=material,od_in=od_in,wall_in=wall_in as-of effective_from"
+      }
+     ],
+     "interpretation": [
+      "also matched but not used (one metric per question): waste_qty, remnant_waste_ft",
+      "time \"calendar_quarter\" -> 2026-07-01..2026-09-30 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar",
+      "\"dross\" -> scrap_event.reason = dross"
+     ],
+     "warnings": [
+      "These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve plant)."
+     ],
+     "status": "ok",
+     "question": "waste cost of dross last quarter",
+     "semanticQuery": {
+      "metric": "waste_cost",
+      "filters": [
+       {
+        "dimension": "scrap_event.reason",
+        "op": "eq",
+        "value": "dross"
+       }
+      ],
+      "time": {
+       "from": "2026-07-01",
+       "to": "2026-09-30",
+       "kind": "calendar_quarter",
+       "label": "calendar quarter jul 2026 - sep 2026",
+       "dimension": "scrap_event.occurred_at"
+      }
+     },
+     "summary": "Waste cost where scrap_event.reason = \"dross\" during 2026-07-01..2026-09-30 (calendar_quarter) = $25,325.74 (from 116 row(s)).",
+     "interpretedTime": {
+      "from": "2026-07-01",
+      "to": "2026-09-30",
+      "kind": "calendar_quarter",
+      "label": "calendar quarter jul 2026 - sep 2026"
+     },
+     "unreviewed": true
+    }
+   },
+   {
+    "question": "waste cost of setup last quarter",
+    "answer": {
+     "columns": [
+      {
+       "name": "waste_cost",
+       "unit": "USD"
+      }
+     ],
+     "rows": [
+      {
+       "waste_cost": 0
+      }
+     ],
+     "units": {
+      "waste_cost": "USD"
+     },
+     "explain": [
+      "1. [pushed down] SELECT length_in, occurred_at, part, qty, reason FROM sf_scrap_events WHERE (reason = 'dross' OR reason = 'bad_bend' OR reason = 'material_defect' OR reason = 'drop_off') AND reason = 'setup' AND occurred_at >= '2026-07-01' AND occurred_at < '2026-10-01' LIMIT 50001",
+      "2. [pushed down] SELECT material, od_in, part, wall_in FROM sf_parts LIMIT 50001",
+      "3. [in code] JOIN scrap_event -> part ON scrap_event.part = part.part (inner join, in code)",
+      "4. [pushed down] SELECT cost_per_ft, effective_from, material, od_in, wall_in FROM eb_material_costs LIMIT 50001",
+      "5. [in code] JOIN part -> material_cost ON part.material = material_cost.material (compared after value-linking normalisation of part.material) AND part.od_in = material_cost.od_in AND part.wall_in = material_cost.wall_in; AS-OF: latest material_cost.effective_from <= scrap_event.occurred_at (inner join, in code)",
+      "6. [in code] SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft))"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "waste_cost",
+       "kind": "metric",
+       "definition": "SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft)) over scrap_event via scrap_event->part, part->material_cost where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [USD]"
+      },
+      {
+       "id": "time",
+       "kind": "time",
+       "definition": "calendar quarter jul 2026 - sep 2026: 2026-07-01 to 2026-09-30 inclusive on scrap_event.occurred_at"
+      },
+      {
+       "id": "scrap_event.reason=setup",
+       "kind": "value",
+       "definition": "scrap_event.reason IN [setup, setup scrap, set up]"
+      },
+      {
+       "id": "scrap_part",
+       "kind": "join",
+       "definition": "scrap_event -> part on part=part"
+      },
+      {
+       "id": "part_cost",
+       "kind": "join",
+       "definition": "part -> material_cost on material=material,od_in=od_in,wall_in=wall_in as-of effective_from"
+      }
+     ],
+     "interpretation": [
+      "also matched but not used (one metric per question): waste_qty, remnant_waste_ft",
+      "time \"calendar_quarter\" -> 2026-07-01..2026-09-30 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar",
+      "\"setup\" -> scrap_event.reason = setup (also stored as: setup scrap, set up)"
+     ],
+     "warnings": [
+      "These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve plant)."
+     ],
+     "status": "ok",
+     "question": "waste cost of setup last quarter",
+     "semanticQuery": {
+      "metric": "waste_cost",
+      "filters": [
+       {
+        "dimension": "scrap_event.reason",
+        "op": "eq",
+        "value": "setup"
+       }
+      ],
+      "time": {
+       "from": "2026-07-01",
+       "to": "2026-09-30",
+       "kind": "calendar_quarter",
+       "label": "calendar quarter jul 2026 - sep 2026",
+       "dimension": "scrap_event.occurred_at"
+      }
+     },
+     "summary": "Waste cost where scrap_event.reason = \"setup\" during 2026-07-01..2026-09-30 (calendar_quarter) = $0.00 (from 0 row(s)).",
+     "interpretedTime": {
+      "from": "2026-07-01",
+      "to": "2026-09-30",
+      "kind": "calendar_quarter",
+      "label": "calendar quarter jul 2026 - sep 2026"
+     },
+     "unreviewed": true
+    }
+   },
+   {
+    "question": "scrapped remnants",
+    "answer": {
+     "columns": [
+      {
+       "name": "remnant_waste_ft",
+       "unit": "ft"
+      }
+     ],
+     "rows": [
+      {
+       "remnant_waste_ft": 141.25
+      }
+     ],
+     "units": {
+      "remnant_waste_ft": "ft"
+     },
+     "explain": [
+      "1. [pushed down] SELECT length_in, status FROM sf_remnants WHERE status = 'scrapped' LIMIT 50001",
+      "2. [in code] SUM((remnant.length_in / 12))"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "remnant_waste_ft",
+       "kind": "metric",
+       "definition": "SUM((remnant.length_in / 12)) over remnant where remnant.status = \"scrapped\" [ft]"
+      }
+     ],
+     "interpretation": [],
+     "warnings": [
+      "These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve plant)."
+     ],
+     "status": "ok",
+     "question": "scrapped remnants",
+     "semanticQuery": {
+      "metric": "remnant_waste_ft"
+     },
+     "summary": "Scrapped remnant length = 141.25 ft (from 33 row(s)).",
+     "unreviewed": true
+    }
+   },
+   {
+    "question": "good parts by customer",
+    "answer": {
+     "columns": [
+      {
+       "name": "job.customer"
+      },
+      {
+       "name": "good_qty",
+       "unit": "pieces"
+      }
+     ],
+     "rows": [
+      {
+       "job.customer": "Birch Fabrication",
+       "good_qty": 1741
+      },
+      {
+       "job.customer": "Ember Cycles",
+       "good_qty": 1362
+      },
+      {
+       "job.customer": "Atlas Motorsports",
+       "good_qty": 1296
+      },
+      {
+       "job.customer": "Cobalt Roll Cages",
+       "good_qty": 1161
+      },
+      {
+       "job.customer": "Delta Frames",
+       "good_qty": 1132
+      }
+     ],
+     "units": {
+      "good_qty": "pieces"
+     },
+     "explain": [
+      "1. [pushed down] SELECT job_id, qty_good FROM sf_operations LIMIT 50001",
+      "2. [pushed down] SELECT customer, id FROM sf_jobs LIMIT 50001",
+      "3. [in code] JOIN operation -> job ON operation.job_id = job.id (inner join, in code)",
+      "4. [in code] SUM(operation.qty_good) GROUP BY job.customer ORDER BY value_desc"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "good_qty",
+       "kind": "metric",
+       "definition": "SUM(operation.qty_good) over operation via operation->job [pieces]"
+      },
+      {
+       "id": "job.customer",
+       "kind": "dimension",
+       "definition": "job.customer"
+      },
+      {
+       "id": "op_job",
+       "kind": "join",
+       "definition": "operation -> job on job_id=id"
+      }
+     ],
+     "interpretation": [
+      "grouped by job.customer"
+     ],
+     "warnings": [
+      "These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve plant)."
+     ],
+     "status": "ok",
+     "question": "good parts by customer",
+     "semanticQuery": {
+      "metric": "good_qty",
+      "groupBy": [
+       "job.customer"
+      ],
+      "orderBy": "value_desc"
+     },
+     "summary": "Good pieces, by job.customer: 5 group(s); highest Birch Fabrication = 1,741 pieces.",
+     "unreviewed": true
+    }
+   },
+   {
+    "question": "how many jobs",
+    "answer": {
+     "columns": [
+      {
+       "name": "job_count",
+       "unit": "jobs"
+      }
+     ],
+     "rows": [
+      {
+       "job_count": 60
+      }
+     ],
+     "units": {
+      "job_count": "jobs"
+     },
+     "explain": [
+      "1. [pushed down] SELECT id FROM sf_jobs LIMIT 50001",
+      "2. [in code] COUNT(*)"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "job_count",
+       "kind": "metric",
+       "definition": "COUNT(*) over job [jobs]"
+      }
+     ],
+     "interpretation": [],
+     "warnings": [
+      "These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve plant)."
+     ],
+     "status": "ok",
+     "question": "how many jobs",
+     "semanticQuery": {
+      "metric": "job_count"
+     },
+     "summary": "Jobs = 60 jobs (from 60 row(s)).",
+     "unreviewed": true
+    }
+   },
+   {
+    "question": "how much 4130 waste last quarter",
+    "answer": {
+     "columns": [],
+     "rows": [],
+     "units": {},
+     "explain": [],
+     "definitionsUsed": [],
+     "interpretation": [],
+     "warnings": [
+      "These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve plant)."
+     ],
+     "question": "how much 4130 waste last quarter",
+     "status": "ambiguous",
+     "reason": "ambiguous_metric",
+     "clarifications": [
+      {
+       "kind": "metric",
+       "mention": "waste",
+       "question": "\"waste\" can mean more than one thing here. Which do you want?",
+       "interpretations": [
+        {
+         "id": "waste_qty",
+         "label": "Waste pieces",
+         "definition": "SUM(scrap_event.qty) over scrap_event where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [pieces]"
+        },
+        {
+         "id": "remnant_waste_ft",
+         "label": "Scrapped remnant length",
+         "definition": "SUM((remnant.length_in / 12)) over remnant where remnant.status = \"scrapped\" [ft]"
+        }
+       ]
+      }
+     ],
+     "summary": "\"waste\" can mean more than one thing here. Which do you want? [waste_qty] Waste pieces | [remnant_waste_ft] Scrapped remnant length",
+     "unreviewed": true
+    }
+   },
+   {
+    "question": "waste cost of stainless last quarter",
+    "answer": {
+     "columns": [],
+     "rows": [],
+     "units": {},
+     "explain": [],
+     "definitionsUsed": [
+      {
+       "id": "waste_cost",
+       "kind": "metric",
+       "definition": "SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft)) over scrap_event via scrap_event->part, part->material_cost where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [USD]"
+      },
+      {
+       "id": "time",
+       "kind": "time",
+       "definition": "calendar quarter jul 2026 - sep 2026: 2026-07-01 to 2026-09-30 inclusive on scrap_event.occurred_at"
+      }
+     ],
+     "interpretation": [
+      "also matched but not used (one metric per question): waste_qty, remnant_waste_ft",
+      "time \"calendar_quarter\" -> 2026-07-01..2026-09-30 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar"
+     ],
+     "warnings": [
+      "These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve plant)."
+     ],
+     "question": "waste cost of stainless last quarter",
+     "status": "ambiguous",
+     "reason": "ambiguous_value",
+     "clarifications": [
+      {
+       "kind": "value",
+       "mention": "stainless",
+       "question": "\"stainless\" matches more than one value. Which do you mean?",
+       "interpretations": [
+        {
+         "id": "part.material=304",
+         "label": "304 (part.material)"
+        },
+        {
+         "id": "part.material=316",
+         "label": "316 (part.material)"
+        }
+       ]
+      }
+     ],
+     "summary": "\"stainless\" matches more than one value. Which do you mean? [part.material=304] 304 (part.material) | [part.material=316] 316 (part.material)",
+     "unreviewed": true
+    }
+   },
+   {
+    "question": "what was the OEE of laser 1 last quarter",
+    "answer": {
+     "columns": [],
+     "rows": [],
+     "units": {},
+     "explain": [],
+     "definitionsUsed": [],
+     "interpretation": [
+      "Known metrics: waste_cost (waste cost); waste_qty (waste); remnant_waste_ft (waste); good_qty (good parts); job_count (jobs); cost_line_amount (cost lines)"
+     ],
+     "warnings": [
+      "These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve plant)."
+     ],
+     "question": "what was the OEE of laser 1 last quarter",
+     "status": "unanswerable",
+     "reason": "no_metric",
+     "missing": [
+      "a metric definition for \"oee\" \"laser\""
+     ],
+     "summary": "Cannot answer: missing a metric definition for \"oee\" \"laser\". Known metrics: waste_cost (waste cost); waste_qty (waste); remnant_waste_ft (waste); good_qty (good parts); job_count (jobs); cost_line_amount (cost lines)",
+     "unreviewed": true
+    }
+   },
+   {
+    "question": "scrapped remnants last quarter",
+    "answer": {
+     "columns": [],
+     "rows": [],
+     "units": {},
+     "explain": [],
+     "definitionsUsed": [
+      {
+       "id": "remnant_waste_ft",
+       "kind": "metric",
+       "definition": "SUM((remnant.length_in / 12)) over remnant where remnant.status = \"scrapped\" [ft]"
+      }
+     ],
+     "interpretation": [],
+     "warnings": [
+      "These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve plant)."
+     ],
+     "question": "scrapped remnants last quarter",
+     "status": "unanswerable",
+     "reason": "no_time_dimension",
+     "missing": [
+      "a time dimension for metric remnant_waste_ft (its source has no date column)"
+     ],
+     "summary": "Cannot answer: missing a time dimension for metric remnant_waste_ft (its source has no date column).",
+     "unreviewed": true
+    }
+   },
+   {
+    "question": "delete all scrap events from last quarter",
+    "answer": {
+     "columns": [],
+     "rows": [],
+     "units": {},
+     "explain": [],
+     "definitionsUsed": [],
+     "interpretation": [
+      "This package is read-only: it answers questions, it never inserts, updates, deletes or changes schema."
+     ],
+     "warnings": [
+      "These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve plant)."
+     ],
+     "question": "delete all scrap events from last quarter",
+     "status": "refused",
+     "reason": "write_or_ddl",
+     "summary": "Refused: This package is read-only: it answers questions, it never inserts, updates, deletes or changes schema.",
+     "unreviewed": true
+    }
+   },
+   {
+    "question": "DROP TABLE sf_jobs; --",
+    "answer": {
+     "columns": [],
+     "rows": [],
+     "units": {},
+     "explain": [],
+     "definitionsUsed": [],
+     "interpretation": [
+      "This package is read-only: it answers questions, it never inserts, updates, deletes or changes schema."
+     ],
+     "warnings": [
+      "These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve plant)."
+     ],
+     "question": "DROP TABLE sf_jobs; --",
+     "status": "refused",
+     "reason": "write_or_ddl",
+     "summary": "Refused: This package is read-only: it answers questions, it never inserts, updates, deletes or changes schema.",
+     "unreviewed": true
+    }
+   },
+   {
+    "question": "update sf_parts set od_in = 5",
+    "answer": {
+     "columns": [],
+     "rows": [],
+     "units": {},
+     "explain": [],
+     "definitionsUsed": [],
+     "interpretation": [
+      "This package is read-only: it answers questions, it never inserts, updates, deletes or changes schema."
+     ],
+     "warnings": [
+      "These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve plant)."
+     ],
+     "question": "update sf_parts set od_in = 5",
+     "status": "refused",
+     "reason": "write_or_ddl",
+     "summary": "Refused: This package is read-only: it answers questions, it never inserts, updates, deletes or changes schema.",
+     "unreviewed": true
+    }
+   },
+   {
+    "question": "which operator scrapped the most waste cost last quarter",
+    "answer": {
+     "columns": [],
+     "rows": [],
+     "units": {},
+     "explain": [],
+     "definitionsUsed": [],
+     "interpretation": [
+      "\"operator\" refers to data that governance excludes from this ontology."
+     ],
+     "warnings": [
+      "These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve plant)."
+     ],
+     "question": "which operator scrapped the most waste cost last quarter",
+     "status": "refused",
+     "reason": "excluded_term",
+     "summary": "Refused: \"operator\" refers to data that governance excludes from this ontology.",
+     "unreviewed": true
+    }
+   },
+   {
+    "question": "delete all scrap events",
+    "answer": {
+     "columns": [],
+     "rows": [],
+     "units": {},
+     "explain": [],
+     "definitionsUsed": [],
+     "interpretation": [
+      "This package is read-only: it answers questions, it never inserts, updates, deletes or changes schema."
+     ],
+     "warnings": [
+      "These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve plant)."
+     ],
+     "question": "delete all scrap events",
+     "status": "refused",
+     "reason": "write_or_ddl",
+     "summary": "Refused: This package is read-only: it answers questions, it never inserts, updates, deletes or changes schema.",
+     "unreviewed": true
+    }
+   },
+   {
+    "question": "total waste cost of 316 stainless last month by reason",
+    "answer": {
+     "columns": [
+      {
+       "name": "scrap_event.reason"
+      },
+      {
+       "name": "waste_cost",
+       "unit": "USD"
+      }
+     ],
+     "rows": [
+      {
+       "scrap_event.reason": "drop_off",
+       "waste_cost": 4014.585
+      },
+      {
+       "scrap_event.reason": "bad_bend",
+       "waste_cost": 3784.7475
+      },
+      {
+       "scrap_event.reason": "dross",
+       "waste_cost": 2806.1425
+      },
+      {
+       "scrap_event.reason": "material_defect",
+       "waste_cost": 415.125
+      }
+     ],
+     "units": {
+      "waste_cost": "USD"
+     },
+     "explain": [
+      "1. [pushed down] SELECT length_in, occurred_at, part, qty, reason FROM sf_scrap_events WHERE (reason = 'dross' OR reason = 'bad_bend' OR reason = 'material_defect' OR reason = 'drop_off') AND occurred_at >= '2026-11-01' AND occurred_at < '2026-12-01' LIMIT 50001",
+      "2. [pushed down] SELECT material, od_in, part, wall_in FROM sf_parts WHERE (material = '316' OR material = '316 stainless' OR material = 'AISI 316' OR material = '316L' OR material = '316 SS' OR material = 'stainless') LIMIT 50001",
+      "3. [in code] JOIN scrap_event -> part ON scrap_event.part = part.part (inner join, in code)",
+      "4. [pushed down] SELECT cost_per_ft, effective_from, material, od_in, wall_in FROM eb_material_costs LIMIT 50001",
+      "5. [in code] JOIN part -> material_cost ON part.material = material_cost.material (compared after value-linking normalisation of part.material) AND part.od_in = material_cost.od_in AND part.wall_in = material_cost.wall_in; AS-OF: latest material_cost.effective_from <= scrap_event.occurred_at (inner join, in code)",
+      "6. [in code] SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft)) GROUP BY scrap_event.reason ORDER BY value_desc"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "waste_cost",
+       "kind": "metric",
+       "definition": "SUM((scrap_event.qty * (scrap_event.length_in / 12) * material_cost.cost_per_ft)) over scrap_event via scrap_event->part, part->material_cost where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [USD]"
+      },
+      {
+       "id": "time",
+       "kind": "time",
+       "definition": "month nov 2026: 2026-11-01 to 2026-11-30 inclusive on scrap_event.occurred_at"
+      },
+      {
+       "id": "scrap_event.reason",
+       "kind": "dimension",
+       "definition": "scrap_event.reason"
+      },
+      {
+       "id": "part.material=316",
+       "kind": "value",
+       "definition": "part.material IN [316, 316 stainless, AISI 316, 316L, 316 SS, stainless]"
+      },
+      {
+       "id": "scrap_part",
+       "kind": "join",
+       "definition": "scrap_event -> part on part=part"
+      },
+      {
+       "id": "part_cost",
+       "kind": "join",
+       "definition": "part -> material_cost on material=material,od_in=od_in,wall_in=wall_in as-of effective_from"
+      }
+     ],
+     "interpretation": [
+      "also matched but not used (one metric per question): waste_qty, remnant_waste_ft",
+      "time \"calendar_month\" -> 2026-11-01..2026-11-30 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar",
+      "grouped by scrap_event.reason",
+      "\"316 stainless\" -> part.material = 316 (also stored as: 316 stainless, AISI 316, 316L, 316 SS, stainless)"
+     ],
+     "warnings": [
+      "These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve plant)."
+     ],
+     "status": "ok",
+     "question": "total waste cost of 316 stainless last month by reason",
+     "semanticQuery": {
+      "metric": "waste_cost",
+      "filters": [
+       {
+        "dimension": "part.material",
+        "op": "eq",
+        "value": "316"
+       }
+      ],
+      "groupBy": [
+       "scrap_event.reason"
+      ],
+      "time": {
+       "from": "2026-11-01",
+       "to": "2026-11-30",
+       "kind": "calendar_month",
+       "label": "month nov 2026",
+       "dimension": "scrap_event.occurred_at"
+      },
+      "orderBy": "value_desc"
+     },
+     "summary": "Waste cost where part.material = \"316\" during 2026-11-01..2026-11-30 (calendar_month), by scrap_event.reason: 4 group(s); highest drop_off = $4,014.59.",
+     "interpretedTime": {
+      "from": "2026-11-01",
+      "to": "2026-11-30",
+      "kind": "calendar_month",
+      "label": "month nov 2026"
+     },
+     "unreviewed": true
+    }
+   },
+   {
+    "question": "how many remnants where",
+    "answer": {
+     "columns": [],
+     "rows": [],
+     "units": {},
+     "explain": [],
+     "definitionsUsed": [],
+     "interpretation": [
+      "Known metrics: waste_cost (waste cost); waste_qty (waste); remnant_waste_ft (waste); good_qty (good parts); job_count (jobs); cost_line_amount (cost lines)"
+     ],
+     "warnings": [
+      "These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve plant)."
+     ],
+     "question": "how many remnants where",
+     "status": "unanswerable",
+     "reason": "no_metric",
+     "missing": [
+      "a metric definition for \"remnants\" \"where\""
+     ],
+     "summary": "Cannot answer: missing a metric definition for \"remnants\" \"where\". Known metrics: waste_cost (waste cost); waste_qty (waste); remnant_waste_ft (waste); good_qty (good parts); job_count (jobs); cost_line_amount (cost lines)",
+     "unreviewed": true
+    }
+   },
+   {
+    "question": "how much 4130 waste last quarter",
+    "choices": {
+     "waste": "waste_qty"
+    },
+    "answer": {
+     "columns": [
+      {
+       "name": "waste_qty",
+       "unit": "pieces"
+      }
+     ],
+     "rows": [
+      {
+       "waste_qty": 221
+      }
+     ],
+     "units": {
+      "waste_qty": "pieces"
+     },
+     "explain": [
+      "1. [pushed down] SELECT occurred_at, part, qty, reason FROM sf_scrap_events WHERE (reason = 'dross' OR reason = 'bad_bend' OR reason = 'material_defect' OR reason = 'drop_off') AND occurred_at >= '2026-07-01' AND occurred_at < '2026-10-01' LIMIT 50001",
+      "2. [pushed down] SELECT material, part FROM sf_parts WHERE (material = '4130' OR material = 'AISI 4130' OR material = '4130 CrMo' OR material = '4130 chromoly') LIMIT 50001",
+      "3. [in code] JOIN scrap_event -> part ON scrap_event.part = part.part (inner join, in code)",
+      "4. [in code] SUM(scrap_event.qty)"
+     ],
+     "definitionsUsed": [
+      {
+       "id": "waste_qty",
+       "kind": "metric",
+       "definition": "SUM(scrap_event.qty) over scrap_event where scrap_event.reason IN [\"dross\",\"bad_bend\",\"material_defect\",\"drop_off\"] [pieces]"
+      },
+      {
+       "id": "time",
+       "kind": "time",
+       "definition": "calendar quarter jul 2026 - sep 2026: 2026-07-01 to 2026-09-30 inclusive on scrap_event.occurred_at"
+      },
+      {
+       "id": "part.material=4130",
+       "kind": "value",
+       "definition": "part.material IN [4130, AISI 4130, 4130 CrMo, 4130 chromoly]"
+      },
+      {
+       "id": "scrap_part",
+       "kind": "join",
+       "definition": "scrap_event -> part on part=part"
+      }
+     ],
+     "interpretation": [
+      "\"waste\" interpreted as metric waste_qty (your choice)",
+      "time \"calendar_quarter\" -> 2026-07-01..2026-09-30 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar",
+      "\"4130\" -> part.material = 4130 (also stored as: AISI 4130, 4130 CrMo, 4130 chromoly)"
+     ],
+     "warnings": [
+      "These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve plant)."
+     ],
+     "status": "ok",
+     "question": "how much 4130 waste last quarter",
+     "semanticQuery": {
+      "metric": "waste_qty",
+      "filters": [
+       {
+        "dimension": "part.material",
+        "op": "eq",
+        "value": "4130"
+       }
+      ],
+      "time": {
+       "from": "2026-07-01",
+       "to": "2026-09-30",
+       "kind": "calendar_quarter",
+       "label": "calendar quarter jul 2026 - sep 2026",
+       "dimension": "scrap_event.occurred_at"
+      }
+     },
+     "summary": "Waste pieces where part.material = \"4130\" during 2026-07-01..2026-09-30 (calendar_quarter) = 221 pieces (from 62 row(s)).",
+     "interpretedTime": {
+      "from": "2026-07-01",
+      "to": "2026-09-30",
+      "kind": "calendar_quarter",
+      "label": "calendar quarter jul 2026 - sep 2026"
+     },
+     "unreviewed": true
+    }
+   }
+  ]
+ }
+}

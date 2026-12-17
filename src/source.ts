@@ -24,13 +24,13 @@ export class MemorySource implements DataSource {
   without(...tables: string[]): MemorySource { const d = { ...this.data }; for (const t of tables) delete d[t]; return new MemorySource(d); }
 }
 
-export interface FetchRecord { table: string; columns: string[]; sql: string; rows: number; }
+export interface FetchRecord { table: string; columns: string[]; sql: string; rows: number; /** 0.2.0: `answer` = a statement of the question's own plan; `values` = the one-time sampling of value spellings (an engine's first question). `sources` of an answer cites the first kind. */ purpose: 'answer' | 'values'; }
 /**
  * Wraps any source: refuses excluded tables/columns, refuses `SELECT *` (explicit columns only), refuses tables outside the ontology allow-list,
  * and keeps a log of every fetch (the audit trail + the proof that an excluded column was never selected).
  */
 export class GuardedSource implements DataSource {
-  readonly kind: string; readonly log: FetchRecord[] = []; private readonly allowed: Map<string, Set<string>>;
+  readonly kind: string; readonly log: FetchRecord[] = []; /** what the next fetches are for (the engine sets 'values' while it samples spellings) */ purpose: 'answer' | 'values' = 'answer'; private readonly allowed: Map<string, Set<string>>;
   constructor(private readonly inner: DataSource, private readonly ont: Ontology) {
     this.kind = inner.kind; this.allowed = new Map();
     for (const e of Object.values(ont.entities)) if (!this.allowed.has(e.table)) this.allowed.set(e.table, new Set());
@@ -53,6 +53,6 @@ export class GuardedSource implements DataSource {
     if (!opts.columns?.length) throw new Error('refused: fetch must name its columns (no SELECT *)');
     this.check(table, [...opts.columns, ...(opts.where ?? []).map((w) => w.col)]);
     const rows = await this.inner.fetch(table, opts);
-    this.log.push({ table, columns: [...opts.columns], sql: renderSelect(table, opts.columns, opts.where, opts.limit), rows: rows.length }); return rows;
+    this.log.push({ table, columns: [...opts.columns], sql: renderSelect(table, opts.columns, opts.where, opts.limit), rows: rows.length, purpose: this.purpose }); return rows;
   }
 }
