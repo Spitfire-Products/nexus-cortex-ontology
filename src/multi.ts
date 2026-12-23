@@ -2,6 +2,7 @@
 // Copyright (c) 2025-2026 Spitfire Products. See LICENSE and LICENSE-COMMERCIAL.md.
 /** One DataSource made of several: a question can span databases (events + parts in one, material prices in another). Each table is owned by exactly one part; joins happen in code as always. */
 import type { DataSource, FetchOptions, Row } from './types.js';
+import { distinctOf } from './source.js';
 
 export class MultiSource implements DataSource {
   readonly kind = 'multi'; private owner = new Map<string, DataSource>(); private loaded: Promise<void> | undefined;
@@ -18,4 +19,6 @@ export class MultiSource implements DataSource {
   private async of(table: string): Promise<DataSource> { await this.load(); const p = this.owner.get(table); if (!p) throw new Error(`no such table: ${table}`); return p; }
   async columns(table: string): Promise<string[]> { return (await this.of(table)).columns(table); }
   async fetch(table: string, opts?: FetchOptions): Promise<Row[]> { return (await this.of(table)).fetch(table, opts); }
+  async distinct(table: string, column: string, limit: number): Promise<unknown[]> { return distinctOf(await this.of(table), table, column, limit); }
+  async columnType(table: string, column: string): Promise<string | undefined> { return (await this.of(table)).columnType?.(table, column); }
 }

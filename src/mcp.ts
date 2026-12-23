@@ -12,7 +12,7 @@ import { SetupError, approveDraft, connectSource, detectSources, formatApprove, 
 
 const json = (v: unknown) => ({ content: [{ type: 'text' as const, text: typeof v === 'string' ? v : JSON.stringify(v, null, 2) }] });
 const fail = (e: unknown) => ({ isError: true, content: [{ type: 'text' as const, text: e instanceof SetupError ? `${e.message}` : `Failed: ${(e as Error)?.message ?? String(e)}` }] });
-const filterSchema = z.object({ dimension: z.string(), op: z.enum(['eq', 'in', 'gt', 'gte', 'lt', 'lte', 'neq', 'empty']), value: z.unknown() });
+const filterSchema = z.object({ dimension: z.string(), op: z.enum(['eq', 'in', 'gt', 'gte', 'lt', 'lte', 'neq', 'empty', 'present']), value: z.unknown() });
 const timeSchema = z.object({ from: z.string(), to: z.string(), kind: z.string().default('explicit'), label: z.string().default('explicit range') });
 
 export interface OntologyMcpOptions {

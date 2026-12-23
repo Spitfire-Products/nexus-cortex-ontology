@@ -5,14 +5,14 @@ import {
   proposalsFile,
   propose,
   readProposals
-} from "./chunk-PHEKQU46.js";
+} from "./chunk-MGB55LPU.js";
 import {
   SetupError,
   defaultWho,
   mutateOntology,
   needWritable,
   resolveSource
-} from "./chunk-LSM5PALU.js";
+} from "./chunk-QAAGMDYH.js";
 import {
   FILLER,
   STOP,
@@ -28,7 +28,7 @@ import {
   revisionsDir,
   stem,
   validateOntology
-} from "./chunk-HEEZMH6T.js";
+} from "./chunk-JC6H4H2O.js";
 
 // src/eval.ts
 import fs from "node:fs";
@@ -397,4 +397,4 @@ export {
   replay,
   formatReplay
 };
-//# sourceMappingURL=chunk-WUKCMCCC.js.map
+//# sourceMappingURL=chunk-22EPJTEY.js.map

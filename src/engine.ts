@@ -70,7 +70,7 @@ export class OntologyEngine {
   setNow(d: Date | undefined): void { this.nowOverride = d; }
   private now(): Date { if (this.nowOverride) return this.nowOverride; const n = this.o.now; return typeof n === 'function' ? n() : n ?? new Date(); }
   /** re-sample value spellings on the next question */
-  refresh(): void { this.ready = undefined; }
+  refresh(): void { this.ready = undefined; this.linker.forget(); }
   private init(): Promise<void> {
     this.ready ??= (async () => { this.guarded.purpose = 'values'; try { await this.linker.build(this.guarded); } finally { this.guarded.purpose = 'answer'; } })();
     return this.ready;
@@ -117,7 +117,10 @@ export class OntologyEngine {
   async ask(question: string, opts: { choices?: Record<string, string>; allowPartial?: boolean } = {}): Promise<Answer> {
     const before = this.guarded.log.length; const cx = { ...(opts.choices ? { choices: opts.choices } : {}), ...(opts.allowPartial ? { allowPartial: true } : {}), kind: 'ask' as const };
     try { await this.init(); } catch (e) { return this.record(question, { ...empty(), status: 'refused', question, reason: 'source_error', summary: `Could not read the data source: ${(e as Error).message}` }, before, cx); }
-    const r = resolve(question, this.ontology, this.linker, { now: this.now(), defaultTrust: this.fallbackTrust, ...(opts.choices ? { choices: opts.choices } : {}) });
+    const read = (): Resolution => resolve(question, this.ontology, this.linker, { now: this.now(), defaultTrust: this.fallbackTrust, ...(opts.choices ? { choices: opts.choices } : {}) });
+    // 0.2.2: "with X" / "no X" depend on what the column holds: ask the source for the columns the question named (once each), then read the question again
+    this.linker.forget(true);
+    let r = read(); for (let i = 0; i < 3 && r.need?.length; i++) { await this.linker.classify(this.guarded, r.need); r = read(); }
     const base = { ...empty(), question, interpretation: r.interpretation, definitionsUsed: r.definitions };
     if (r.status === 'refused') return this.record(question, { ...base, status: 'refused', reason: r.reason ?? 'refused', summary: `Refused: ${r.interpretation[0] ?? 'this question cannot be run'}` }, before, cx);
     if (r.status === 'ambiguous') return this.record(question, { ...base, status: 'ambiguous', reason: r.reason ?? 'ambiguous', clarifications: r.clarifications, summary: r.clarifications.map((c) => `${c.question} ${c.interpretations.map((i) => `[${i.id}] ${i.label}`).join(' | ')}`).join(' ') }, before, cx);
@@ -162,7 +165,7 @@ export class OntologyEngine {
       for (const c of base.columns) if (c.unit) base.units[c.name] = c.unit;
       base.rows = groups.map((g): Row => { const o: Row = {}; gdims.forEach((d, i) => { o[d] = g.key[i]; }); o[sq.metric] = g.value; return o; });
       if (sq.time) base.interpretedTime = { from: sq.time.from, to: sq.time.to, kind: sq.time.kind, label: sq.time.label };
-      const label = m.label ?? sq.metric.replace(/_/g, ' '); const flt = (sq.filters ?? []).map((f) => (f.op === 'empty' ? `${f.dimension} is empty` : `${f.dimension} ${({ eq: '=', in: 'in', gt: '>', gte: '>=', lt: '<', lte: '<=', neq: '!=' })[f.op]} ${JSON.stringify(f.value)}`)).join(', ');
+      const label = m.label ?? sq.metric.replace(/_/g, ' '); const flt = (sq.filters ?? []).map((f) => (f.op === 'empty' ? `${f.dimension} is empty` : f.op === 'present' ? `${f.dimension} is not empty` : `${f.dimension} ${({ eq: '=', in: 'in', gt: '>', gte: '>=', lt: '<', lte: '<=', neq: '!=' })[f.op]} ${JSON.stringify(f.value)}`)).join(', ');
       const scope = `${flt ? ` where ${flt}` : ''}${sq.time ? ` during ${sq.time.from}..${sq.time.to} (${sq.time.kind})` : ''}`;
       base.summary = gdims.length ? `${label}${scope}, by ${gdims.join(', ')}: ${base.rows.length} group(s)${base.rows[0] ? `; highest ${gdims.map((d) => String(base.rows[0]![d])).join(' / ')} = ${formatValue(groups[0]!.value, unit)}` : ''}.` : `${label}${scope} = ${formatValue(groups[0]?.value ?? null, unit)} (from ${res.rowsJoined} row(s)).`;
       if (r.ignored.length) { base.partial = true; base.ignored = [...r.ignored]; base.warnings = [`PARTIAL: these words of the question were not used by any definition: ${r.ignored.join(', ')}. The figure answers the question without them; rephrase, or check the interpretation.`, ...base.warnings]; }

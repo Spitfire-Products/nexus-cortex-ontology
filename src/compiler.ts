@@ -51,12 +51,12 @@ export async function compile(ont: Ontology, sq: SemanticQuery, source: DataSour
   const where = new Map<string, WhereClause[]>(order.map((e) => [e, []])); const push = (d: string, w: Omit<WhereClause, 'col'>): void => { where.get(dim(d).entity)!.push({ col: dim(d).column, ...w }); };
   const local = new Map<string, NonNullable<FetchStep['local']>>();
   const expand = (d: string, op: FilterOp, value: unknown): void => {
-    if (op === 'neq' || op === 'empty') {   // in code: SQL's <> would drop the rows that have no value, and not every backend can ask for those
-      const list = op === 'empty' ? [] : Array.isArray(value) ? value : [value];
+    if (op === 'neq' || op === 'empty' || op === 'present') {   // in code: SQL's <> would drop the rows that have no value, and not every backend can ask for those
+      const list = op !== 'neq' ? [] : Array.isArray(value) ? value : [value];
       const values = linker.has(d) ? [...new Set(list.map(String).flatMap((l) => linker.rawsFor(d, l)))] : list;
       local.set(dim(d).entity, [...(local.get(dim(d).entity) ?? []), { col: dim(d).column, op, values }]); return;
     }
-    if ((op === 'eq' || op === 'in') && linker.has(d)) {
+    if ((op === 'eq' || op === 'in') && linker.has(d) && (op === 'in' ? (value as unknown[]) : [value]).every((v) => typeof v === 'string')) {
       const labels = (op === 'in' ? (value as unknown[]) : [value]).map(String); const raws = [...new Set(labels.flatMap((l) => linker.rawsFor(d, l)))]; push(d, raws.length === 1 ? { op: 'eq', value: raws[0] } : { op: 'in', value: raws });
     } else push(d, { op, value });
   };
@@ -73,7 +73,7 @@ export async function compile(ont: Ontology, sq: SemanticQuery, source: DataSour
     const table = ont.entities[e]!.table; const columns = [...cols.get(e)!].sort(); const w = where.get(e)!; const sql = renderSelect(table, columns, w, cap);
     const after = local.get(e);
     steps.push({ kind: 'fetch', entity: e, table, columns, where: w, limit: cap, sql, ...(after ? { local: after } : {}) }); explain.push(`${explain.length + 1}. [pushed down] ${sql}`);
-    for (const l of after ?? []) explain.push(`${explain.length + 1}. [in code, after the joins] ${l.op === 'empty' ? `keep rows where ${table}.${l.col} has no value` : `drop rows where ${table}.${l.col} is one of ${l.values.map((v) => JSON.stringify(v)).join(', ')} (rows with no value are kept)`}`);
+    for (const l of after ?? []) explain.push(`${explain.length + 1}. [in code, after the joins] ${l.op === 'empty' ? `keep rows where ${table}.${l.col} has no value` : l.op === 'present' ? `keep rows where ${table}.${l.col} has a value` : `drop rows where ${table}.${l.col} is one of ${l.values.map((v) => JSON.stringify(v)).join(', ')} (rows with no value are kept)`}`);
   };
   fetchStep(m.base);
   for (const jn of joins) {

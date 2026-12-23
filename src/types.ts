@@ -13,6 +13,10 @@ export interface DataSource {
   tables(): Promise<string[]>;
   columns(table: string): Promise<string[]>;
   fetch(table: string, opts?: FetchOptions): Promise<Row[]>;
+  /** 0.2.2, optional: the distinct values of a column, at most `limit` of them, "no value" first. Without it the engine reads the column (up to the row cap). */
+  distinct?(table: string, column: string, limit: number): Promise<unknown[]>;
+  /** 0.2.2, optional: the declared type of a column, as the database names it */
+  columnType?(table: string, column: string): Promise<string | undefined>;
 }
 
 // ───────────── ontology file ─────────────
@@ -61,15 +65,15 @@ export interface Ontology {
 }
 
 // ───────────── semantic query (what planners produce) ─────────────
-/** `neq` (0.2.1): the value is none of these, a row with no value counts. `empty` (0.2.1): the column has no value. Both are applied in code. */
-export type FilterOp = 'eq' | 'in' | 'gt' | 'gte' | 'lt' | 'lte' | 'neq' | 'empty';
+/** `neq` (0.2.1): the value is none of these, a row with no value counts. `empty` (0.2.1): the column has no value. `present` (0.2.2): it has one. All three are applied in code. */
+export type FilterOp = 'eq' | 'in' | 'gt' | 'gte' | 'lt' | 'lte' | 'neq' | 'empty' | 'present';
 export interface SemanticFilter { dimension: string; op: FilterOp; value: unknown; /** human text of how it was understood */ note?: string; }
 export interface TimeRange { dimension?: string; /** inclusive start, YYYY-MM-DD */ from: string; /** inclusive end, YYYY-MM-DD */ to: string; kind: string; label: string; }
 export interface SemanticQuery { metric: string; filters?: SemanticFilter[]; groupBy?: string[]; time?: TimeRange; orderBy?: 'value_desc' | 'value_asc' | 'group'; limit?: number; }
 
 // ───────────── plan ─────────────
 export interface FetchStep { kind: 'fetch'; entity: string; table: string; columns: string[]; where: WhereClause[]; limit: number; sql: string;
-  /** 0.2.1: conditions applied in code after the fetch (`neq`: drop rows holding one of the values; `empty`: keep rows with no value) */ local?: Array<{ col: string; op: 'neq' | 'empty'; values: unknown[] }>; }
+  /** 0.2.1: conditions applied in code after the fetch (`neq`: drop rows holding one of the values; `empty`: keep rows with no value; `present`: keep rows with one) */ local?: Array<{ col: string; op: 'neq' | 'empty' | 'present'; values: unknown[] }>; }
 export interface JoinStep { kind: 'join'; join: string; from: string; to: string; on: JoinOn[]; asof?: JoinDef['asof']; text: string; reportUnmatched: boolean; }
 export interface AggStep { kind: 'aggregate'; agg: Agg; expr?: Expr; groupBy: string[]; text: string; }
 export type PlanStep = FetchStep | JoinStep | AggStep;

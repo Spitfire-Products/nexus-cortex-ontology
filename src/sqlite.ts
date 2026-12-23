@@ -73,6 +73,10 @@ export class SqliteSource implements DataSource {
   }
   async tables(): Promise<string[]> { return (this.db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%'").all() as Array<{ name: string }>).map((r) => r.name); }
   async columns(table: string): Promise<string[]> { return (this.db.prepare(`PRAGMA table_info(${ident(table)})`).all() as Array<{ name: string }>).map((r) => r.name); }
+  async distinct(table: string, column: string, limit: number): Promise<unknown[]> {
+    const c = ident(column); return (this.db.prepare(`SELECT DISTINCT ${c} AS v FROM ${ident(table)} ORDER BY ${c} LIMIT ${Math.max(1, Math.floor(limit))}`).all() as Array<{ v: unknown }>).map((r) => r.v);
+  }
+  async columnType(table: string, column: string): Promise<string | undefined> { return (this.db.prepare(`PRAGMA table_info(${ident(table)})`).all() as Array<{ name: string; type?: string }>).find((r) => r.name === column)?.type || undefined; }
   async fetch(table: string, opts: FetchOptions = {}): Promise<Row[]> {
     const params: unknown[] = []; const conds = (opts.where ?? []).map((w: WhereClause) => {
       const c = ident(w.col);

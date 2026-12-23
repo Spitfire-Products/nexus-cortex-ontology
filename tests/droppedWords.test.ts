@@ -26,7 +26,7 @@ describe('a word nothing used: no figure', () => {
     expect(p.status).toBe('ok'); expect(figure(p)).toBe(documents.length); expect(p.partial).toBe(true); expect(p.ignored).toEqual(['laminated']); expect(p.droppedWords).toBeUndefined(); expect(p.warnings.join(' ')).toMatch(/PARTIAL: .*laminated/);
   });
   it('words that used to be swallowed without a trace are reported: "cost", "part", "tube", a stray number, a word of an unused definition', async () => {
-    for (const [q, w] of [['how many documents cost', 'cost'], ['how many documents part', 'part'], ['how many documents tube', 'tube'], ['how many documents 7', '7'], ['how many documents with an owner', 'owner'], ['how many documents approved by approver zed', 'zed']] as const) {
+    for (const [q, w] of [['how many documents cost', 'cost'], ['how many documents part', 'part'], ['how many documents tube', 'tube'], ['how many documents 7', '7'], ['how many documents and their owner', 'owner'], ['how many documents approved by approver zed', 'zed']] as const) {
       const a = await register().ask(q); noFigure(a); expect(a.droppedWords, q).toContain(w);
     }
   });

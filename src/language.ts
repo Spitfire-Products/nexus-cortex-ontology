@@ -32,7 +32,7 @@ export function findCodes(s: string): Array<{ text: string; start: number; end: 
 export const codeKey = (s: string): string => tokenize(String(s).toLowerCase()).join(' ');
 
 // ───────────── negation ─────────────
-export const NEGATORS = new Set(['not', 'no', 'without', 'never', 'except', 'excluding', 'exclude', 'non', 'nor', 'neither', 'cannot', 'arent', 'isnt', 'dont', 'doesnt', 'didnt', 'hasnt', 'havent', 'hadnt', 'wasnt', 'werent', 'wont', 'wouldnt', 'shouldnt', 'couldnt', 'cant']);
+export const NEGATORS = new Set(['not', 'no', 'without', 'missing', 'lacking', 'never', 'except', 'excluding', 'exclude', 'non', 'nor', 'neither', 'cannot', 'arent', 'isnt', 'dont', 'doesnt', 'didnt', 'hasnt', 'havent', 'hadnt', 'wasnt', 'werent', 'wont', 'wouldnt', 'shouldnt', 'couldnt', 'cant']);
 const CONTRACTED = new Set(['aren', 'isn', 'don', 'doesn', 'didn', 'hasn', 'haven', 'hadn', 'wasn', 'weren', 'won', 'wouldn', 'shouldn', 'couldn', 'can']);
 /** Which tokens are negation words: index -> the index of its last token ("aren't" and "other than" are two tokens each). `s` is the text the tokens were cut from. */
 export function negationsIn(s: string, toks: Tok[]): Map<number, number> {
@@ -69,12 +69,14 @@ export function cuePhrases(ont: Ontology, linked: (dim: string) => boolean): Arr
 export const dimLabel = (ont: Ontology, id: string): string => (ont.dimensions[id]!.synonyms?.[0] ?? humanize(ont.dimensions[id]!.column)).toLowerCase();
 
 // ───────────── yes / no dimensions ─────────────
-export const isFlagNamed = (d: Dimension): boolean => d.type === 'number' && (/^(is|has|was|can|needs?|should)_|_flag$/i.test(d.column) || (d.synonyms ?? []).some((x) => / flag$/i.test(x)));
-/** the phrases that say what the flag means: "is_numbered" -> "numbered", "has_pdf_copy" / "pdf copy flag" -> "pdf copy" */
-export function flagPhrases(ont: Ontology, id: string): string[][] {
+export const hasFlagName = (d: Dimension): boolean => /^(is|has|was|can|needs?|should)_|_flag$/i.test(d.column) || (d.synonyms ?? []).some((x) => / flag$/i.test(x));
+/** a NUMBER column with such a name is expected to hold nothing but yes and no */
+export const isFlagNamed = (d: Dimension): boolean => d.type === 'number' && hasFlagName(d);
+/** the whole phrases that name a dimension itself ("approved by", "approver", "shipped at"; "is_numbered" -> also "numbered"; "pdf copy flag" -> "pdf copy"), as stemmed words */
+export function namePhrases(ont: Ontology, id: string): string[][] {
   const out = new Set<string>();
-  for (const w of dimWords(ont, id)) { const p = w.replace(/^(is|has|was) /, '').replace(/ flag$/, '').trim(); if (p) out.add(p); }
-  return [...out].map((p) => contentTokens(p)).filter((x) => x.length).sort((a, b) => b.length - a.length);
+  for (const w of dimWords(ont, id)) for (const p of [w, w.replace(/^(is|has|was) /, '').replace(/ flag$/, '').trim()]) if (p) out.add(p);
+  return [...out].map((p) => tokenize(p).map(stem)).filter((x) => x.length).sort((a, b) => b.length - a.length);
 }
 
 // ───────────── dates ─────────────

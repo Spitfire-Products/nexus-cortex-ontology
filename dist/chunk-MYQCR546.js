@@ -2,7 +2,7 @@ import {
   PROPOSAL_KINDS,
   listProposals,
   propose
-} from "./chunk-PHEKQU46.js";
+} from "./chunk-MGB55LPU.js";
 import {
   SetupError,
   approveDraft,
@@ -14,15 +14,15 @@ import {
   formatRemove,
   isReadOnly,
   removeSource
-} from "./chunk-LSM5PALU.js";
+} from "./chunk-QAAGMDYH.js";
 import {
   VERSION
-} from "./chunk-66G2JAY2.js";
+} from "./chunk-GXNOZWET.js";
 import {
   loadConfig,
   openEngine,
   pickSource
-} from "./chunk-HEEZMH6T.js";
+} from "./chunk-JC6H4H2O.js";
 
 // src/mcp.ts
 import fs from "node:fs";
@@ -30,7 +30,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 var json = (v) => ({ content: [{ type: "text", text: typeof v === "string" ? v : JSON.stringify(v, null, 2) }] });
 var fail = (e) => ({ isError: true, content: [{ type: "text", text: e instanceof SetupError ? `${e.message}` : `Failed: ${e?.message ?? String(e)}` }] });
-var filterSchema = z.object({ dimension: z.string(), op: z.enum(["eq", "in", "gt", "gte", "lt", "lte", "neq", "empty"]), value: z.unknown() });
+var filterSchema = z.object({ dimension: z.string(), op: z.enum(["eq", "in", "gt", "gte", "lt", "lte", "neq", "empty", "present"]), value: z.unknown() });
 var timeSchema = z.object({ from: z.string(), to: z.string(), kind: z.string().default("explicit"), label: z.string().default("explicit range") });
 function noSource(readOnly) {
   return {
@@ -206,4 +206,4 @@ function createOntologyMCP(cfg, open, opts = {}) {
 export {
   createOntologyMCP
 };
-//# sourceMappingURL=chunk-UXAVZKWY.js.map
+//# sourceMappingURL=chunk-MYQCR546.js.map

@@ -7,13 +7,25 @@
 import type { DataSource, Ontology } from './types.js';
 import { normKey, tokenize } from './util.js';
 import { maxRows } from './ontology.js';
-import { codeKey, isFlagNamed } from './language.js';
+import { codeKey, hasFlagName, isFlagNamed } from './language.js';
 
 export interface Cluster { dimension: string; label: string; raws: Set<string>; }
+/** what a column holds, for "with X" / "no X" (0.2.2) */
+export type ColumnKind =
+  | { kind: 'yesno'; yes: unknown[]; no: unknown[]; /** a "no" value is stored somewhere */ noStored: boolean; hasBlank: boolean }
+  | { kind: 'other'; /** why it was expected to be yes/no and is not */ expected?: string; /** the single value that may or may not be one half of a yes/no pair */ doubt?: string; hasBlank: boolean; hasZero: boolean; /** yes/no words beside other values */ mixed: boolean; hasValues: boolean }
+  | { kind: 'unreadable'; why: string };
+/** [no, yes] */
+const YES_NO: Array<[string, string]> = [['0', '1'], ['false', 'true'], ['no', 'yes'], ['n', 'y'], ['f', 't']];
+const word = (v: unknown): string => String(v).trim().toLowerCase();
+/** members of a pair that can only mean yes or no, so that one of them alone is enough */
+const WHOLE_WORDS = new Set(['yes', 'no', 'true', 'false']);
+/** more distinct values than this is not a yes/no column (the pairs, in several spellings, stay well under it) */
+const DISTINCT_LIMIT = 12;
 interface DimIndex { strip: string[]; byKey: Map<string, Cluster[]>; clusters: Cluster[]; sampled: boolean; }
 
 export class Linker {
-  private idx = new Map<string, DimIndex>(); private flags = new Map<string, Set<unknown>>(); readonly problems: string[] = [];
+  private idx = new Map<string, DimIndex>(); private kinds = new Map<string, ColumnKind>(); readonly problems: string[] = [];
   constructor(private readonly ont: Ontology) {
     for (const [id, d] of Object.entries(ont.dimensions)) if (d.values) this.idx.set(id, this.seed(id, d.values.canonical ?? {}, d.values.normalize?.strip ?? []));
   }
@@ -40,14 +52,6 @@ export class Linker {
         ix.sampled = true;
       } catch (e) { this.problems.push(`value sampling skipped for ${id}: ${(e as Error).message}`); }
     }
-    // yes/no columns, so that "not numbered" is only honoured where the column really holds nothing but yes and no
-    for (const [id, d] of Object.entries(this.ont.dimensions)) {
-      if (!isFlagNamed(d) || this.flags.has(id) || (only && !only.includes(id))) continue;
-      try {
-        const rows = await source.fetch(this.ont.entities[d.entity]!.table, { columns: [d.column], limit: maxRows(this.ont) });
-        this.flags.set(id, new Set(rows.map((r) => r[d.column]).filter((v) => v !== null && v !== undefined && v !== '')));
-      } catch { /* not sampled: a negation of this flag is then reported as not supported */ }
-    }
   }
   has(dim: string): boolean { return this.idx.has(dim); }
   clusters(dim: string): Cluster[] { return this.idx.get(dim)?.clusters ?? []; }
@@ -65,8 +69,44 @@ export class Linker {
   lookupCode(dim: string, code: string): Cluster[] {
     const want = codeKey(code); return want ? this.clusters(dim).filter((c) => [c.label, ...c.raws].some((r) => codeKey(r) === want)) : [];
   }
-  /** the distinct stored values of a yes/no-named dimension (sampled with the value spellings); undefined when not sampled */
-  flagValues(dim: string): ReadonlySet<unknown> | undefined { return this.flags.get(dim); }
+  /** what the column behind a dimension holds, once asked (`classify`) */
+  columnKind(dim: string): ColumnKind | undefined { return this.kinds.get(dim); }
+  /** forget what was read about the columns (a refresh; a column that held no value at all is asked again every time) */
+  forget(emptyOnly = false): void { for (const [id, k] of [...this.kinds]) if (!emptyOnly || k.kind === 'unreadable' || (k.kind === 'other' && !k.hasValues)) this.kinds.delete(id); }
+  /**
+   * 0.2.2: decide what a column IS from what the source holds (stored values, declared type), what the file says and, last, its name. From the DATA alone it is yes/no
+   * only when both members of one pair are stored, or the single stored value is a whole word (yes, no, true, false) or a 0 / 1 in a boolean or integer column. A
+   * lone "F", "Y" or a lone "1" in a text column may be a grade or a code: then the file's declared values or the name decide, else nobody can tell. Where the
+   * file, the type or the name promise yes/no and the values are something else, nobody can tell either.
+   */
+  async classify(source: DataSource, dims: string[]): Promise<void> {
+    for (const id of dims) {
+      const d = this.ont.dimensions[id]; if (!d || this.kinds.has(id)) continue;
+      try {
+        const table = this.ont.entities[d.entity]!.table;
+        const read = await source.distinct!(table, d.column, DISTINCT_LIMIT); const complete = read.length < DISTINCT_LIMIT;
+        const values = read.filter((v) => v !== null && v !== undefined && v !== ''); const hasBlank = values.length < read.length;
+        const pair = complete && values.length ? YES_NO.find(([no, yes]) => values.every((v) => word(v) === no || word(v) === yes)) : undefined;
+        const declared = await source.columnType?.(table, d.column);
+        // the file declares yes/no when its values name a whole pair, or one whole word
+        const canon = Object.keys(d.values?.canonical ?? {}).map(word);
+        const fileSays = canon.length > 0 && YES_NO.some((p) => canon.every((v) => p.includes(v)) && (p.every((t) => canon.includes(t)) || canon.every((v) => WHOLE_WORDS.has(v))));
+        const members = [...new Set(values.map(word))]; const only = members[0] ?? '';
+        const enough = members.length === 2 || WHOLE_WORDS.has(only) || ((only === '0' || only === '1') && (declared ? /int|bool/i.test(declared) : typeof values[0] !== 'string'));
+        if (pair && (enough || fileSays || hasFlagName(d))) {
+          const [no, yes] = pair; const stored = (t: string): unknown[] => values.filter((v) => word(v) === t);
+          const sample = values[0]; const spell = (t: string): unknown => (typeof sample === 'number' ? Number(t) : typeof sample === 'boolean' ? t === 'true' : t);
+          this.kinds.set(id, { kind: 'yesno', yes: stored(yes).length ? stored(yes) : [spell(yes)], no: stored(no).length ? stored(no) : [spell(no)], noStored: stored(no).length > 0, hasBlank }); continue;
+        }
+        // one value of a pair and nothing that says it is one: "F" may be a grade
+        const doubt = pair ? String(values[0]) : undefined;
+        const expected = doubt !== undefined ? undefined : fileSays ? 'declared by its values to be' : /^bool/i.test(declared ?? '') ? 'typed as' : isFlagNamed(d) ? 'named like' : undefined;
+        const hasZero = values.some((v) => v === 0) || (!complete && d.type === 'number' && (await source.fetch(table, { columns: [d.column], where: [{ col: d.column, op: 'eq', value: 0 }], limit: 1 })).length > 0);
+        const mixed = d.type !== 'date' && values.some((v) => ['true', 'false', 'yes', 'no'].includes(word(v)));
+        this.kinds.set(id, { kind: 'other', ...(expected ? { expected } : {}), ...(doubt !== undefined ? { doubt } : {}), hasBlank, hasZero, mixed, hasValues: values.length > 0 });
+      } catch (e) { this.kinds.set(id, { kind: 'unreadable', why: (e as Error).message }); }
+    }
+  }
   byLabel(dim: string, label: string): Cluster | undefined { return this.idx.get(dim)?.clusters.find((c) => c.label === label) ?? this.lookup(dim, label)[0]; }
   /** every raw spelling that belongs to a label (for the pushed-down IN list) */
   rawsFor(dim: string, label: string): string[] { if (this.ont.dimensions[dim]?.values?.sample === false) return [label]; /* enum: stored values ARE the labels; aliases only help mentions */ const c = this.byLabel(dim, label); return c ? [...c.raws] : [label]; }

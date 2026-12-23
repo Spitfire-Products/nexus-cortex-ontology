@@ -1,0 +1,82 @@
+# Changelog — @nexus-cortex/ontology
+
+Releases before 0.2.0 were described in the git log of the monorepo and in the harness's changelogs; this file starts with 0.2.0.
+
+## 0.2.2
+
+fix: a negation on a yes/no column that is not named like a flag answered ok 0 in 0.2.1 ("orders without a gift" was read as "gift is empty").
+
+- What a column IS decides how "no X" / "without X" / "with X" are read, whatever it is called. From the data alone it is yes/no when both members of one pair are stored (0/1, true/false, yes/no, y/n, t/f; any case; empties aside), or the single stored value is a whole word (yes, no, true, false) or a 0 / 1 in a boolean or integer column. A lone Y, N, T or F, or a lone 0 / 1 in a text column, is not enough: then the file's declared values or the name decide, else the question is unanswerable. The source is asked once per column per engine (`SELECT DISTINCT … LIMIT 12` on SQLite; a source without that query is read up to the row cap). Where the file's values, the declared type (boolean) or the name promise yes/no and the stored values are something else or nothing, or where the source does not answer, the question is unanswerable.
+- "no <dimension>", "without <dimension>", "missing <dimension>", "<dimension> not set / empty / blank / missing" name the dimension itself: a yes/no column is false, any other column is EMPTY. It is never turned into "not equal to" some value that happens to contain the word (0.2.1 answered "no approver" as "not <the approver whose name contains it>"). "not <value>" is every other value, rows with no value included, and the answer says so.
+- "with <dimension>", "having", "that have": the yes rows of a yes/no column, else the rows that have a value (0.2.1: unanswerable). New filter operator `present`.
+- A number column has no "no X" / "with X" unless it is empty somewhere and never 0; a column that is never empty gives a count of 0 only when it is a text or date column.
+- A name of a dimension is no longer matched as a partial VALUE, and it wins over a value word inside it ("without a shipped at" is the date column, not the status "shipped").
+- A `DataSource` may offer `distinct(table, column, limit)` and `columnType(table, column)` (both optional).
+- The drafting code did not change: drafts are not re-drafted.
+
+### Notes (how the doubtful cases are read)
+- Only "yes" (or 1 / true) and empty stored: empty counts as no, and the answer says so.
+- 0, 1 and empty stored: "without X" counts the zeros only; the answer says empty rows are not counted.
+- A number column takes "no X" / "with X" only if it is empty somewhere and never 0.
+- A boolean column with nothing stored is unanswerable, not 0. The declared type is read for SQLite only.
+- A column's reading is kept until the server restarts or `refresh()`.
+- Placeholder text ("N/A", "none") is a value, not an empty column.
+- "with a X and a Y" does not chain: unanswerable.
+
+## 0.2.1
+
+**Behaviour change: an answer is never `ok` while a word of the question was dropped.** A question with a content word nothing used, a named value that does not exist, or a negation that cannot be honoured is now `status: 'unanswerable'` with `droppedWords` and NO figure (0.2.0 answered `ok`, sometimes `partial: true`, sometimes with no mark, with the total over everything). `allowPartial` (engine option, `ask --allow-partial`, `data_query {allowPartial}`; off by default) restores the old answers. Ontology files and configs of 0.1.x / 0.2.0 load unchanged. In `tests/trust.test.ts` one of the 25 replayed questions changed, for this reason: "… during the last calendar quarter" was `ok, partial (during)` and is now a plain `ok` with the same figure.
+
+### Answers
+- New field `droppedWords`; `partial` / `ignored` stay on such an answer. `reason`: `dropped_words`, `unknown_value`, `negation_not_supported`. The message names the words, the known values of the dimension, or the closest definitions.
+- Words that used to be swallowed without a trace are ordinary words now: "cost", "part", "tube" and their plurals (leftovers of the example database), any number nothing used, a word of a dimension or table the query does not use, letters outside a–z.
+- A value is looked up in the dimension the words before it point to ("approved by X", "owned by X", "of type X", "in the X department"): its synonyms and column name are the cue (no new key in the file). A value it does not hold is unanswerable. A plural finds the singular value; "exactly X" takes whole values only.
+- A code (`ABC-001`, `A-1042/3`) is one token that matches a value whole or not at all, never by its pieces.
+- Negation ("not", "no", "without", "never", "except", "excluding", "other than", "n't"): `value != x`, a yes/no column false, or a column of the counted thing empty; otherwise unanswerable. New filter operators in a `SemanticQuery`: `neq`, `empty` (applied in code, after the joins). "or" across two different definitions is refused instead of read as "and".
+- "by which X" keeps its grouping; "by A and B" groups by both; "X per Y" with a count of X and a count of Y groups X by Y instead of asking which metric.
+
+### Config
+- With `ONTOLOGY_CONFIG` (or `--config`) set, a file that is missing or unreadable is an error naming it (CLI exit 1, the MCP call fails). No other config in the search order answers in its place.
+
+### Drafting (`connect`)
+- Column types are read from all non-empty values (up to 100,000 rows), not the first 25; an empty date column is no longer typed epoch milliseconds.
+- Two or more date columns: `timeCandidates` on the metrics (optional key, ignored by 0.2.0): the question's verb chooses, else it is `ambiguous` (`--choose time=<dimension>`).
+- A join whose key values never meet is `"unreviewed": true`. No total / average / minimum / maximum of yes/no columns.
+- The "is read before … and replaces it" note is printed only when it is true after the write.
+- A file under `"reviewed": false` with no `draftedBy` that does not read like a generated draft is never drafted over (the answers say how to mark it).
+- The drafting code changed (`DRAFTER_VERSION` 0.2.1): unreviewed drafts of older versions are re-drafted on their next question (old file kept as `.bak`; a draft a person changed, `revision` above 0, is left alone), approved ones get a notice.
+
+### Not yet
+- Not-empty / not-equal / date-age filters as syntax in the ontology file.
+- A default filter that a question can override.
+- List results ("which … and since when").
+- Grouping by month.
+- "The last two years" as an age.
+- A positive yes/no phrase ("documents that are numbered") without a metric of its own: unanswerable.
+
+## 0.2.0
+
+Three ideas, all deterministic (no model is needed for any of them) and additive: an ontology file or config written by 0.1.x loads and answers exactly as before.
+Backward-compatibility test: `tests/trust.test.ts` replays 25 questions against a fixture captured from the 0.1.4 build and requires every answer to be equal once the new fields are removed.
+
+### Trust levels per definition
+- `trust?: 'certified' | 'reviewed' | 'draft'` (+ `certifiedBy`, `certifiedAt`) on entities, dimensions, metrics and joins. A definition without `trust` is `reviewed` in a reviewed or hand-written source and `draft` in an unreviewed source; a join with `unreviewed: true` is `draft`.
+- The resolver prefers the more trusted definition when two fit the same words (metrics, dimensions, values); equal trust stays `ambiguous`; an explicit `--choose` always wins.
+- Every `ok` answer reports `trust` (the lowest level among the definitions it used) and `draftDefinitions`; each `definitionsUsed` line carries its level; a `DRAFT:` warning names draft definitions unless the whole source is already marked unreviewed.
+- CLI: `certify <source> <kind>.<id> [--by name]`, `uncertify <source> <kind>.<id>`; `describe` shows the level of every definition (and joins). Certifying is a person's act: there is no MCP tool for it.
+
+### Proposals with human review, fed by usage
+- `<ontology>.proposals.jsonl` (append-only): proposals (`id`, `when`, `by`, `kind`, `target`, `change`, `reason`, `evidence`, `status`) and review lines. Kinds: `add_synonym`, `add_value_alias`, `add_metric`, `add_join`, `add_dimension`, `edit_description`.
+- MCP tools `data_propose` (writes a proposal, changes nothing; not registered under `ONTOLOGY_READONLY`) and `data_proposals` (list). A change is validated on a copy first; duplicates return the existing id; a rejected proposal is not raised again; at most 100 pending.
+- CLI: `proposals <source> [--status ...]`, `review <source> <id> --accept|--reject [--note] [--by]`, `review <source> --accept-all --kind <kind>`. Accepting applies the change atomically (lock, validate, tmp + rename), sets `trust: reviewed` on new definitions, clears the certification of an edited certified definition, bumps `revision`, writes the changelog. Two reviewers racing on one proposal: one wins.
+- `learn <source> [--min-count 2] [--dry-run]` reads the audit file and writes proposals only: near-spelling (edit distance to exactly one target), rephrase-pair (a failure followed within 10 minutes by a rephrase that worked), and a gaps report. Rules are listed in the README.
+
+### Lineage and replay
+- `revision` (integer, in the ontology file) and a content hash (sha-256 over canonical JSON, computed on load). `<ontology>.changelog.jsonl` records revision, when, who, what and both hashes; the replaced revision is kept under `<ontology>.revisions/`.
+- Every answer carries `sources`: tables, columns, joins, definitions with their trust, `ontologyRevision`, `ontologyHash`; tables and columns equal what the fetch guard saw (the eval checks it in every golden case).
+- Every question is appended to `<ontology>.audit.jsonl` with its revision, hash, clock, choices and a result hash (off with `ONTOLOGY_NO_AUDIT=1` or `"audit": false`; nothing is written under `ONTOLOGY_READONLY`). `replay <source> <line|id|last> [--logged]` re-runs a logged question and says whether the definitions or the result changed.
+
+### Other
+- `approve` bumps the revision and logs who approved. A draft a person has changed (revision above 0) is never re-drafted. A draft written by 0.1.4 is current (the drafting code did not change in 0.2.0): upgrading does not re-draft drafts or flag approved ones.
+- Eval: every golden case now also checks that `sources` equal the fetch guard's log (`sources-equal-guard=n/n`); a golden case can require `trust` and `draft`.
+- `examples/make-shop-db.mjs` builds the small synthetic example database used in the README.

@@ -3,9 +3,19 @@
 /** DataSource adapters that need no I/O (memory) and the guard that enforces governance on every fetch. */
 import type { DataSource, FetchOptions, Ontology, Row } from './types.js';
 import { applyWhere, project, renderSelect } from './util.js';
-import { isExcluded } from './ontology.js';
+import { isExcluded, maxRows } from './ontology.js';
 
 export type { DataSource, FetchOptions } from './types.js';
+
+const isBlank = (v: unknown): boolean => v === null || v === undefined || v === '';
+/** how many rows a source without its own `distinct` is read for; a longer column cannot be told */
+const DISTINCT_ROWS = 100_000;
+/** the distinct values of a column, "no value" first, at most `limit`: the source's own query, else the column read whole */
+export async function distinctOf(source: DataSource, table: string, column: string, limit: number, maxRead: number = DISTINCT_ROWS): Promise<unknown[]> {
+  if (source.distinct) return source.distinct(table, column, limit);
+  const rows = await source.fetch(table, { columns: [column], limit: maxRead + 1 }); if (rows.length > maxRead) throw new Error(`the column holds more than ${maxRead} rows, too many to read for this check`);
+  const seen = [...new Set(rows.map((r) => r[column]))]; return [...seen.filter(isBlank), ...seen.filter((v) => !isBlank(v))].slice(0, limit);
+}
 
 /** In-memory tables (arrays of row objects): tests, fixtures, small exports. */
 export class MemorySource implements DataSource {
@@ -49,6 +59,12 @@ export class GuardedSource implements DataSource {
     if (isExcluded(this.ont, table)) throw new Error(`refused: table ${table} is excluded by governance`);
     for (const c of cols) { if (isExcluded(this.ont, table, c)) throw new Error(`refused: column ${table}.${c} is excluded by governance`); if (!this.allowed.get(table)!.has(c)) throw new Error(`refused: column ${table}.${c} is not used by the ontology`); }
   }
+  /** 0.2.2: the check of what a column holds (governed like every fetch, logged as a `values` statement) */
+  async distinct(table: string, column: string, limit: number): Promise<unknown[]> {
+    this.check(table, [column]); const values = await distinctOf(this.inner, table, column, limit, maxRows(this.ont));
+    this.log.push({ table, columns: [column], sql: `SELECT DISTINCT ${column} FROM ${table} LIMIT ${limit}`, rows: values.length, purpose: 'values' }); return values;
+  }
+  async columnType(table: string, column: string): Promise<string | undefined> { this.check(table, [column]); return this.inner.columnType?.(table, column); }
   async fetch(table: string, opts: FetchOptions = {}): Promise<Row[]> {
     if (!opts.columns?.length) throw new Error('refused: fetch must name its columns (no SELECT *)');
     this.check(table, [...opts.columns, ...(opts.where ?? []).map((w) => w.col)]);
