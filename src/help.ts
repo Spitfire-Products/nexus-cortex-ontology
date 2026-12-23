@@ -25,6 +25,8 @@ Ask:
   ask <question>                nexus-ontology ask "total amount by region last month"
       options: --source <name>, --choose <mention>=<id> (answer an "ambiguous" result), --json,
                --allow-partial (answer even though words of the question were not used; off by default: such a question is unanswerable)
+               --timezone <zone> (IANA, e.g. Europe/Paris: the zone "today", "this week" and "last month" are read in; default:
+               "timezone" in the config, else the TZ variable, else the system zone)
   describe                      nexus-ontology describe                      the entities, dimensions and metrics you can ask about
   query <semantic.json>         nexus-ontology query q.json                  run a structured semantic query (JSON, not SQL)
   eval <golden.json>            nexus-ontology eval shop.golden.json         check answers against expected results

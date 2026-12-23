@@ -23,6 +23,6 @@ describe('X per Y with a count of X and a count of Y', () => {
     }
   });
   it('"per <thing>" that cannot be grouped is reported, not answered as a total', async () => {
-    const a = await register().ask('how many documents per revision'); expect(a.status).toBe('unanswerable'); expect(a.droppedWords).toEqual(['revision']);
+    const a = await register().ask('how many documents per revision'); expect(a.status).toBe('unanswerable'); expect(a.droppedWords).toEqual(['per', 'revision']); expect(a.reason).toBe('operator_not_supported');
   });
 });

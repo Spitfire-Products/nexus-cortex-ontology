@@ -12,7 +12,7 @@ import { SetupError, approveDraft, connectSource, detectSources, formatApprove, 
 
 const json = (v: unknown) => ({ content: [{ type: 'text' as const, text: typeof v === 'string' ? v : JSON.stringify(v, null, 2) }] });
 const fail = (e: unknown) => ({ isError: true, content: [{ type: 'text' as const, text: e instanceof SetupError ? `${e.message}` : `Failed: ${(e as Error)?.message ?? String(e)}` }] });
-const filterSchema = z.object({ dimension: z.string(), op: z.enum(['eq', 'in', 'gt', 'gte', 'lt', 'lte', 'neq', 'empty', 'present']), value: z.unknown() });
+const filterSchema = z.object({ dimension: z.string(), op: z.enum(['eq', 'in', 'gt', 'gte', 'lt', 'lte', 'neq', 'empty', 'present', 'any', 'linked', 'unlinked']), value: z.unknown(), /** 0.2.3: the join of `linked` / `unlinked` */ join: z.string().optional() });
 const timeSchema = z.object({ from: z.string(), to: z.string(), kind: z.string().default('explicit'), label: z.string().default('explicit range') });
 
 export interface OntologyMcpOptions {
@@ -58,7 +58,7 @@ export function createOntologyMCP(cfg?: OntologyConfig, open?: (name?: string) =
   }, async ({ question, source, choices, allowPartial }) => { try { if (noSources()) return json(noSource(readOnly)); return json(await (await get(source)!).ask(question, { ...(choices ? { choices } : {}), ...(allowPartial ? { allowPartial: true } : {}) })); } catch (e) { return fail(e); } });
   server.registerTool('data_sql', {
     description: 'Run a structured query when you already know the exact metric and dimension names (from data_describe): a SemanticQuery in JSON, NOT SQL: {metric, filters:[{dimension,op,value}], groupBy:[dimension], time:{from,to}, orderBy, limit}. Validated against the ontology; read-only. For a plain-language question use data_query.',
-    inputSchema: { semantic_query: z.object({ metric: z.string(), filters: z.array(filterSchema).optional(), groupBy: z.array(z.string()).optional(), time: timeSchema.optional(), orderBy: z.enum(['value_desc', 'value_asc', 'group']).optional(), limit: z.number().int().optional() }), source: z.string().optional() },
+    inputSchema: { semantic_query: z.object({ metric: z.string(), filters: z.array(filterSchema).optional(), groupBy: z.array(z.string()).optional(), time: timeSchema.optional(), orderBy: z.enum(['value_desc', 'value_asc', 'group']).optional(), limit: z.number().int().optional(), keyed: z.array(z.string()).optional(), exists: z.object({ join: z.string(), metric: z.string(), filters: z.array(filterSchema).optional() }).optional() }), source: z.string().optional() },
   }, async ({ semantic_query, source }) => { try { if (noSources()) return json(noSource(readOnly)); return json(await (await get(source)!).run(semantic_query as import('./types.js').SemanticQuery)); } catch (e) { return fail(e); } });
   server.registerTool('data_proposals', {
     description: 'List the changes to the definitions that are waiting for a person to review (or, with status, accepted / rejected / all): id, kind, target, the exact change, the reason and evidence. Read-only. Call it before data_propose so you do not propose what is already waiting; a proposal that was rejected is not raised again. You cannot accept or reject: that is the user\'s act (nexus-ontology review <source> <id> --accept | --reject; from the harness: cortex ontology review …).',

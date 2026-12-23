@@ -21,8 +21,11 @@ describe('a code matches whole or not at all', () => {
     const a = await register().ask('which revision of LIB-GD-999 is in force'); expect(a.status).toBe('unanswerable'); expect(a.droppedWords).toContain('lib-gd-999');
     const b = await register().ask('how many documents with number LIB-GD-002'); expect(b.status).toBe('ok'); expect(figure(b)).toBe(1);
   });
-  it('a code that another table holds, but this one does not, gives 0 (the value exists)', async () => {
-    const a = await register().ask('how many revisions of LIB-GD-002'); expect(a.status).toBe('ok'); expect(figure(a)).toBe(count((r) => r['code'] === 'LIB-GD-002', revisions)); expect(a.interpretation.join(' ')).toMatch(/is a value of document\.code/);
+  it('a code only an unrelated table holds is "no such value" here; a column a join ties to it gives 0', async () => {
+    // 0.2.3: revisions and documents are not joined, so the same column name says nothing about them
+    const a = await register().ask('how many revisions of LIB-GD-002'); expect(a.status).toBe('unanswerable'); expect(a.reason).toBe('unknown_value'); expect(a.rows).toEqual([]);
+    const tied = await register((o) => { o.joins!['revision_to_document'] = { from: 'revision', to: 'document', on: [{ left: 'code', right: 'code' }], cardinality: 'many_to_one' }; }).ask('how many revisions of LIB-GD-002');
+    expect(tied.status).toBe('ok'); expect(figure(tied)).toBe(count((r) => r['code'] === 'LIB-GD-002', revisions));
   });
   it('a column that is not value-linked cannot confirm a code: unanswerable, not guessed', async () => {
     const a = await register((o) => { delete o.dimensions['document.code']!.values; delete o.dimensions['revision.code']!.values; }, { departments, documents, revisions }).ask('how many documents LIB-GD-001');

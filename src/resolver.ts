@@ -9,11 +9,13 @@
 import type { Clarification, DefinitionUsed, Ontology, SemanticFilter, SemanticQuery, Trust } from './types.js';
 import { trustOf, trustRank } from './trust.js';
 import type { Cluster, Linker } from './linker.js';
-import { joinPath, reachableDimensions } from './graph.js';
+import { reachableDimensions, reachableEntities } from './graph.js';
 import { exprRefs, metricText } from './ontology.js';
 import { parseTime } from './time.js';
-import { FILLER, STOP, contentTokens, preprocess, stem } from './util.js';
-import { NEGATORS, NOT_VALUE, codeKey, cuePhrases, dateColumnWords, dimLabel, dimWords, entityWordsOf, escRe, findCodes, humanize, namePhrases, negationsIn, skippable, tokOffsets, verbRoot, type Tok } from './language.js';
+import { FILLER, STOP, contentTokens, preprocess, stem, tokenize } from './util.js';
+import { operatorsIn } from './operators.js';
+import { defaultZone, isUtc, wallClock } from './time.js';
+import { NEGATORS, NOT_VALUE, codeKey, cuePhrases, dateColumnWords, dimLabel, dimWords, entityWordsOf, escRe, findCodes, groupWords, humanize, namePhrases, negationsIn, skippable, tokOffsets, verbRoot, type Tok } from './language.js';
 import { nearest } from './nearest.js';
 
 export interface Resolution {
@@ -21,11 +23,12 @@ export interface Resolution {
   query?: SemanticQuery; clarifications: Clarification[]; missing: string[]; reason?: string;
   interpretation: string[]; definitions: DefinitionUsed[]; /** words of the question that nothing used */ ignored: string[];
   /** 0.2.1: why some of those words could not be used: a value that does not exist, a negation or an "or" that cannot be honoured */
-  problems?: Array<{ kind: 'value' | 'negation' | 'presence' | 'or'; message: string }>;
+  problems?: Array<{ kind: 'value' | 'negation' | 'presence' | 'or' | 'operator' | 'subject'; message: string }>;
+  /** 0.2.3: the dimensions a code of the question filtered */ codes?: string[];
   /** 0.2.1: the nearest definitions to the unused words, ready to show */ suggestions?: string[];
   /** 0.2.2: dimensions whose column has to be read (`linker.classify`) before "with" / "no" can be understood; resolve again after that */ need?: string[];
 }
-export interface ResolveOptions { now: Date; /** mention text -> chosen interpretation id (answers an earlier clarification) */ choices?: Record<string, string>;
+export interface ResolveOptions { now: Date; /** 0.2.3: the time zone whose days the question's time words mean */ zone?: string; /** mention text -> chosen interpretation id (answers an earlier clarification) */ choices?: Record<string, string>;
   /** 0.2.0: the level of a definition that carries no `trust` mark (reviewed, or draft in an unapproved source). Only used to break ties between candidates of unequal trust. */ defaultTrust?: Trust; }
 
 // ───────────── refusal ─────────────
@@ -47,7 +50,7 @@ const UNIT_M: Record<string, number> = { in: 0.0254, mm: 0.001, cm: 0.01, ft: 0.
 const CMP: Array<[string, 'gt' | 'gte' | 'lt' | 'lte' | 'between', boolean]> = [
   ['between', 'between', false], ['greater than', 'gt', true], ['more than', 'gt', true], ['larger than', 'gt', true], ['bigger than', 'gt', true], ['longer than', 'gt', true], ['thicker than', 'gt', true], ['exceeding', 'gt', true], ['over', 'gt', true], ['above', 'gt', true],
   ['at least', 'gte', false], ['no less than', 'gte', false], ['not less than', 'gte', false], ['minimum', 'gte', false], ['min', 'gte', false],
-  ['less than', 'lt', true], ['smaller than', 'lt', true], ['shorter than', 'lt', true], ['thinner than', 'lt', true], ['under', 'lt', true], ['below', 'lt', true],
+  ['less than', 'lt', true], ['fewer than', 'lt', true], ['smaller than', 'lt', true], ['shorter than', 'lt', true], ['thinner than', 'lt', true], ['under', 'lt', true], ['below', 'lt', true],
   ['at most', 'lte', false], ['no more than', 'lte', false], ['not more than', 'lte', false], ['up to', 'lte', false], ['maximum', 'lte', false], ['max', 'lte', false],
 ];
 interface Constraint { start: number; end: number; op: 'gt' | 'gte' | 'lt' | 'lte' | 'between' | 'eq'; word: string; strict: boolean; a: number; b?: number; unit?: string; dimWord?: string; dims?: string[]; }
@@ -90,11 +93,13 @@ export function whereOf(ont: Ontology, base: string, q: string, choices: Record<
 }
 
 // ───────────── the resolver ─────────────
+/** the words that end the head phrase of a question: an entity named after one of them is not what is counted */
+const SUBJECT_END = new Set(['with', 'without', 'in', 'on', 'at', 'of', 'from', 'by', 'per', 'for', 'that', 'which', 'where', 'who', 'whose', 'handled', 'have', 'has', 'had', 'having', 'are', 'is', 'was', 'were', 'not', 'no', 'excluding', 'except', 'missing', 'and', 'or', 'since', 'before', 'after', 'during', 'within', 'under', 'over', 'than', 'to']);
 /** the words that say "one group per ..." */
 const BY = 'grouped by|group by|split by|broken down by|broken out by|for each|for every|by each|by which|by what|by|per|each|every';
 type Hit = { d: string; cl: Cluster };
 /** one value the question named: where it stands, the dimension and the stored values it means */
-interface Mention { start: number; end: number; cueStart?: number; dim: string; labels: string[]; text: string; def: DefinitionUsed; /** the lines it added to `interpretation` */ notes: string[]; negated?: boolean }
+interface Mention { start: number; end: number; cueStart?: number; /** named with its own cue ("handled by X") */ cued?: boolean; /** where its negation starts */ from?: number; dim: string; labels: string[]; text: string; def: DefinitionUsed; /** the lines it added to `interpretation` */ notes: string[]; negated?: boolean }
 
 export function resolve(question: string, ont: Ontology, linker: Linker, opts: ResolveOptions): Resolution {
   const out: Resolution = { status: 'resolved', clarifications: [], missing: [], interpretation: [], definitions: [], ignored: [] };
@@ -123,11 +128,29 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
 
   // 1. time
   let time: SemanticQuery['time']; let timeText = '';
-  { const v = view(); const tm = parseTime(v, ont.time, opts.now); if (tm) { const i = v.indexOf(tm.matched); const lead = /(?<![a-z0-9])(?:over|during|within|throughout|across|in|for|from)\s+(?:the\s+)?$/.exec(v.slice(0, i)); consume(lead ? lead.index : i, i + tm.matched.length); time = tm.range; timeText = tm.matched; } }
+  // day, week and month words mean the days of the configured zone: the reader is given that zone's wall clock
+  const zone = opts.zone ?? defaultZone(); const localNow = wallClock(opts.now, zone); let timeSpan: [number, number] | undefined;
+  { const v = view(); const tm = parseTime(v, ont.time, localNow); if (tm) { const i = v.indexOf(tm.matched); const lead = /(?<![a-z0-9]|\d\s)(?:over|during|within|throughout|across|in|for|from)\s+(?:the\s+)?$/.exec(v.slice(0, i)); timeSpan = [lead ? lead.index : i, i + tm.matched.length]; consume(timeSpan[0], timeSpan[1]); time = { ...tm.range, ...(isUtc(zone) ? {} : { zone }) }; timeText = tm.matched; } }
 
   // "across all departments", "for all types": says "everything"
   const everyNoun = [...new Set([...Object.keys(ont.dimensions).flatMap((id) => dimWords(ont, id)), ...Object.entries(ont.entities).flatMap(([id, e]) => [humanize(id), ...(e.synonyms ?? [])].map((x) => x.toLowerCase()))])].sort((a, b) => b.length - a.length);
   for (const m of view().matchAll(new RegExp(`(?<![a-z0-9])(?:across|in|for|from|of)\\s+all\\s+(?:(?:the|our)\\s+)?(?:${everyNoun.map(escRe).join('|')})(?:e?s)?(?![a-z0-9])`, 'g'))) consume(m.index!, m.index! + m[0].length);
+
+  // the entity nouns of the question, and its SUBJECT: the first one in the head phrase ("how many DEPOTS have …", "DEPOTS with …")
+  const entityPhrases = Object.entries(ont.entities).flatMap(([id, e]) => [humanize(id), ...(e.synonyms ?? [])].map((x) => ({ id, words: tokenize(x.toLowerCase()).map(stem) }))).filter((p) => p.words.length).sort((a, b) => b.words.length - a.words.length);
+  const entityAt = (k: number): { id: string; words: string[] } | undefined => entityPhrases.find((p) => p.words.every((w, i) => !!allToks[k + i] && stem(allToks[k + i]!.t) === w));
+  const nouns = allToks.flatMap((t, k) => { const e = free(t.start, t.end) ? entityAt(k) : undefined; return e ? [{ entity: e.id, start: t.start, end: allToks[k + e.words.length - 1]!.end }] : []; });
+  const howMuchAsked = /(?<![a-z0-9])how much(?![a-z0-9])/.test(s) && !/(?<![a-z0-9])how many(?![a-z0-9])/.test(s);
+  const counting = /(?<![a-z0-9])(?:how many|number of|count of)(?![a-z0-9])/.exec(s);
+  let subject: { entity: string; start: number; end: number } | undefined;
+  if (!howMuchAsked) {
+    let k = counting ? allToks.findIndex((t) => t.start >= counting.index + counting[0].length) : 0;
+    while (k >= 0 && allToks[k] && ['of', 'the', 'a', 'an', 'all', 'our', 'your', 'these', 'those', 'total', 'distinct', 'different', 'only', 'just'].includes(allToks[k]!.t)) k++;
+    for (; k >= 0 && k < allToks.length; k++) {
+      const t = allToks[k]!; if (SUBJECT_END.has(t.t) || !free(t.start, t.end)) break;
+      const e = entityAt(k); if (e) { subject = { entity: e.id, start: t.start, end: allToks[k + e.words.length - 1]!.end }; break; }
+    }
+  }
 
   // 2. metric
   const toks0 = tokOffsets(view()); const stems = toks0.map((t) => (STOP.has(t.t) ? '' : stem(t.t)));
@@ -135,7 +158,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
   // words that name a grouping ("per department") are a weak match for a metric: "documents per department" counts documents, grouped by department
   const inGroup = new Set<number>();
   {
-    const words = [...new Set([...Object.keys(ont.dimensions).flatMap((id) => (ont.dimensions[id]!.type === 'date' ? [] : dimWords(ont, id))), ...Object.entries(ont.entities).flatMap(([id, e]) => [humanize(id), ...(e.synonyms ?? [])].map((x) => x.toLowerCase()))])].sort((a, b) => b.length - a.length);
+    const words = [...new Set([...Object.keys(ont.dimensions).flatMap((id) => (ont.dimensions[id]!.type === 'date' ? [] : groupWords(ont, id))), ...Object.entries(ont.entities).flatMap(([id, e]) => [humanize(id), ...(e.synonyms ?? [])].map((x) => x.toLowerCase()))])].sort((a, b) => b.length - a.length);
     const mark = (a: number, b: number): void => { toks0.forEach((t, i) => { if (t.start >= a && t.start < b) inGroup.add(i); }); };
     if (words.length) for (const m of view().matchAll(new RegExp(`(?<![a-z0-9])(?:${BY})\\s+(?:(?:the|a|an)\\s+)?(${words.map(escRe).join('|')})(?![a-z0-9])`, 'g'))) {
       let end = m.index! + m[0].length; mark(end - m[1]!.length, end);
@@ -169,6 +192,11 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
         if (!ok) continue; const span = Math.max(...idx) - Math.min(...idx) + 1; if (span > ct.length + 3) continue;
         // "not X" in a definition means the question negates X, not some other word that happens to be near
         if (ct.some((c, k) => NEGATORS.has(c) && k < ct.length - 1 && !idx.includes(nextMeant(idx[k]!)))) continue;
+        // … and words on the two sides of a negation the definition does not have are not its phrase ("parcels WITHOUT sealed" is not "sealed parcels")
+        const lo = Math.min(...idx); const hi = Math.max(...idx);
+        if (!ct.some((c) => NEGATORS.has(c)) && [...negs0].some(([a]) => a > lo && a < hi)) continue;
+        // nor on the two sides of a grouping word ("parcels BY sealed" groups parcels, it does not count sealed parcels)
+        if (!/(?<![a-z0-9])(?:by|per|each)(?![a-z0-9])/.test(syn.toLowerCase()) && toks0.some((t, i) => i > lo && i < hi && /^(by|per|each)$/.test(t.t))) continue;
         const c: Cand = { id, score: ct.length, span, idx, outside: idx.filter((i) => !inGroup.has(i)).length };
         if (!best || c.score > best.score || (c.score === best.score && (c.outside > best.outside || (c.outside === best.outside && c.span < best.span)))) best = c;
       }
@@ -176,9 +204,48 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
     if (best) cands.push(best);
   }
   if (cands.some((c) => c.outside > 0)) cands = cands.filter((c) => c.outside > 0);
+  const aggOf = (id: string): string => ont.metrics[id]!.agg; const isCount = (id: string): boolean => aggOf(id) === 'count' || aggOf(id) === 'count_distinct';
+  /** the plainest count of a table: the one with the fewest conditions of its own */
+  const countOf = (entity: string): string | undefined => Object.entries(ont.metrics).filter(([, m]) => m.base === entity && m.agg === 'count').sort((a, b) => (a[1].where?.length ?? 0) - (b[1].where?.length ?? 0))[0]?.[0];
+  const stand = (id: string): Cand => ({ id, score: 1, span: 1, idx: [], outside: 0 });
+  // "how many things with <a number>" counts things: a sum or an average named only AFTER the condition word is that condition, not the figure
+  if (counting && !howMuchAsked) {
+    const from = subject ? subject.end : counting.index + counting[0].length;
+    const condition = allToks.find((t) => t.start >= from && /^(with|having|without|that|which|where|have|has|no|not|missing)$/.test(t.t))?.start ?? Infinity;
+    const fit = cands.filter((c) => isCount(c.id) || c.idx.every((i) => toks0[i]!.start < condition));
+    if (fit.length) cands = fit; else if (cands.length && subject && countOf(subject.entity)) cands = [stand(countOf(subject.entity)!)];
+  }
+  // "average X" asks for an average, whatever else the words fit
+  if (/(?<![a-z0-9])(?:average|mean)(?![a-z0-9])/.test(s)) { const avg = cands.filter((c) => aggOf(c.id) === 'avg'); if (avg.length) cands = avg; }
+  // the counted thing is the subject: a count of another table is not an answer to "how many <subject>"
+  let exists: { join: string; parent: string; child: string; childAt: number; /** a negation up to here would be about the linked thing as a whole */ negBefore: number } | undefined; let subjectProblem: string | undefined;
+  if (subject && cands.length) {
+    const H = subject.entity; const at = toks0.findIndex((t) => t.start === subject!.start);
+    const best = Math.max(...cands.map((c) => c.score));
+    const phrase = cands.some((c) => c.score === best && c.score >= 2 && c.idx.includes(at) && ont.metrics[c.id]!.base !== H);   // "good parts", "documents released": a definition's own words
+    const children = Object.entries(ont.joins ?? {}).filter(([, j]) => j.to === H && j.from !== H);
+    const named = children.filter(([, j]) => nouns.some((n) => n.entity === j.from && n.start !== subject!.start) || cands.some((c) => ont.metrics[c.id]!.base === j.from && !c.idx.includes(at)));
+    const countsHere = cands.every((c) => isCount(c.id));
+    if (!phrase && countsHere && (named.length || cands.some((c) => ont.metrics[c.id]!.base !== H))) {
+      const own = cands.filter((c) => ont.metrics[c.id]!.base === H).sort((a, b) => b.score - a.score);
+      const parent = own[0]?.id ?? countOf(H);
+      if (!parent) subjectProblem = `the question counts ${humanize(H)}, and no definition counts ${humanize(H)}`;
+      else if (named.length === 1) {
+        const [jn, j] = named[0]!; const theirs = cands.filter((c) => ont.metrics[c.id]!.base === j.from).sort((a, b) => b.score - a.score || (ont.metrics[a.id]!.where?.length ?? 0) - (ont.metrics[b.id]!.where?.length ?? 0));
+        const childCand = theirs[0] ?? (countOf(j.from) ? stand(countOf(j.from)!) : undefined);
+        const childNouns = nouns.filter((n) => n.entity === j.from).map((n) => n.start); const childAt = Math.min(...childNouns, ...(childCand?.idx.map((i) => toks0[i]!.start) ?? []));
+        // "without overdue documents": also when "without ..." is the child definition's own phrase, "no such row" is not "a row without it"
+        const negBefore = childNouns.length ? Math.min(...childNouns) : childAt + 1;
+        if (childCand) { exists = { join: jn, parent, child: childCand.id, childAt, negBefore }; cands = [childCand]; } else subjectProblem = `no definition counts ${humanize(j.from)}`;
+      } else if (named.length > 1) subjectProblem = 'the question names more than one table linked to the counted one';
+      else cands = own.length ? own : [stand(parent)];
+    }
+  }
   // of the best candidates, the ones that are not named as a grouping or a qualifier ("document count by type and department")
   const top = Math.max(0, ...cands.map((c) => c.score)); const leading = cands.filter((c) => c.score === top);
-  const fewest = Math.min(...leading.map((c) => c.idx.length - c.outside)); const tiedAll = leading.filter((c) => c.idx.length - c.outside === fewest);
+  const fewest = Math.min(...leading.map((c) => c.idx.length - c.outside)); let tiedAll = leading.filter((c) => c.idx.length - c.outside === fewest);
+  // of equals, a phrase that stands together beats words picked from both sides of "with" / "that" ("number of parcels with sealed")
+  const together = tiedAll.filter((c) => !toks0.some((t, i) => i > Math.min(...c.idx) && i < Math.max(...c.idx) && /^(with|having|that|which|where)$/.test(t.t))); if (together.length) tiedAll = together;
   const unmatched = [...new Set([...toks0.map((t) => t.t).filter((t) => !STOP.has(t) && !/^\d/.test(t)), ...codes.map((c) => c.text)])];
   if (!tiedAll.length) return { ...out, ignored: unmatched.filter((t) => !FILLER.has(t)), status: 'unanswerable', reason: 'no_metric', missing: [`a metric definition for ${unmatched.length ? unmatched.map((w) => `"${w}"`).join(' ') : 'this question'}`], interpretation: [`Known metrics: ${Object.entries(ont.metrics).map(([id, m]) => `${id} (${m.synonyms[0]})`).join('; ')}`] };
   const mention = [...new Set(tiedAll.flatMap((c) => c.idx))].sort((a, b) => a - b).map((i) => toks0[i]!.t).join(' ');
@@ -209,6 +276,20 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
   }
   for (const i of chosen.idx) consume(toks0[i]!.start, toks0[i]!.end);
   for (const [a, b] of negs0) if (a !== b && chosen.idx.includes(b)) consume(toks0[a]!.start, toks0[a]!.end);   // "don't" read as "not": both halves are used
+  if (exists) consume(subject!.start, subject!.end);
+  const metricToks = chosen.idx.map((i) => toks0[i]!);
+  // "not numbered OR approved by X": with an "or" in the question, a definition that is another count plus one condition is read as that count and the condition
+  let phraseAtom: { start: number; end: number; filter: SemanticFilter } | undefined;
+  if (allToks.some((t) => t.t === 'or' && free(t.start, t.end)) && metric.where?.length && isCount(metricId)) {
+    const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+    const plainer = Object.entries(ont.metrics).filter(([id, b]) => id !== metricId && b.base === metric.base && b.agg === metric.agg && same(b.expr, metric.expr) && (b.where?.length ?? 0) < metric.where!.length && (b.where ?? []).every((w) => metric.where!.some((x) => same(x, w))) && (b.joins ?? []).every((j) => metric.joins?.includes(j))).sort((a, b) => (b[1].where?.length ?? 0) - (a[1].where?.length ?? 0))[0];
+    const own = metricToks.filter((t) => !nouns.some((n) => n.start === t.start && n.entity === metric.base));
+    const extra = plainer ? metric.where.filter((w) => !(plainer[1].where ?? []).some((x) => same(x, w))) : [];
+    if (plainer && own.length && extra.length === 1) {
+      phraseAtom = { start: Math.min(...own.map((t) => t.start)), end: Math.max(...own.map((t) => t.end)), filter: { dimension: extra[0]!.dimension, op: extra[0]!.op, value: extra[0]!.value } };
+      metricId = plainer[0]; metric = plainer[1]; out.interpretation.push(`"${s.slice(phraseAtom.start, phraseAtom.end)}" -> the condition ${extra[0]!.dimension} ${extra[0]!.op} ${JSON.stringify(extra[0]!.value)} of the definition, so that "or" can join it`);
+    }
+  }
   out.definitions.push({ id: metricId, kind: 'metric', definition: metricText(ont, metricId) });
   if (picked) out.interpretation.push(`"${mention}" interpreted as metric ${metricId} (your choice)`);
   const others = cands.filter((c) => c.id !== metricId && !tiedAll.some((t) => t.id === c.id)); if (others.length) out.interpretation.push(`also matched but not used (one metric per question): ${others.map((c) => c.id).join(', ')}`);
@@ -225,8 +306,9 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
   const problems: NonNullable<Resolution['problems']> = []; const loose: Array<{ start: number; word: string }> = [];
   // the unused words of a stretch of the question; a code inside it stays ONE word
   const lose = (a: number, b: number): void => { const inCode = codes.filter((c) => c.start >= a && c.end <= b); for (const c of inCode) loose.push({ start: c.start, word: c.text }); for (const t of allToks) if (t.start >= a && t.end <= b && !STOP.has(t.t) && !inCode.some((c) => t.start >= c.start && t.end <= c.end)) loose.push({ start: t.start, word: t.t }); consume(a, b); };
-  const problem = (kind: 'value' | 'negation' | 'presence' | 'or', message: string, a: number, b: number): void => { problems.push({ kind, message }); lose(a, b); };
-  if (whereGroup) { groupBy.push(whereGroup); const wi = s.search(/(?<![a-z0-9])where(?![a-z0-9])/); if (wi >= 0) consume(wi, wi + 5); out.interpretation.push(`"where" -> grouped by ${whereGroup}`); out.definitions.push({ id: whereGroup, kind: 'dimension', definition: `${dimOf(whereGroup).entity}.${dimOf(whereGroup).column}` }); }
+  const problem = (kind: NonNullable<Resolution['problems']>[number]['kind'], message: string, a: number, b: number): void => { problems.push({ kind, message }); lose(a, b); };
+  let whereSpan: [number, number] | undefined;
+  if (whereGroup) { groupBy.push(whereGroup); const wi = s.search(/(?<![a-z0-9])where(?![a-z0-9])/); if (wi >= 0) { consume(wi, wi + 5); whereSpan = [wi, wi + 5]; } out.interpretation.push(`"where" -> grouped by ${whereGroup}`); out.definitions.push({ id: whereGroup, kind: 'dimension', definition: `${dimOf(whereGroup).entity}.${dimOf(whereGroup).column}` }); }
 
   // 3. time needs a time dimension
   if (time) {
@@ -245,7 +327,8 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
     if (!timeDim) return { ...out, status: 'unanswerable', reason: 'no_time_dimension', missing: [`a time dimension for metric ${metricId} (its source has no date column)`], interpretation: out.interpretation };
     time = { ...time, dimension: timeDim };
     out.definitions.push({ id: 'time', kind: 'time', definition: `${time.label}: ${time.from} to ${time.to} inclusive on ${timeDim}` });
-    out.interpretation.push(`time "${time.kind}" -> ${time.from}..${time.to} (inclusive), resolved by code from now=${opts.now.toISOString().slice(0, 10)}${ont.time?.defaultQuarter ? `; quarters default to ${ont.time.defaultQuarter}` : ''}`);
+    out.interpretation.push(`time "${time.kind}" -> ${time.from}..${time.to} (inclusive), resolved by code from now=${localNow.toISOString().slice(0, 10)}${ont.time?.defaultQuarter ? `; quarters default to ${ont.time.defaultQuarter}` : ''}`);
+    if (!isUtc(zone) || /day|week/.test(time.kind)) out.interpretation.push(`time zone ${zone}: ${time.from}..${time.to} are calendar days there`);
   }
 
   // 4. numeric constraints with units
@@ -273,6 +356,9 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
     }
     cons.sort((x, y) => x.start - y.start);
   }
+  // "at least 3 parcels", "more than 2 colour": no measurement is named, so nothing says what the number is compared with
+  for (const c of [...cons]) if (!c.dimWord && !c.unit) { cons.splice(cons.indexOf(c), 1); problem('operator', `"${c.word} ${c.a}" names no measurement to compare with (a count condition is not supported)`, c.start, c.end); }
+  const consAtoms: Array<{ start: number; end: number; filters: SemanticFilter[] }> = [];
   for (const c of cons) if (c.dimWord) c.dims = moreTrusted(prefer(numDims.filter((id) => wordsOf.get(id)!.includes(c.dimWord!)), (x) => x), 'dimension', (x) => x, c.dimWord);
   const unreachableWord = (w: string): string | undefined => numDimsAll.find((id) => !numDims.includes(id) && wordsOf.get(id)!.includes(w));
   for (const [i, c] of cons.entries()) {
@@ -293,6 +379,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
       const pick = choices[phrase] ?? choices[`${c.a}`]; dim = dims.find((d) => d === pick);
       if (!dim) { out.clarifications.push({ kind: 'dimension', mention: phrase, question: `"${phrase}" could apply to more than one measurement. Which one?`, interpretations: dims.map((d) => ({ id: d, label: `${d} (${dimOf(d).unit ?? 'no unit'})`, definition: dimOf(d).description })) }); continue; }
     }
+    const firstFilter = filters.length;
     const du = dimOf(dim).unit; const conv = (n: number): number => (c.unit && du && UNIT_M[c.unit] && UNIT_M[du] && c.unit !== du ? Math.round((n * UNIT_M[c.unit]! / UNIT_M[du]!) * 1e6) / 1e6 : n);
     const a = conv(c.a); const b = c.b !== undefined ? conv(c.b) : undefined; const col = dim; const uTxt = du ?? '';
     const note = (t: string): void => { out.interpretation.push(t); };
@@ -301,14 +388,19 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
     else if (c.op === 'eq') { filters.push({ dimension: col, op: 'eq', value: a }); note(`${col} = ${a} ${uTxt}${conversion}`); }
     else { filters.push({ dimension: col, op: c.op, value: a }); const sym = { gt: '>', gte: '>=', lt: '<', lte: '<=' }[c.op]; note(`${col} ${sym} ${a} ${uTxt} (${c.strict ? 'strict' : 'inclusive'}: "${c.word}" ${c.strict ? 'excludes' : 'includes'} the boundary value)${conversion}`); }
     if (!out.definitions.some((d) => d.id === col)) out.definitions.push({ id: col, kind: 'dimension', definition: `${dimOf(col).entity}.${dimOf(col).column}${du ? ` [${du}]` : ''}` });
+    consAtoms.push({ start: c.start, end: c.end, filters: filters.splice(firstFilter) });
   }
   for (const c of cons) consume(c.start, c.end);
 
   // 5. group by
-  const addGroup = (g: string): void => { if (!groupBy.includes(g)) { groupBy.push(g); out.interpretation.push(`grouped by ${g}`); out.definitions.push({ id: g, kind: 'dimension', definition: `${dimOf(g).entity}.${dimOf(g).column}` }); } };
-  const groupSpans: Array<[number, number]> = [];
+  const keyed: string[] = [];
+  const addGroup = (g: string, word: string): void => {
+    // grouped by the THING ("per depot"): two depots of one name are two groups
+    const d = dimOf(g); if (d.entity !== metric.base && (/(^|_)(name|title|label)$/i.test(d.column) || d.column === d.entity) && entityPhrases.some((p) => p.id === d.entity && p.words.join(' ') === tokenize(word).map(stem).join(' ')) && !keyed.includes(g)) keyed.push(g);
+    if (!groupBy.includes(g)) { groupBy.push(g); out.interpretation.push(`grouped by ${g}`); out.definitions.push({ id: g, kind: 'dimension', definition: `${dimOf(g).entity}.${dimOf(g).column}` }); } };
+  const groupSpans: Array<[number, number]> = whereSpan ? [whereSpan] : [];
   {
-    const gdims = reach.filter((id) => dimOf(id).type !== 'date'); const gwords = new Map<string, string[]>(gdims.map((id) => [id, dimWords(ont, id)]));
+    const gdims = reach.filter((id) => dimOf(id).type !== 'date'); const gwords = new Map<string, string[]>(gdims.map((id) => [id, groupWords(ont, id)]));
     const all = [...new Set([...gwords.values()].flat())].sort((a, b) => b.length - a.length);
     if (all.length) {
       const v = view(); const re = new RegExp(`(?<![a-z0-9])(?:${BY})\\s+(?:(?:the|a|an)\\s+)?(${all.map(escRe).join('|')})(?![a-z0-9])`, 'g');
@@ -316,13 +408,13 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
         const hits = moreTrusted(prefer(gdims.filter((id) => gwords.get(id)!.includes(m[1]!)), (x) => x), 'dimension', (x) => x, m[1]!); consume(m.index!, m.index! + m[0].length); groupSpans.push([m.index!, m.index! + m[0].length]);
         const g = hits.length === 1 ? hits[0] : hits.find((d) => d === (choices[m[1]!] ?? choices[`by ${m[1]}`]));
         if (!g) { out.clarifications.push({ kind: 'dimension', mention: `by ${m[1]}`, question: `Group by which "${m[1]}"?`, interpretations: hits.map((d) => ({ id: d, label: d })) }); continue; }
-        addGroup(g);
+        addGroup(g, m[1]!);
         // "by type and department": every name of the list groups
         for (let end = m.index! + m[0].length; ;) {
           const next = new RegExp(`^\\s*(?:(?:,\\s*)?and\\s+(?:then\\s+)?(?:(?:by|per)\\s+)?|,\\s*)(?:(?:the|a|an)\\s+)?(${all.map(escRe).join('|')})(?![a-z0-9])`).exec(view().slice(end)); if (!next) break;
           const more = moreTrusted(prefer(gdims.filter((id) => gwords.get(id)!.includes(next[1]!)), (x) => x), 'dimension', (x) => x, next[1]!); const h = more.length === 1 ? more[0] : more.find((d) => d === (choices[next[1]!] ?? choices[`by ${next[1]}`]));
           consume(end, end + next[0].length); groupSpans.push([end, end + next[0].length]); end += next[0].length;
-          if (h) addGroup(h); else out.clarifications.push({ kind: 'dimension', mention: `by ${next[1]}`, question: `Group by which "${next[1]}"?`, interpretations: more.map((d) => ({ id: d, label: d })) });
+          if (h) addGroup(h, next[1]!); else out.clarifications.push({ kind: 'dimension', mention: `by ${next[1]}`, question: `Group by which "${next[1]}"?`, interpretations: more.map((d) => ({ id: d, label: d })) });
         }
       }
     }
@@ -332,7 +424,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
       const ents = Object.entries(ont.entities).filter(([id, e]) => [humanize(id), ...(e.synonyms ?? [])].some((x) => x.toLowerCase() === m[1])).map(([id]) => id);
       const names = prefer(gdims.filter((id) => ents.includes(dimOf(id).entity) && dimOf(id).type === 'string' && /(^|_)(name|title|label)$/i.test(dimOf(id).column)), (x) => x);
       const from = m.index! + m[0].length - m[1]!.length;
-      if (names.length === 1) { addGroup(names[0]!); consume(m.index!, m.index! + m[0].length); groupSpans.push([m.index!, m.index! + m[0].length]); }
+      if (names.length === 1) { addGroup(names[0]!, m[1]!); consume(m.index!, m.index! + m[0].length); groupSpans.push([m.index!, m.index! + m[0].length]); }
       else { for (const t of allToks) if (t.start >= from && t.end <= m.index! + m[0].length) loose.push({ start: t.start, word: t.t }); consume(m.index!, m.index! + m[0].length); }
     }
   }
@@ -349,8 +441,9 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
   };
   const partialHits = (dims: string[], text: string): Hit[] => dims.flatMap((d) => linker.lookupPartial(d, text).map((cl) => ({ d, cl })));
   const codeHits = (dims: string[], text: string): Hit[] => dims.flatMap((d) => linker.lookupCode(d, text).map((cl) => ({ d, cl })));
-  /** the same column (or the same word for it) in another table: "document number" of a release is the "document number" of a document */
-  const siblings = (dims: string[]): string[] => linkedAll.filter((x) => !dims.includes(x) && dims.some((d) => dimOf(d).column === dimOf(x).column || (dimOf(d).synonyms ?? []).some((w) => (dimOf(x).synonyms ?? []).includes(w))));
+  /** the column a join ties to this one: the same thing by declaration (a name shared by two unrelated tables says nothing) */
+  const tiedBy = (d: string, x: string): boolean => Object.values(ont.joins ?? {}).some((j) => !j.unreviewed && j.on.some((o) => (j.from === dimOf(d).entity && j.to === dimOf(x).entity && o.left === dimOf(d).column && o.right === dimOf(x).column) || (j.to === dimOf(d).entity && j.from === dimOf(x).entity && o.right === dimOf(d).column && o.left === dimOf(x).column)));
+  const siblings = (dims: string[]): string[] => linkedAll.filter((x) => !dims.includes(x) && dims.some((d) => tiedBy(d, x)));
   const otherSpellings = (cl: Cluster): string => ([...cl.raws].filter((r) => r !== cl.label).length ? ` (also stored as: ${[...cl.raws].filter((r) => r !== cl.label).slice(0, 6).join(', ')})` : '');
   /** one value, from the hits of an exact (or whole-code) lookup */
   const addExact = (hits: Hit[], text: string, start: number, end: number, cueStart?: number): Mention | undefined => {
@@ -374,6 +467,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
   const cues = cuePhrases(ont, (d) => linker.has(d));
 
   // 6a. codes: whole or not at all
+  const codeDimsUsed: string[] = [];
   const codeDims = valueDims.length ? valueDims : [];
   for (const c of codes) {
     const before = s.slice(0, c.start);
@@ -381,7 +475,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
     const dims = cue ? cue.q.dims.filter((d) => valueDims.includes(d)) : codeDims;
     const start = cue ? cue.m!.index : c.start;
     const hits = byTrust(prefer(codeHits(dims, c.text), (h) => h.d), c.text);
-    if (hits.length) { if (cue) consume(start, c.start); addExact(hits, c.text, c.start, c.end, cue ? start : undefined); continue; }
+    if (hits.length) { if (cue) consume(start, c.start); const m = addExact(hits, c.text, c.start, c.end, cue ? start : undefined); if (m) codeDimsUsed.push(m.dim); continue; }
     // the code exists in the same column of another table: filter the reachable one, the figure is then 0
     const side = codeHits(siblings(dims), c.text);
     const target = side.length ? dims.find((d) => siblings([side[0]!.d]).includes(d)) : undefined;
@@ -484,6 +578,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
     problem('value', noSuch(dimLabel(ont, here[0]!), text(value), here), from, to); claimed.push([from, to]);
   }
 
+  for (const m of mentions) m.cued = true;   // everything found so far stood beside a cue (or is a code)
   // 6c. every other value (longest n-gram first)
   if (valueDims.length) {
     const toks = tokOffsets(view()); const taken = new Array<boolean>(toks.length).fill(false);
@@ -505,7 +600,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
   for (const t of allToks) if ((t.t === 'exactly' || t.t === 'exact') && free(t.start, t.end)) { let j = allToks.indexOf(t) + 1; while (allToks[j] && skippable(allToks[j]!.t)) j++; if (allToks[j] && (mentions.some((m) => m.start === allToks[j]!.start) || cons.some((c) => c.start <= allToks[j]!.start && c.end > allToks[j]!.start))) consume(t.start, t.end); }
 
   // 6d. negation and presence: "no X" / "with X" are read from what the column behind X IS; "not <value>" is every other value. Anything else is reported, never ignored
-  const columnFilters: SemanticFilter[] = []; const need = new Set<string>(); const columnAt: number[] = [];
+  const columnFilters: SemanticFilter[] = []; const need = new Set<string>(); const columnAt: number[] = []; const columnSpans: Array<{ start: number; end: number }> = [];
   {
     // X as a whole phrase that names a dimension itself, from token k on ("a", "the" may stand inside)
     const open = (t: Tok): boolean => free(t.start, t.end) || mentions.some((m) => !m.negated && t.start >= m.start && t.end <= m.end);   // (not used by the metric, a time or a number)
@@ -513,15 +608,22 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
     // the values read inside the name of a dimension were not values
     const drop = (start: number, end: number): void => { for (const m of mentions.filter((x) => x.start >= start && x.end <= end)) { mentions.splice(mentions.indexOf(m), 1); for (const n of m.notes) { const at = out.interpretation.indexOf(n); if (at >= 0) out.interpretation.splice(at, 1); } const d = out.definitions.indexOf(m.def); if (d >= 0) out.definitions.splice(d, 1); } };
     const valueBeyond = (start: number, end: number): boolean => mentions.some((m) => (m.start === start || m.cueStart === start) && m.end > end);
-    const nounAt = (k: number): { dims: string[]; end: number } | undefined => {
+    const nounAt = (k: number): { dims: string[]; end: number; link?: string } | undefined => {
       let end = -1; const dims: string[] = [];
       for (const d of reach) for (const p of namePhrases(ont, d)) { const e = seq(k, p); if (e < 0) continue; if (e > end) { end = e; dims.length = 0; } if (e === end && !dims.includes(d)) dims.push(d); }
+      // the name of a table the counted one links to: "no supplier" is a missing link
+      for (const [jn, j] of Object.entries(ont.joins ?? {})) if (j.from === metric.base) for (const p of entityPhrases) if (p.id === j.to) { const e = seq(k, p.words); if (e >= 0 && e >= end) return { dims: [], end: e, link: jn }; }
       return end < 0 ? undefined : { dims, end };
     };
     const where = (d: string): string => `${dimOf(d).entity}.${dimOf(d).column}`;
     const cannot = (dim: string, why: string): string => `cannot tell what "no ${dimLabel(ont, dim)}" / "with ${dimLabel(ont, dim)}" means: ${why}. It takes a yes/no column (only 0/1, true/false, yes/no, y/n or t/f), or a text or date column that can be empty; or ask with a value`;
     /** read "no X" (positive false) or "with X" (positive true) for a named dimension: 'done' = honoured or asked back, 'no' = this wording cannot be read this way, else why not */
-    const apply = (noun: { dims: string[]; end: number }, start: number, positive: boolean, absent: boolean, said: string): 'done' | 'no' | { why: string } => {
+    const apply = (noun: { dims: string[]; end: number; link?: string }, start: number, positive: boolean, absent: boolean, said: string, from: number = start): 'done' | 'no' | { why: string } => {
+      if (noun.link) {
+        if (!positive && !absent) return 'no';
+        const to = ont.joins![noun.link]!.to; columnFilters.push({ dimension: '', op: positive ? 'linked' : 'unlinked', value: null, join: noun.link }); columnAt.push(start); columnSpans.push({ start: from, end: noun.end });
+        out.interpretation.push(`"${said}" -> ${positive ? `it has a ${to}` : `it has no ${to} (no link, or a link that leads nowhere)`}`); out.definitions.push({ id: noun.link, kind: 'join', definition: `${ont.joins![noun.link]!.from} -> ${to}` }); return 'done';
+      }
       const own = noun.dims.filter((d) => dimOf(d).entity === metric.base); const pool = prefer(own.length ? own : noun.dims, (x) => x);
       const columns = [...new Set(pool.map(where))]; const words = s.slice(start, noun.end);
       const dim = columns.length === 1 ? pool[0]! : pool.find((d) => d === choices[words]);
@@ -532,7 +634,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
       if (!positive && !absent && !yesno) return 'no';
       if (!dim) { out.clarifications.push({ kind: 'dimension', mention: words, question: `"${said}" could be about more than one column. Which one?`, interpretations: pool.map((d) => ({ id: d, label: d })) }); return 'done'; }
       const k = linker.columnKind(dim)!;
-      const add = (filter: SemanticFilter, reading: string): 'done' => { columnFilters.push(filter); columnAt.push(start); out.interpretation.push(`"${said}" -> ${dim} ${reading}`); out.definitions.push({ id: dim, kind: 'dimension', definition: where(dim) }); return 'done'; };
+      const add = (filter: SemanticFilter, reading: string): 'done' => { columnFilters.push(filter); columnAt.push(start); columnSpans.push({ start: from, end: noun.end }); out.interpretation.push(`"${said}" -> ${dim} ${reading}`); out.definitions.push({ id: dim, kind: 'dimension', definition: where(dim) }); return 'done'; };
       if (k.kind === 'unreadable') return { why: cannot(dim, `the source did not answer the check of ${where(dim)} (${k.why})`) };
       if (k.kind === 'yesno') {
         const one = (vs: unknown[]): SemanticFilter => ({ dimension: dim, op: vs.length === 1 ? 'eq' : 'in', value: vs.length === 1 ? vs[0] : vs });
@@ -547,6 +649,8 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
       if (k.doubt !== undefined) return { why: cannot(dim, `${where(dim)} holds only "${k.doubt}", and one value does not say whether it is a yes/no column (declare both values in the definitions)`) };
       // an "empty" reading is only certain on the thing counted: a row whose joined row is missing is dropped by the join
       if (!positive && dimOf(dim).entity !== metric.base) return { why: cannot(dim, `${where(dim)} belongs to a joined table, where a missing row is not counted at all`) };
+      // "with a discount": the rows where the number is above 0, which is what having one means
+      if (positive && dimOf(dim).type === 'number') return k.negative ? { why: cannot(dim, `${where(dim)} holds numbers below 0, so "with" does not say which rows`) } : add({ dimension: dim, op: 'gt', value: 0 }, 'is greater than 0');
       if (dimOf(dim).type === 'number' && !(k.hasBlank && !k.hasZero)) return { why: cannot(dim, `${where(dim)} holds numbers${k.hasZero ? ', and 0 may mean none as well as an empty value' : ' and is never empty'}`) };
       return add({ dimension: dim, op: positive ? 'present' : 'empty', value: null }, positive ? 'is not empty' : 'is empty');
     };
@@ -576,14 +680,14 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
         const noun = nounAt(k);
         if (noun && !valueBeyond(t.start, noun.end)) {
           const absent = ['no', 'without', 'nor', 'missing', 'lacking'].includes(first.t) || had;
-          const r = apply(noun, t.start, false, absent, `${word} ${s.slice(t.start, noun.end)}`);
+          const r = apply(noun, t.start, false, absent, `${word} ${s.slice(t.start, noun.end)}`, first.start);
           if (r === 'done') { consume(t.start, noun.end); drop(t.start, noun.end); handled = true; break; }
           if (r !== 'no') { why = r.why; drop(t.start, noun.end); consume(t.start, noun.end); lose(t.start, noun.end); break; }
         }
         if (m) {
-          m.negated = true; handled = true;
+          m.negated = true; m.from = first.start; handled = true;
           // "not in A or B": the other values of the same dimension that the list goes on with
-          for (let end = m.end; ;) { const nx = mentions.find((x) => !x.negated && x.dim === m.dim && x.start >= end && /^\s*(?:,\s*)?(?:(?:or|and|nor)\s+|,\s*)(?:(?:in|the|by)\s+)*$/.test(s.slice(end, x.start))); if (!nx) break; nx.negated = true; consume(end, nx.start); end = nx.end; }
+          for (let end = m.end; ;) { const nx = mentions.find((x) => !x.negated && x.dim === m.dim && x.start >= end && /^\s*(?:,\s*)?(?:(?:or|and|nor)\s+|,\s*)(?:the\s+)?$/.test(s.slice(end, x.start)) && x.cueStart === undefined); if (!nx) break; nx.negated = true; nx.from = first.start; consume(end, nx.start); end = nx.end; }
           break;
         }
         if (t.t === 'have' || t.t === 'has') had = true;
@@ -598,58 +702,165 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
     // "with an X", "having X", "that have an X": the yes rows of a yes/no column, else the rows that have a value
     for (let i = 0; i < allToks.length; i++) {
       const t = allToks[i]!; if (!free(t.start, t.end)) continue;
-      if (!(t.t === 'with' || t.t === 'having' || ((t.t === 'has' || t.t === 'have') && ['that', 'which'].includes(allToks[i - 1]?.t ?? '')))) continue;
+      const clause = ['that', 'which'].includes(allToks[i - 1]?.t ?? ''); const is = clause && (t.t === 'are' || t.t === 'is');
+      if (!(t.t === 'with' || t.t === 'having' || is || (clause && (t.t === 'has' || t.t === 'have')))) continue;
       let k = i + 1; while (allToks[k] && ['a', 'an', 'the', 'any', 'some'].includes(allToks[k]!.t)) k++;
       const n = allToks[k]; if (!n || !open(n)) continue;
       const noun = nounAt(k); if (!noun || valueBeyond(n.start, noun.end)) continue;
-      const r = apply(noun, n.start, true, false, s.slice(t.start, noun.end));
+      // "that are X" says something only about a yes/no column
+      if (is && (noun.link || noun.dims.some((d) => { const kind = linker.columnKind(d); if (!kind) need.add(d); return kind?.kind !== 'yesno'; }))) continue;
+      const r = apply(noun, n.start, true, false, s.slice(t.start, noun.end), t.start);
       if (r === 'done') { drop(n.start, noun.end); consume(t.start, noun.end); } else if (r !== 'no') { drop(n.start, noun.end); problem('presence', r.why, n.start, noun.end); }
     }
     // a negated value is said once, as what it means (not first as "= value")
-    for (const m of mentions.filter((x) => x.negated)) { for (const n of m.notes) { const at = out.interpretation.indexOf(n); if (at >= 0) out.interpretation.splice(at, 1); } m.def.definition = `${m.dim} NOT IN [${m.labels.slice(0, 8).join(', ')}]`; out.interpretation.push(`"not ${m.text}" -> ${m.dim} is none of [${m.labels.join(', ')}] (rows with no value are counted)`); }
+    for (const m of mentions.filter((x) => x.negated)) { for (const n of m.notes) { const at = out.interpretation.indexOf(n); if (at >= 0) out.interpretation.splice(at, 1); } m.def.definition = `${m.dim} NOT IN [${m.labels.slice(0, 8).join(', ')}]`; out.interpretation.push(`"not ${m.text}" -> ${m.dim} is none of [${m.labels.join(', ')}] (rows with no value are counted${dimOf(m.dim).entity !== metric.base ? `, and rows with no ${dimOf(m.dim).entity}` : ''})`); }
   }
   if (need.size) out.need = [...need];
 
-  // 6e. "A or B" across two different definitions would be read as "A and B"
-  for (const t of tokOffsets(view())) {
-    if (t.t !== 'or') continue;
-    const sides = [...mentions.map((m) => ({ start: m.start, end: m.end, dim: m.dim })), ...cons.map((c) => ({ start: c.start, end: c.end, dim: `number ${c.start}` }))];
-    const l = sides.filter((x) => x.end <= t.start).sort((a, b) => b.end - a.end)[0]; const r = sides.filter((x) => x.start >= t.end).sort((a, b) => a.start - b.start)[0];
-    if (l && r && l.dim !== r.dim) { problems.push({ kind: 'or', message: '"or" between two different definitions is not supported (both would have to hold)' }); loose.push({ start: t.start, word: 'or' }); consume(t.start, t.end); }
+  // 6e. "or" and "and" between conditions. A condition is a named value, a "no X" / "with X", a comparison, or the condition a definition's phrase carries
+  interface Atom { start: number; end: number; filters: SemanticFilter[]; dim: string; negated: boolean; mention?: Mention }
+  const atoms: Atom[] = [
+    ...mentions.map((m): Atom => ({ start: m.from ?? m.cueStart ?? m.start, end: m.end, dim: m.dim, negated: !!m.negated, mention: m, filters: [{ dimension: m.dim, op: m.negated ? 'neq' : m.labels.length === 1 ? 'eq' : 'in', value: m.labels.length === 1 ? m.labels[0]! : m.labels }] })),
+    ...columnFilters.map((f, i): Atom => ({ ...columnSpans[i]!, dim: f.dimension || f.join!, negated: false, filters: [f] })),
+    ...consAtoms.map((c): Atom => ({ start: c.start, end: c.end, dim: c.filters[0]?.dimension ?? '', negated: false, filters: c.filters })),
+    ...(phraseAtom ? [{ start: phraseAtom.start, end: phraseAtom.end, dim: phraseAtom.filter.dimension, negated: false, filters: [phraseAtom.filter] }] : []),
+  ].sort((a, b) => a.start - b.start);
+  const nounStart = new Set(nouns.map((n) => n.start));
+  /** nothing between two conditions but words that join them */
+  const joined = (a: number, b: number): boolean => allToks.every((t) => t.start < a || t.end > b || nounStart.has(t.start) || (free(t.start, t.end) && (STOP.has(t.t) || FILLER.has(t.t) || ['either', 'also', 'both', 'and', 'having', 'are'].includes(t.t))));
+  const sides = (t: Tok, others: Array<{ start: number; end: number }> = []): { l?: number; r?: number } => {
+    const all = [...atoms.map((x, i) => ({ start: x.start, end: x.end, i })), ...others.map((x) => ({ ...x, i: -1 }))];
+    const l = all.filter((x) => x.end <= t.start).sort((a, b) => b.end - a.end)[0]; const r = all.filter((x) => x.start >= t.end).sort((a, b) => a.start - b.start)[0];
+    return { ...(l && joined(l.end, t.start) ? { l: l.i } : {}), ...(r && joined(t.end, r.start) ? { r: r.i } : {}) };
+  };
+  const honoured: Array<[number, number]> = [];
+  const chain = atoms.map((_, i) => i); const root = (i: number): number => (chain[i] === i ? i : (chain[i] = root(chain[i]!)));
+  let ored = false;
+  for (const t of allToks) if (t.t === 'or' && free(t.start, t.end)) {
+    const { l, r } = sides(t); if (l === undefined || r === undefined || l < 0 || r < 0) continue;
+    chain[root(r)] = root(l); ored = true; honoured.push([t.start, t.end]);
+    for (const x of allToks) if (x.t === 'either' && x.end <= atoms[r]!.start) honoured.push([x.start, x.end]);
   }
+  let any: SemanticFilter | undefined; const inAny = new Set<number>();
+  if (ored) {
+    const groups = new Map<number, number[]>(); for (const [i] of atoms.entries()) groups.set(root(i), [...(groups.get(root(i)) ?? []), i]);
+    const lists = [...groups.values()].filter((g) => g.length > 1);
+    for (const g of lists) {
+      const members = g.map((i) => atoms[i]!);
+      // "red or blue": several values of one dimension are already one "is one of"
+      if (members.every((x) => x.mention && !x.negated && x.dim === members[0]!.dim)) continue;
+      const why = lists.length > 1 || g.length !== atoms.length ? '"or" beside another condition can be read two ways; ask one of them at a time'
+        : time ? '"or" together with a period can be read two ways'
+          : members.some((x) => x.filters.length !== 1) ? '"or" with a "between" is not supported'
+            : members.every((x) => x.negated) || members.some((x, i) => x.negated && members.slice(i + 1).some((y) => !y.negated && y.dim === x.dim)) ? 'a negated list joined by "or" can be read two ways (say "not A or B" for neither)'
+              : members.some((x, i) => i > 0 && /(?<![a-z0-9])and(?![a-z0-9])/.test(s.slice(members[i - 1]!.end, x.start))) ? '"or" mixed with "and" can be read two ways' : '';
+      if (why) { problem('or', why, members[0]!.end, members[members.length - 1]!.start); loose.push({ start: members[0]!.end, word: 'or' }); continue; }
+      any = { dimension: '', op: 'any', value: members.map((x) => x.filters[0]!) }; for (const i of g) inAny.add(i);
+      out.interpretation.push(`"or" -> at least one of these holds: ${members.map((x) => `${x.filters[0]!.dimension || x.filters[0]!.join} ${x.filters[0]!.op}`).join(' | ')}`);
+    }
+  }
+  // "and" joins two conditions (or two groups); anywhere else it is not understood
+  for (const t of allToks) if ((t.t === 'and' || t.t === 'both') && free(t.start, t.end)) {
+    const spans = [...groupSpans.map(([a, b]) => ({ start: a, end: b })), ...metricToks.map((x) => ({ start: x.start, end: x.end })), ...(time && timeSpan ? [{ start: timeSpan[0], end: timeSpan[1] }] : [])];
+    if (t.t === 'both') { if (allToks.some((x) => x.t === 'and' && x.start > t.end && sides(x, spans).l !== undefined && sides(x, spans).r !== undefined)) honoured.push([t.start, t.end]); continue; }
+    const { l, r } = sides(t, spans); if (l === undefined || r === undefined) continue;
+    // "handled by A and handled by B": both at once (nothing) or either? A list after ONE cue ("handled by A and B") means either
+    const x = l >= 0 ? atoms[l]!.mention : undefined; const y = r >= 0 ? atoms[r]!.mention : undefined;
+    if (x && y && x !== y && x.dim === y.dim && x.cued && y.cued && !x.negated && !y.negated) { problem('operator', `"and" between two separate values of ${x.dim} could mean both at once or either; name them in one list ("A or B")`, t.start, t.end); loose.push({ start: t.start, word: 'and' }); continue; }
+    honoured.push([t.start, t.end]);
+  }
+
+  // the same without "and": "of type A of type B" is two conditions that cannot both hold, or a list: not ours to choose
+  { const cuedAtoms = atoms.map((a, i) => ({ a, i })).filter((x) => x.a.mention?.cued && !x.a.negated);
+    for (let k = 1; k < cuedAtoms.length; k++) { const x = cuedAtoms[k - 1]!; const y = cuedAtoms[k]!; if (x.a.dim !== y.a.dim || x.a.mention === y.a.mention || root(x.i) === root(y.i) || x.a.mention!.labels.join() === y.a.mention!.labels.join()) continue;
+      if (allToks.some((t) => (t.t === 'or' || t.t === 'and') && t.start >= x.a.end && t.end <= y.a.start)) continue;
+      problem('operator', `two separate values of ${x.a.dim} could mean both at once or either; name them in one list ("A or B")`, y.a.mention!.start, y.a.end); } }
 
   // the filters, in the order the values were found
   const asList = (v: unknown): unknown[] => (Array.isArray(v) ? v : [v]);
+  const mentionIn = new Set([...inAny].map((i) => atoms[i]!.mention).filter(Boolean));
   for (const m of mentions) {
+    if (mentionIn.has(m)) continue;
     const op = m.negated ? 'neq' : m.labels.length === 1 ? 'eq' : 'in';
     const f = filters.find((x) => x.dimension === m.dim && (m.negated ? x.op === 'neq' : (x.op === 'eq' || x.op === 'in')) && typeof asList(x.value)[0] === 'string');
     if (f) { const all = [...new Set([...asList(f.value), ...m.labels])]; f.value = all; if (!m.negated) f.op = 'in'; }
     else filters.push({ dimension: m.dim, op, value: m.labels.length === 1 ? m.labels[0]! : m.labels });
   }
-  filters.push(...columnFilters);
+  const alone = atoms.filter((x, i) => !inAny.has(i) && !x.mention);
+  filters.unshift(...alone.filter((x) => consAtoms.some((c) => c.start === x.start)).flatMap((x) => x.filters));
+  filters.push(...alone.filter((x) => !consAtoms.some((c) => c.start === x.start)).flatMap((x) => x.filters));
+  if (any) filters.push(any);
+
+  // 6f. OPERATORS: a closed list, none ignored. Each must have been implemented where it stands
+  {
+    const cover = (a: number, b: number): void => { honoured.push([a, b]); };
+    for (const t of metricToks) cover(t.start, t.end);
+    if (timeSpan && time) cover(timeSpan[0], timeSpan[1]);
+    for (const c of consAtoms) cover(c.start, c.end);
+    for (const [a, b] of groupSpans) cover(a, b);
+    for (const [a, b] of claimed) cover(a, b);
+    for (const x of atoms) cover(x.start, x.end);
+    for (const c of codes) cover(c.start, c.end);
+    // "handled by neither A nor B": the cue's words belong to the values that follow it
+    for (const cue of cues) for (const m of s.matchAll(new RegExp(`(?<![a-z0-9])${escRe(cue.phrase)}(?![a-z0-9])`, 'g'))) {
+      const next = allToks.find((t) => t.start >= m.index! + cue.phrase.length && !(STOP.has(t.t) || FILLER.has(t.t) || NEGATORS.has(t.t) || t.t === 'either'));
+      if (next && mentions.some((x) => x.start === next.start && cue.dims.includes(x.dim))) cover(m.index!, m.index! + cue.phrase.length);
+    }
+    const syn = new Set([...metric.synonyms, ...(metric.label ? [metric.label] : [])].flatMap((x) => tokenize(x.toLowerCase())));
+    const inside = (a: number, b: number): boolean => honoured.some(([x, y]) => a >= x && b <= y);
+    const near = (a: number): boolean => { const k = allToks.findIndex((t) => t.start === a); return metricToks.some((m) => Math.abs(allToks.findIndex((t) => t.start === m.start) - k) <= 3); };
+    const startsCondition = (a: number): boolean => { let k = allToks.findIndex((t) => t.start >= a); while (k >= 0 && allToks[k]) { const t = allToks[k]!; if (atoms.some((x) => x.start === t.start || x.mention?.start === t.start)) return true; if (!(STOP.has(t.t) || FILLER.has(t.t) || nounStart.has(t.start) || ['the', 'ones', 'those', 'these', 'having'].includes(t.t))) return false; k++; } return false; };
+    for (const op of operatorsIn(allToks)) {
+      if (op.tokens.every((t) => inside(t.start, t.end))) { for (const t of op.tokens) consume(t.start, t.end); continue; }
+      const w = op.word; const prev = allToks[allToks.findIndex((t) => t.start === op.start) - 1]?.t; const next = allToks[allToks.findIndex((t) => t.end === op.end) + 1];
+      const ok = (w === 'total' || w === 'sum') ? metric.agg === 'sum' || metric.agg === 'count' || metric.agg === 'count_distinct'
+        : (w === 'average' || w === 'mean') ? metric.agg === 'avg'
+          : (w === 'only' || w === 'just') ? !exists && prev !== 'not' && !!next && !/^\d/.test(next.t) && startsCondition(op.end)
+            : (w === 'within') ? !!next && startsCondition(op.end)
+              : op.tokens.every((t) => syn.has(t.t)) && near(op.start);
+      if (ok) { for (const t of op.tokens) consume(t.start, t.end); continue; }
+      problems.push({ kind: 'operator', message: `"${w}" is not supported at this place: ignoring it would change what is counted` });
+      for (const t of op.tokens) { loose.push({ start: t.start, word: t.t }); consume(t.start, t.end); }
+    }
+  }
+
   if (out.clarifications.length) return { ...out, status: 'ambiguous', reason: 'ambiguous_' + out.clarifications[0]!.kind };
 
   // 7. what was left over: a word counts as used only when the definition it belongs to is part of this query
-  const usedDims = new Set<string>([...filters.map((f) => f.dimension), ...groupBy, ...(time?.dimension ? [time.dimension] : [])]);
+  const conditionsOf = (list: SemanticFilter[]): SemanticFilter[] => list.flatMap((f) => (f.op === 'any' ? (f.value as SemanticFilter[]) : [f]));
+  const usedDims = new Set<string>([...conditionsOf(filters).map((f) => f.dimension).filter(Boolean), ...groupBy, ...(time?.dimension ? [time.dimension] : [])]);
   for (const r of exprRefs(metric.expr)) for (const [id, d] of Object.entries(ont.dimensions)) if (`${d.entity}.${d.column}` === r) usedDims.add(id);
-  const usedEntities = new Set<string>([metric.base, ...[...usedDims, ...(metric.where ?? []).map((w) => w.dimension)].map((d) => dimOf(d).entity)]);
-  for (const jn of joinPath(ont, metricId, new Set(usedEntities)).joins) { usedEntities.add(ont.joins![jn]!.from); usedEntities.add(ont.joins![jn]!.to); }
-  const usedWords = new Set<string>([...[...usedDims].flatMap((id) => contentTokens(dimWords(ont, id).join(' '))), ...[...usedEntities].flatMap((e) => entityWordsOf(ont, e))]);
+  // a word that names a table counts as used only when that table is the counted one or a condition / group really constrains through it
+  const usedEntities = new Set<string>([metric.base, ...exprRefs(metric.expr).map((r) => r.split('.')[0]!), ...[...usedDims].map((d) => dimOf(d).entity), ...conditionsOf(filters).filter((f) => f.join).map((f) => ont.joins![f.join!]!.to), ...(exists ? [ont.metrics[exists.parent]!.base] : [])]);
+  const usedWords = new Set<string>([...[...usedDims].flatMap((id) => contentTokens(groupWords(ont, id).join(' '))), ...[...usedEntities].flatMap((e) => entityWordsOf(ont, e))]);
   // "did X approve" says the column "approved by" that the filter uses
   const usedRoots = new Set([...usedDims].flatMap((id) => dateColumnWords(dimOf(id).column).filter((w) => /ed$/.test(w)).map(verbRoot)));
   // "bends where the machine is X": a "where" that only leads into a filter
   for (const t of tokOffsets(view())) if (t.t === 'where') { let j = allToks.findIndex((x) => x.start === t.start) + 1; while (allToks[j] && free(allToks[j]!.start, allToks[j]!.end) && (skippable(allToks[j]!.t) || usedWords.has(stem(allToks[j]!.t)))) j++; const n = allToks[j]; if (n && (mentions.some((m) => m.start === n.start || m.cueStart === n.start) || columnAt.includes(n.start) || cons.some((c) => c.start <= n.start && c.end > n.start))) consume(t.start, t.end); }
-  // "stock items", "order items": the noun for one row, said right after the entity it counts
-  const rowNouns = new Set(Object.values(ont.dimensions).filter((d) => d.entity === metric.base && /^(item|record|entry)$/i.test(d.column)).map((d) => d.column.toLowerCase()));
-  const baseWords = new Set(entityWordsOf(ont, metric.base));
-  const rowNoun = (t: Tok): boolean => { if (!rowNouns.has(stem(t.t))) return false; const i = allToks.findIndex((x) => x.start === t.start); return i > 0 && baseWords.has(stem(allToks[i - 1]!.t)); };
-  const left = [...tokOffsets(view()).filter((t) => !STOP.has(t.t) && !FILLER.has(t.t) && !usedWords.has(stem(t.t)) && !usedRoots.has(verbRoot(t.t)) && !rowNoun(t)).map((t) => ({ start: t.start, word: t.t })), ...loose].sort((a, b) => a.start - b.start);
+  const left = [...tokOffsets(view()).filter((t) => !STOP.has(t.t) && !FILLER.has(t.t) && !usedWords.has(stem(t.t)) && !usedRoots.has(verbRoot(t.t))).map((t) => ({ start: t.start, word: t.t })), ...loose].sort((a, b) => a.start - b.start);
   out.ignored = [...new Set(left.map((x) => x.word))];
   if (out.ignored.length) {
     out.interpretation.push(`ignored words (not part of any definition): ${out.ignored.join(', ')}`);
     if (problems.length) out.problems = problems;
     out.suggestions = nearest(ont, linker, out.ignored, metric.base);
   }
-  out.query = { metric: metricId, ...(filters.length ? { filters } : {}), ...(groupBy.length ? { groupBy } : {}), ...(time ? { time } : {}) };
+  if (codeDimsUsed.length) out.codes = codeDimsUsed;
+  out.query = { metric: metricId, ...(filters.length ? { filters } : {}), ...(groupBy.length ? { groupBy } : {}), ...(keyed.length ? { keyed } : {}), ...(time ? { time } : {}) };
+  if (exists) {
+    // "how many depots have parcels …": count the depots that have at least one matching parcel. Only the plain positive reading is certain
+    const parent = exists.parent; const P = ont.metrics[parent]!.base; const parentSide = new Set(reachableEntities(ont, parent));
+    const why = groupBy.length ? 'a grouping' : time ? 'a period' : any ? '"or"' : allToks.some((t) => NEGATORS.has(t.t) && t.start < exists!.negBefore) ? 'a negation before the linked thing' : allToks.some((t) => t.t === 'only' || t.t === 'just' || t.t === 'all') ? '"only" or "all"' : '';
+    if (why) subjectProblem = `counting ${humanize(P)} by their ${humanize(metric.base)} rows is not supported together with ${why}`;
+    const mine = filters.filter((f) => f.op !== 'any' && f.dimension && parentSide.has(dimOf(f.dimension).entity)); const theirs = filters.filter((f) => !mine.includes(f));
+    out.query = { metric: parent, ...(mine.length ? { filters: mine } : {}), exists: { join: exists.join, metric: metricId, ...(theirs.length ? { filters: theirs } : {}) } };
+    out.definitions.unshift({ id: parent, kind: 'metric', definition: metricText(ont, parent) });
+    out.interpretation.push(`the counted thing is ${humanize(P)}: those with at least one matching ${humanize(metric.base)}`);
+  }
+  if (subjectProblem) {
+    const words = subject ? allToks.filter((t) => t.start >= subject!.start && t.end <= subject!.end).map((t) => t.t) : [];
+    out.ignored = [...new Set([...out.ignored, ...words])]; out.problems = [...(out.problems ?? problems), { kind: 'subject', message: subjectProblem }]; out.suggestions = out.suggestions ?? [];
+  }
+  if (problems.length && !out.problems) out.problems = problems;
+  if (out.problems?.length && !out.ignored.length) out.ignored = ['(an unsupported reading)'];
   return out;
 }

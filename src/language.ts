@@ -65,6 +65,8 @@ export function cuePhrases(ont: Ontology, linked: (dim: string) => boolean): Arr
   }
   return [...m.entries()].map(([phrase, dims]) => ({ phrase, dims, suffix: !/ (by|with|for|to)$/.test(phrase) })).sort((a, b) => b.phrase.length - a.phrase.length);
 }
+/** the words that can name a grouping: the dimension's words, and for a yes/no name also what it says ("by pdf copy") */
+export function groupWords(ont: Ontology, id: string): string[] { return [...new Set([...dimWords(ont, id), ...(hasFlagName(ont.dimensions[id]!) ? dimWords(ont, id).map((w) => w.replace(/^(is|has|was) /, '').replace(/ flag$/, '').trim()).filter(Boolean) : [])])]; }
 /** what a person calls a dimension in a message: its first synonym, else its column name */
 export const dimLabel = (ont: Ontology, id: string): string => (ont.dimensions[id]!.synonyms?.[0] ?? humanize(ont.dimensions[id]!.column)).toLowerCase();
 

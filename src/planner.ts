@@ -11,14 +11,20 @@ import { metricText } from './ontology.js';
 export interface PlanInput { question: string; resolution: Resolution; ontology: Ontology; linker?: Linker; }
 export interface Planner { readonly name: string; plan(input: PlanInput): Promise<SemanticQuery>; }
 
-const OPS = ['eq', 'in', 'gt', 'gte', 'lt', 'lte', 'neq', 'empty', 'present'];
+const OPS = ['eq', 'in', 'gt', 'gte', 'lt', 'lte', 'neq', 'empty', 'present', 'any', 'linked', 'unlinked'];
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 /** Validate a SemanticQuery against the ontology. Returns the list of problems (empty = valid). Used for model output AND for data_sql input. */
 export function validateSemanticQuery(ont: Ontology, q: unknown): string[] {
   const issues: string[] = []; if (!q || typeof q !== 'object') return ['semantic query must be an object'];
   const sq = q as SemanticQuery; const m = ont.metrics[sq.metric]; if (!m) return [`unknown metric "${String(sq.metric)}"`];
   const reach = new Set(reachableDimensions(ont, sq.metric));
+  const flat: Array<[number, SemanticFilter]> = [];
   for (const [i, f] of (sq.filters ?? []).entries()) {
+    if (f.op === 'linked' || f.op === 'unlinked') { const j = ont.joins?.[f.join ?? '']; if (!j || j.from !== m.base) issues.push(`filters[${i}]: ${f.op} needs a join that starts at ${m.base}`); continue; }
+    if (f.op === 'any') { const list = Array.isArray(f.value) ? (f.value as SemanticFilter[]) : []; if (list.length < 2 || list.some((x) => !x || x.op === 'any')) issues.push(`filters[${i}]: any needs two or more filters`); else for (const x of list) { if (x.op === 'linked' || x.op === 'unlinked') { const j = ont.joins?.[x.join ?? '']; if (!j || j.from !== m.base) issues.push(`filters[${i}]: ${x.op} needs a join that starts at ${m.base}`); } else flat.push([i, x]); } continue; }
+    flat.push([i, f]);
+  }
+  for (const [i, f] of flat) {
     const d = ont.dimensions[f.dimension]; if (!d) { issues.push(`filters[${i}]: unknown dimension "${f.dimension}"`); continue; }
     if (!reach.has(f.dimension)) issues.push(`filters[${i}]: dimension ${f.dimension} is not reachable from metric ${sq.metric}`);
     if (!OPS.includes(f.op)) issues.push(`filters[${i}]: bad operator "${String(f.op)}"`);
@@ -27,6 +33,12 @@ export function validateSemanticQuery(ont: Ontology, q: unknown): string[] {
     // a yes/no column may store booleans
     for (const v of vals) if (typeof v === 'boolean' && ['eq', 'in', 'neq'].includes(f.op) ? false : d.type === 'number' ? typeof v !== 'number' || !Number.isFinite(v) : d.type === 'string' ? typeof v !== 'string' : typeof v !== 'string' && typeof v !== 'number') issues.push(`filters[${i}]: value ${JSON.stringify(v)} does not fit ${d.type} dimension ${f.dimension}`);
     if (d.type === 'string' && f.op !== 'eq' && f.op !== 'in' && f.op !== 'neq') issues.push(`filters[${i}]: only eq/in on string dimension ${f.dimension}`);
+  }
+  for (const k of sq.keyed ?? []) if (!(sq.groupBy ?? []).includes(k)) issues.push(`keyed: ${k} is not grouped`);
+  if (sq.exists) {
+    const j = ont.joins?.[sq.exists.join]; const c = ont.metrics[sq.exists.metric];
+    if (!j || !c || j.to !== m.base || j.from !== c.base) issues.push('exists: needs a join from the base of exists.metric to the base of the metric');
+    else issues.push(...validateSemanticQuery(ont, { metric: sq.exists.metric, ...(sq.exists.filters ? { filters: sq.exists.filters } : {}) }).map((x) => `exists: ${x}`));
   }
   for (const g of sq.groupBy ?? []) { const d = ont.dimensions[g]; if (!d) issues.push(`groupBy: unknown dimension "${g}"`); else if (!reach.has(g)) issues.push(`groupBy: ${g} is not reachable from metric ${sq.metric}`); else if (d.type === 'date') issues.push(`groupBy: date dimension ${g} is not supported`); }
   if (sq.time) {
@@ -74,6 +86,7 @@ export class ModelPlanner implements Planner {
       const problems = validateSemanticQuery(i.ontology, sq); if (problems.length) return bail('invalid plan: ' + problems.join('; '));
       if (sq.metric !== rules.metric) return bail('model changed the resolved metric');
       const want = rules.filters ?? []; const got = sq.filters ?? [];
+      if (JSON.stringify([rules.exists ?? null, rules.keyed ?? null]) !== JSON.stringify([sq.exists ?? null, sq.keyed ?? null])) return bail('model changed what is counted');
       if (!want.every((w) => got.some((g) => sameFilter(g, w))) || got.length !== want.length) return bail('model dropped or added filters');
       if (JSON.stringify(rules.time ?? null) !== JSON.stringify(sq.time ?? null)) return bail('model changed the resolved time range');
       this.report = { used: 'model' }; return { ...sq, filters: rules.filters ?? [], ...(rules.time ? { time: rules.time } : {}) };

@@ -22,6 +22,7 @@
  *   Everything else seen >= min-count times is a GAP ("what people ask that the data cannot answer"): listed with examples, no proposal. Unanswerable lines with another
  *     reason (a table, a column or a time column missing) are gaps grouped by what is missing. Ambiguous lines are summed per mention with the choices people made.
  */
+import { OPERATOR_WORDS } from './operators.js';
 import fs from 'node:fs';
 import type { Ontology } from './types.js';
 import { auditFileFor } from './config.js';
@@ -75,7 +76,7 @@ export async function learn(source: string | undefined, o: LearnOptions = {}): P
   // words that appear in understood questions are not unknown
   const understood = new Set(lines.filter((e) => e.status === 'ok' && !e.ignored?.length).flatMap((e) => (e.question ?? '').toLowerCase().match(/[a-z]+/g) ?? []));
   const vocab = vocabulary(ont); const vocabTokens = new Set(vocab.map((v) => v.token));   // a word that IS a word of some definition is understood on its own: only its combination was missing
-  const unknownWords = (list: string[] | undefined): string[] => words(list).filter((w) => !vocabTokens.has(w));
+  const unknownWords = (list: string[] | undefined): string[] => words(list).filter((w) => !vocabTokens.has(w) && !OPERATOR_WORDS.has(w));   // an operator is never proposed as a name
   const count = new Map<string, number>(); const examples = new Map<string, string[]>();
   for (const e of failures) for (const w of unknownWords(e.ignored)) { count.set(w, (count.get(w) ?? 0) + 1); const ex = examples.get(w) ?? []; if (!ex.includes(e.question!) && ex.length < 5) ex.push(e.question!); examples.set(w, ex); }
   const covered = new Set<string>(); const found: Array<{ input: ProposalInput; count: number; rule: string; word: string }> = []; const gaps: LearnGap[] = [];

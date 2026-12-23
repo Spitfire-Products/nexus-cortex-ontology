@@ -42,11 +42,22 @@ describe('a negation before a yes/no definition, and "no <thing>"', () => {
   });
 });
 
+describe('a row with no partner over a link', () => {
+  const loose = { departments, documents: documents.map((d) => (d['document_id'] === 7 ? { ...d, department_id: null } : d)), revisions };
+  it('is counted by a negation across the link, also when the definition declares the join', async () => {
+    for (const [q, n] of [['how many documents are not in Cartography', count((d) => d['department_id'] !== 1, loose.documents)], ['documents without a department', 1]] as const) {
+      const a = await ask(q, undefined, loose); expect(a.status, q).toBe('ok'); expect(figure(a), q).toBe(n);
+    }
+  });
+});
+
 describe('a negation that cannot be honoured for certain', () => {
   it('before a time, a number, a verb of the metric or a thing of another table: unanswerable, never ignored', async () => {
-    for (const q of ['how many documents not this year', 'documents never approved', 'how many documents not released', 'documents without a department', 'departments with no documents', 'how many documents are not laminated', 'how many documents or not']) {
+    for (const q of ['how many documents not this year', 'documents never approved', 'how many documents not released', 'departments with no documents', 'how many documents are not laminated', 'how many documents or not']) {
       const a = await ask(q); expect(a.status, q).not.toBe('ok'); expect(a.rows, q).toEqual([]);
     }
+    // 0.2.3: "without a department" is the missing LINK, and is honoured
+    const linkless = await ask('documents without a department', undefined, { departments, documents: documents.map((d) => (d['document_id'] === 7 ? { ...d, department_id: null } : d)), revisions }); expect(linkless.status).toBe('ok'); expect(figure(linkless)).toBe(1);
     const a = await ask('how many documents not this year'); expect(a.reason).toBe('negation_not_supported'); expect(a.missing!.join(' ')).toMatch(/negation "not" is not supported/); expect(a.droppedWords).toContain('not');
   });
 });

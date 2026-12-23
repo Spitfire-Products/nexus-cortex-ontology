@@ -11,14 +11,14 @@ import {
   replay,
   runEval,
   uncertify
-} from "./chunk-22EPJTEY.js";
+} from "./chunk-NBXZRP7C.js";
 import {
   acceptAll,
   formatProposals,
   formatReview,
   listProposals,
   reviewProposal
-} from "./chunk-MGB55LPU.js";
+} from "./chunk-3G5YCPJV.js";
 import {
   SetupError,
   approveDraft,
@@ -32,17 +32,17 @@ import {
   isReadOnly,
   listSources,
   removeSource
-} from "./chunk-QAAGMDYH.js";
+} from "./chunk-JZD57AFR.js";
 import {
   VERSION
-} from "./chunk-GXNOZWET.js";
+} from "./chunk-6VYYECCR.js";
 import {
   StdbHttpSource,
   formatValue,
   loadConfig,
   openEngine,
   unreviewedWarning
-} from "./chunk-JC6H4H2O.js";
+} from "./chunk-COX3TGDA.js";
 
 // src/cli.ts
 import fs from "node:fs";
@@ -72,6 +72,8 @@ Ask:
   ask <question>                nexus-ontology ask "total amount by region last month"
       options: --source <name>, --choose <mention>=<id> (answer an "ambiguous" result), --json,
                --allow-partial (answer even though words of the question were not used; off by default: such a question is unanswerable)
+               --timezone <zone> (IANA, e.g. Europe/Paris: the zone "today", "this week" and "last month" are read in; default:
+               "timezone" in the config, else the TZ variable, else the system zone)
   describe                      nexus-ontology describe                      the entities, dimensions and metrics you can ask about
   query <semantic.json>         nexus-ontology query q.json                  run a structured semantic query (JSON, not SQL)
   eval <golden.json>            nexus-ontology eval shop.golden.json         check answers against expected results
@@ -99,7 +101,7 @@ var flag = (n) => {
 };
 var flags = (n) => args.flatMap((a, i) => a === n && args[i + 1] ? [args[i + 1]] : []);
 var has = (n) => args.includes(n);
-var valued = /* @__PURE__ */ new Set(["--source", "--config", "--choose", "--db", "--oracle", "--out", "--name", "--sqlite", "--stdb", "--host", "--tables", "--by", "--note", "--kind", "--status", "--min-count"]);
+var valued = /* @__PURE__ */ new Set(["--source", "--config", "--choose", "--db", "--oracle", "--out", "--name", "--sqlite", "--stdb", "--host", "--tables", "--by", "--note", "--kind", "--status", "--min-count", "--timezone"]);
 var positional = args.slice(1).filter((a, i, all) => !a.startsWith("--") && !valued.has(all[i - 1] ?? ""));
 var usage = () => {
   console.error("(nexus-ontology --help shows every command with an example)\nusage: nexus-ontology describe | ask <question> | query <semantic.json> | eval <golden.json> | live-smoke   [--source NAME] [--config FILE] [--choose mention=id] [--allow-partial] [--json]\n       nexus-ontology certify <source> <kind>.<id> [--by name] | uncertify <source> <kind>.<id> | proposals <source> [--status pending|accepted|rejected|all] | review <source> <id> --accept|--reject [--note text] [--by name] | review <source> --accept-all --kind <kind> | learn <source> [--min-count 2] [--dry-run] | replay <source> <line|id|last> [--logged]   [--json]\n       nexus-ontology detect [dir] | connect --sqlite <file> | --stdb <database> [--host url] [--tables a,b] [--name x] [--project] [--dry-run] | approve <name> | remove <name> [--delete-draft] | sources   [--json]\nwith no config the built-in SYNTHETIC tube-shop demo is used (unless ONTOLOGY_NO_DEMO=1).");
@@ -254,8 +256,8 @@ try {
     const id = flag("--source") ?? cfg.default ?? Object.keys(cfg.sources)[0];
     const entry = id ? cfg.sources[id] : void 0;
     if (!id || !entry) throw new Error("no data source configured for introspect");
-    const { introspect, schemaFromSource } = await import("./introspect-I4TC7VSN.js");
-    const { openSource } = await import("./config-4IA32XFP.js");
+    const { introspect, schemaFromSource } = await import("./introspect-7J3QZB3N.js");
+    const { openSource } = await import("./config-GEZFQXBX.js");
     const { ontology, report } = introspect(await schemaFromSource((await openSource(entry.source)).source), { name: flag("--name") ?? flag("--source") ?? "draft" });
     const out = flag("--out");
     if (out) fs.writeFileSync(out, JSON.stringify(ontology, null, 2) + "\n");
@@ -282,7 +284,7 @@ REVIEW NOTES:
       console.log(has("--json") ? JSON.stringify(a, null, 2) : show(a));
       process.exitCode = 1;
     } else {
-      const engine = await openEngine(flag("--source"), cfg);
+      const engine = await openEngine(flag("--source"), cfg, flag("--timezone") ? { timezone: flag("--timezone") } : {});
       if (cmd === "describe") console.log(JSON.stringify(await engine.describe(), null, 2));
       else if (cmd === "ask") {
         const q = positional.join(" ");

@@ -66,17 +66,30 @@ export interface Ontology {
 
 // ───────────── semantic query (what planners produce) ─────────────
 /** `neq` (0.2.1): the value is none of these, a row with no value counts. `empty` (0.2.1): the column has no value. `present` (0.2.2): it has one. All three are applied in code. */
-export type FilterOp = 'eq' | 'in' | 'gt' | 'gte' | 'lt' | 'lte' | 'neq' | 'empty' | 'present';
-export interface SemanticFilter { dimension: string; op: FilterOp; value: unknown; /** human text of how it was understood */ note?: string; }
-export interface TimeRange { dimension?: string; /** inclusive start, YYYY-MM-DD */ from: string; /** inclusive end, YYYY-MM-DD */ to: string; kind: string; label: string; }
-export interface SemanticQuery { metric: string; filters?: SemanticFilter[]; groupBy?: string[]; time?: TimeRange; orderBy?: 'value_desc' | 'value_asc' | 'group'; limit?: number; }
+/** 0.2.3: `any` = at least one of the filters in `value` holds (an "or"); `linked` / `unlinked` = the counted row has / has not a row over the join `join`. For these three `dimension` is "". */
+export type FilterOp = 'eq' | 'in' | 'gt' | 'gte' | 'lt' | 'lte' | 'neq' | 'empty' | 'present' | 'any' | 'linked' | 'unlinked';
+export interface SemanticFilter { dimension: string; op: FilterOp; value: unknown; /** the join of a `linked` / `unlinked` filter */ join?: string; /** human text of how it was understood */ note?: string; }
+export interface TimeRange { dimension?: string; /** inclusive start, YYYY-MM-DD */ from: string; /** inclusive end, YYYY-MM-DD */ to: string; kind: string; label: string; /** 0.2.3: the time zone whose days `from` / `to` are */ zone?: string; }
+export interface SemanticQuery { metric: string; filters?: SemanticFilter[]; groupBy?: string[]; time?: TimeRange; orderBy?: 'value_desc' | 'value_asc' | 'group'; limit?: number;
+  /** 0.2.3: group these dimensions by their entity's KEY (two different things with one name are two groups) */ keyed?: string[];
+  /** 0.2.3: count only the rows of `metric` that have at least one row of `exists.metric` (of a table that joins to it) passing `exists.filters` */ exists?: { join: string; metric: string; filters?: SemanticFilter[] };
+}
 
 // ───────────── plan ─────────────
 export interface FetchStep { kind: 'fetch'; entity: string; table: string; columns: string[]; where: WhereClause[]; limit: number; sql: string;
-  /** 0.2.1: conditions applied in code after the fetch (`neq`: drop rows holding one of the values; `empty`: keep rows with no value; `present`: keep rows with one) */ local?: Array<{ col: string; op: 'neq' | 'empty' | 'present'; values: unknown[] }>; }
-export interface JoinStep { kind: 'join'; join: string; from: string; to: string; on: JoinOn[]; asof?: JoinDef['asof']; text: string; reportUnmatched: boolean; }
-export interface AggStep { kind: 'aggregate'; agg: Agg; expr?: Expr; groupBy: string[]; text: string; }
-export type PlanStep = FetchStep | JoinStep | AggStep;
+  }
+/** a condition applied in code to the joined rows; columns are written `entity.column` */
+export type RowTest =
+  | { col: string; op: 'eq' | 'in' | 'neq' | 'empty' | 'present' | 'gt' | 'gte' | 'lt' | 'lte'; values: unknown[] }
+  | { col: string; op: 'days'; values: [string, string]; zone: string }
+  | { op: 'any'; tests: RowTest[] };
+export interface JoinStep { kind: 'join'; join: string; from: string; to: string; on: JoinOn[]; asof?: JoinDef['asof']; text: string; reportUnmatched: boolean; /** 0.2.3: a row with no partner is kept (with no values from the joined table) */ outer?: boolean; }
+/** 0.2.3: the conditions of the joined rows (after every join) */
+export interface TestStep { kind: 'test'; tests: RowTest[]; }
+/** 0.2.3: keep the rows whose key appears among the rows of `plan` (a count over a table that joins to this one) */
+export interface ExistsStep { kind: 'exists'; key: string; refer: string; plan: ExecutionPlan; }
+export interface AggStep { kind: 'aggregate'; agg: Agg; expr?: Expr; groupBy: string[]; text: string; /** 0.2.3: for a keyed group, the `entity.column` of the key, per grouped dimension */ keys?: Record<string, string>; }
+export type PlanStep = FetchStep | JoinStep | TestStep | ExistsStep | AggStep;
 export interface ExecutionPlan { metric: string; base: string; steps: PlanStep[]; explain: string[]; }
 
 // ───────────── answer ─────────────
@@ -94,14 +107,14 @@ export interface Answer {
   question?: string;
   columns: Array<{ name: string; unit?: string }>; rows: Row[]; units: Record<string, string>;
   explain: string[]; definitionsUsed: DefinitionUsed[];
-  interpretedTime?: { from: string; to: string; kind: string; label?: string };
+  interpretedTime?: { from: string; to: string; kind: string; label?: string; /** 0.2.3 */ zone?: string };
   interpretation: string[]; summary: string; warnings: string[];
   clarifications?: Clarification[]; missing?: string[]; reason?: string; semanticQuery?: SemanticQuery;
   /** true when the source's ontology is an auto-drafted one nobody has approved yet (config entry `reviewed: false`); `warnings` then carries the fixed sentence. Absent for every other source. */
   unreviewed?: true;
   /** true when words of the question were not used by any definition (they may have been a filter): the figure answers the question WITHOUT them. `ignored` lists them; `warnings` says so. */
   partial?: true; ignored?: string[];
-  /** 0.2.1: the words of the question nothing used. Present on a `status: 'unanswerable'` answer that carries NO figure because of them (reason `dropped_words`, `unknown_value` or `negation_not_supported`); `allowPartial` answers anyway (then `partial` / `ignored`). */
+  /** 0.2.1: the words of the question nothing used. Present on a `status: 'unanswerable'` answer that carries NO figure because of them (reason `dropped_words`, `unknown_value`, `negation_not_supported`, or since 0.2.3 `operator_not_supported` / `subject_not_supported`); `allowPartial` answers anyway (then `partial` / `ignored`). */
   droppedWords?: string[];
   /** joins this answer used that the draft PROPOSED and nobody confirmed (`unreviewed: true` on the join); the sentence is in `warnings` */
   unreviewedJoins?: string[];

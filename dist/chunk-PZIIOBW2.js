@@ -2,7 +2,7 @@ import {
   PROPOSAL_KINDS,
   listProposals,
   propose
-} from "./chunk-MGB55LPU.js";
+} from "./chunk-3G5YCPJV.js";
 import {
   SetupError,
   approveDraft,
@@ -14,15 +14,15 @@ import {
   formatRemove,
   isReadOnly,
   removeSource
-} from "./chunk-QAAGMDYH.js";
+} from "./chunk-JZD57AFR.js";
 import {
   VERSION
-} from "./chunk-GXNOZWET.js";
+} from "./chunk-6VYYECCR.js";
 import {
   loadConfig,
   openEngine,
   pickSource
-} from "./chunk-JC6H4H2O.js";
+} from "./chunk-COX3TGDA.js";
 
 // src/mcp.ts
 import fs from "node:fs";
@@ -30,7 +30,13 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 var json = (v) => ({ content: [{ type: "text", text: typeof v === "string" ? v : JSON.stringify(v, null, 2) }] });
 var fail = (e) => ({ isError: true, content: [{ type: "text", text: e instanceof SetupError ? `${e.message}` : `Failed: ${e?.message ?? String(e)}` }] });
-var filterSchema = z.object({ dimension: z.string(), op: z.enum(["eq", "in", "gt", "gte", "lt", "lte", "neq", "empty", "present"]), value: z.unknown() });
+var filterSchema = z.object({
+  dimension: z.string(),
+  op: z.enum(["eq", "in", "gt", "gte", "lt", "lte", "neq", "empty", "present", "any", "linked", "unlinked"]),
+  value: z.unknown(),
+  /** 0.2.3: the join of `linked` / `unlinked` */
+  join: z.string().optional()
+});
 var timeSchema = z.object({ from: z.string(), to: z.string(), kind: z.string().default("explicit"), label: z.string().default("explicit range") });
 function noSource(readOnly) {
   return {
@@ -107,7 +113,7 @@ function createOntologyMCP(cfg, open, opts = {}) {
   });
   server.registerTool("data_sql", {
     description: "Run a structured query when you already know the exact metric and dimension names (from data_describe): a SemanticQuery in JSON, NOT SQL: {metric, filters:[{dimension,op,value}], groupBy:[dimension], time:{from,to}, orderBy, limit}. Validated against the ontology; read-only. For a plain-language question use data_query.",
-    inputSchema: { semantic_query: z.object({ metric: z.string(), filters: z.array(filterSchema).optional(), groupBy: z.array(z.string()).optional(), time: timeSchema.optional(), orderBy: z.enum(["value_desc", "value_asc", "group"]).optional(), limit: z.number().int().optional() }), source: z.string().optional() }
+    inputSchema: { semantic_query: z.object({ metric: z.string(), filters: z.array(filterSchema).optional(), groupBy: z.array(z.string()).optional(), time: timeSchema.optional(), orderBy: z.enum(["value_desc", "value_asc", "group"]).optional(), limit: z.number().int().optional(), keyed: z.array(z.string()).optional(), exists: z.object({ join: z.string(), metric: z.string(), filters: z.array(filterSchema).optional() }).optional() }), source: z.string().optional() }
   }, async ({ semantic_query, source }) => {
     try {
       if (noSources()) return json(noSource(readOnly));
@@ -206,4 +212,4 @@ function createOntologyMCP(cfg, open, opts = {}) {
 export {
   createOntologyMCP
 };
-//# sourceMappingURL=chunk-MYQCR546.js.map
+//# sourceMappingURL=chunk-PZIIOBW2.js.map

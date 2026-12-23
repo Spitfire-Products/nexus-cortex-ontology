@@ -58,8 +58,10 @@ describe.runIf(sqlite)('rows 17 / 31: "how much" sums the quantity column, "wher
   });
   it('"How many stock items are 304 tube?" and "how many stock items" keep counting ROWS (regression guard)', async () => {
     const a = await ask('How many stock items are 304 tube?', { name: 'hm' }); expect(a.status).toBe('ok'); expect(a.semanticQuery?.metric).toBe('stock_count'); expect(a.rows[0]!['stock_count']).toBe(3);
-    const all = await ask('how many stock items are there', { name: 'hm' }); expect(all.semanticQuery?.metric).toBe('stock_count'); expect(all.rows[0]!['stock_count']).toBe(4);
-    const where = await ask('how many stock items where', { name: 'hm' }); expect(where.status).toBe('unanswerable'); expect(where.droppedWords).toEqual(['where']); expect(where.semanticQuery).toBeUndefined();   // 0.2.1: only "how much … where" groups; here the word cannot be honoured
+    // 0.2.3: a column named "item" no longer makes "stock items" mean "stock rows" (say "how many stock", or give the entity the synonym "stock item")
+    const noun = await ask('how many stock items are there', { name: 'hm' }); expect(noun.status).toBe('unanswerable'); expect(noun.droppedWords).toEqual(['items']);
+    const all = await ask('how many stock are there', { name: 'hm' }); expect(all.semanticQuery?.metric).toBe('stock_count'); expect(all.rows[0]!['stock_count']).toBe(4);
+    const where = await ask('how many stock where', { name: 'hm' }); expect(where.status).toBe('unanswerable'); expect(where.droppedWords).toEqual(['where']); expect(where.semanticQuery).toBeUndefined();   // 0.2.1: only "how much … where" groups; here the word cannot be honoured
   });
   it('zero or several quantity-like columns: status ambiguous, listing the candidates; a choice answers', async () => {
     const mk = async (cols: Record<string, unknown>) => { const src = new MemorySource({ items: [{ id: 1, name: 'bolt', location: 'A', ...cols }, { id: 2, name: 'nut', location: 'B', ...cols }] }); const { ontology } = introspect(await schemaFromSource(src), { name: 'x' }); return new OntologyEngine({ ontology, source: src }); };

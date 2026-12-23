@@ -8,7 +8,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AnswerSources, ExecutionPlan, Ontology, SemanticQuery, Trust } from './types.js';
+import type { AnswerSources, ExecutionPlan, Ontology, SemanticFilter, SemanticQuery, Trust } from './types.js';
+import { allSteps } from './compiler.js';
 import { DEF_KINDS, trustOf, type DefKind } from './trust.js';
 
 /** JSON with sorted keys and no whitespace; `undefined` members and `undefined` array entries are dropped / nulled exactly as JSON.stringify does. Stable across runs and key order. */
@@ -58,18 +59,19 @@ export function definitionsOfPlan(ont: Ontology, plan: ExecutionPlan, sq: Semant
   const out: AnswerSources['definitions'] = []; const seen = new Set<string>();
   const add = (kind: DefKind, id: string): void => { const k = `${kind}:${id}`; if (seen.has(k)) return; seen.add(k); out.push({ kind, id, trust: trustOf(ont, kind, id, fallback) }); };
   const m = ont.metrics[sq.metric]!;
-  for (const s of plan.steps) if (s.kind === 'fetch') add('entity', s.entity);
-  add('metric', sq.metric);
-  const dims = [...(sq.filters ?? []).map((f) => f.dimension), ...(sq.groupBy ?? []), ...(m.where ?? []).map((w) => w.dimension), ...(sq.time && m.time ? [sq.time.dimension && m.timeCandidates?.includes(sq.time.dimension) ? sq.time.dimension : m.time] : [])];
-  const joinsUsed = plan.steps.filter((s) => s.kind === 'join').map((s) => (s as { join: string }).join);
+  for (const s of allSteps(plan)) if (s.kind === 'fetch') add('entity', s.entity);
+  add('metric', sq.metric); if (sq.exists) add('metric', sq.exists.metric);
+  const conditions = (list: SemanticFilter[] = []): string[] => list.flatMap((f) => (f.op === 'any' ? conditions(f.value as SemanticFilter[]) : f.dimension ? [f.dimension] : []));
+  const dims = [...conditions(sq.filters), ...conditions(sq.exists?.filters), ...(sq.exists ? (ont.metrics[sq.exists.metric]!.where ?? []).map((w) => w.dimension) : []), ...(sq.groupBy ?? []), ...(m.where ?? []).map((w) => w.dimension), ...(sq.time && m.time ? [sq.time.dimension && m.timeCandidates?.includes(sq.time.dimension) ? sq.time.dimension : m.time] : [])];
+  const joinsUsed = [...new Set([...allSteps(plan).filter((s) => s.kind === 'join').map((s) => (s as { join: string }).join), ...(sq.exists ? [sq.exists.join] : [])])];
   for (const jn of joinsUsed) for (const o of ont.joins![jn]!.on) if (o.normalize) dims.push(o.normalize);
   for (const d of dims) if (ont.dimensions[d]) add('dimension', d);
   for (const jn of joinsUsed) add('join', jn);
   return out;
 }
 export function sourcesOfPlan(ont: Ontology, plan: ExecutionPlan, sq: SemanticQuery, fallback: Trust): AnswerSources {
-  const fetches = plan.steps.filter((s) => s.kind === 'fetch') as FetchLike[];
-  return { ...tablesColumns(fetches), joins: plan.steps.filter((s) => s.kind === 'join').map((s) => (s as { join: string }).join), definitions: definitionsOfPlan(ont, plan, sq, fallback), ontologyRevision: ontologyRevision(ont), ontologyHash: ontologyHash(ont) };
+  const fetches = allSteps(plan).filter((s) => s.kind === 'fetch') as unknown as FetchLike[];
+  return { ...tablesColumns(fetches), joins: [...new Set([...allSteps(plan).filter((s) => s.kind === 'join').map((s) => (s as { join: string }).join), ...(sq.exists ? [sq.exists.join] : [])])], definitions: definitionsOfPlan(ont, plan, sq, fallback), ontologyRevision: ontologyRevision(ont), ontologyHash: ontologyHash(ont) };
 }
 /** For an answer with no executed plan (ambiguous, refused, unanswerable, a failure part-way): what the fetch guard actually saw, no definitions. */
 export function sourcesOfLog(ont: Ontology, log: readonly FetchLike[]): AnswerSources {

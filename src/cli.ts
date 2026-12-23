@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Spitfire-Commercial
 // Copyright (c) 2025-2026 Spitfire Products. See LICENSE and LICENSE-COMMERCIAL.md.
-/** nexus-ontology describe | ask <q> | query <semantic.json> | eval <golden.json> | introspect [--out draft.json] | live-smoke   (--source NAME, --config FILE, --choose mention=id, --allow-partial, --json)
+/** nexus-ontology describe | ask <q> | query <semantic.json> | eval <golden.json> | introspect [--out draft.json] | live-smoke   (--source NAME, --config FILE, --choose mention=id, --allow-partial, --timezone ZONE, --json)
  *  setup: detect [dir] | connect --sqlite <file> | --stdb <database> [--host url] [--tables a,b] [--name x] [--project] [--dry-run] | approve <name> | remove <name> [--delete-draft] | sources   (ONTOLOGY_READONLY=1 refuses connect/approve/remove) */
 import fs from 'node:fs';
 import type { Answer } from './types.js';
@@ -26,7 +26,7 @@ if (cmd === undefined || args.includes('--help') || args.includes('-h') || cmd =
 const flag = (n: string): string | undefined => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
 const flags = (n: string): string[] => args.flatMap((a, i) => (a === n && args[i + 1] ? [args[i + 1]!] : []));
 const has = (n: string): boolean => args.includes(n);
-const valued = new Set(['--source', '--config', '--choose', '--db', '--oracle', '--out', '--name', '--sqlite', '--stdb', '--host', '--tables', '--by', '--note', '--kind', '--status', '--min-count']);
+const valued = new Set(['--source', '--config', '--choose', '--db', '--oracle', '--out', '--name', '--sqlite', '--stdb', '--host', '--tables', '--by', '--note', '--kind', '--status', '--min-count', '--timezone']);
 const positional = args.slice(1).filter((a, i, all) => !a.startsWith('--') && !valued.has(all[i - 1] ?? ''));
 const usage = (): never => { console.error('(nexus-ontology --help shows every command with an example)\nusage: nexus-ontology describe | ask <question> | query <semantic.json> | eval <golden.json> | live-smoke   [--source NAME] [--config FILE] [--choose mention=id] [--allow-partial] [--json]\n       nexus-ontology certify <source> <kind>.<id> [--by name] | uncertify <source> <kind>.<id> | proposals <source> [--status pending|accepted|rejected|all] | review <source> <id> --accept|--reject [--note text] [--by name] | review <source> --accept-all --kind <kind> | learn <source> [--min-count 2] [--dry-run] | replay <source> <line|id|last> [--logged]   [--json]\n       nexus-ontology detect [dir] | connect --sqlite <file> | --stdb <database> [--host url] [--tables a,b] [--name x] [--project] [--dry-run] | approve <name> | remove <name> [--delete-draft] | sources   [--json]\nwith no config the built-in SYNTHETIC tube-shop demo is used (unless ONTOLOGY_NO_DEMO=1).'); return process.exit(2); };
 
@@ -112,7 +112,7 @@ try {
         summary: 'No data source is connected yet. Find candidates with: nexus-ontology detect [dir]   and connect one with: nexus-ontology connect --sqlite <file> | --stdb <database>   (from the harness: cortex ontology detect, cortex ontology connect …; or ask the agent to set it up).' };
       console.log(has('--json') ? JSON.stringify(a, null, 2) : show(a as Parameters<typeof show>[0])); process.exitCode = 1;
     } else {
-    const engine = await openEngine(flag('--source'), cfg);
+    const engine = await openEngine(flag('--source'), cfg, flag('--timezone') ? { timezone: flag('--timezone')! } : {});
     if (cmd === 'describe') console.log(JSON.stringify(await engine.describe(), null, 2));
     else if (cmd === 'ask') {
       const q = positional.join(' '); if (!q) usage(); const choices = Object.fromEntries(flags('--choose').map((c) => { const i = c.lastIndexOf('='); return [c.slice(0, i), c.slice(i + 1)]; }));

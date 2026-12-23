@@ -2,6 +2,28 @@
 
 Releases before 0.2.0 were described in the git log of the monorepo and in the harness's changelogs; this file starts with 0.2.0.
 
+## 0.2.3
+
+**Behaviour changes: more questions are refused, and some `ok` figures are different.** 0.2.2 could answer `ok` while reading a word as something else ("or" as "and", a "by X" that was swallowed, "today" as the UTC day, a count of one table for a question about another, the total of a column for "how many ... with X"). Ontology files and configs of 0.1.x / 0.2.x load unchanged.
+
+- **Operator words are never ignored.** `or either neither nor both and except excluding only just within during over under above below between at least at most more than less than fewer than other than as of this next top bottom first last latest newest oldest each every per by average mean median total sum percent percentage share ratio versus vs compared since until till before after today yesterday tomorrow` are done at the place they stand, or the answer is `unanswerable` with reason `operator_not_supported`, naming the word. `only`, `just`, `within` and `during` are no longer filler. `allowPartial` does not turn an unsupported operator into a figure (it still answers past a dropped WORD).
+- **"or" is a real or** between values, yes/no and "no X" / "with X" conditions and a definition's own condition; where it can be read two ways (beside another condition, mixed with "and", with a period) it is refused. It is never read as "and".
+- **The thing asked about is what is counted.** "how many departments ..." is not answered with a number of documents. A condition on a linked table ("departments with documents in force") counts the departments that have at least one such row, and the answer says so; otherwise `subject_not_supported`.
+- **Days, weeks and months are read in a time zone**: `timezone` (IANA) on a source or on the config, `--timezone`, the engine option `timezone`, else the `TZ` variable, else the system zone. The answer says which zone and which range when the zone is not UTC or the period is a day or a week.
+- **"by X" / "per X" / "for each X" group by X** (by the key, labelled with the name, so two rows of the same name stay apart) or are refused. Rows with no value form their own group.
+- **A negation across a link counts the rows with no link** ("not in X", "without a department"), also when the definition declares the join.
+- **"how many <things> with <number column>"** counts the rows where it is greater than 0 and says so. A total or an average is given only when the question asks for one (total, sum, average, how much).
+- **A shared column name is not a link.** A value that only an unrelated table holds is "no such value" (`unknown_value`), not 0. A column called `item` no longer makes "stock items" mean "stock rows".
+- A count that is 0 only because of the definition's own conditions is `unanswerable` (`outside_definition`) when the question named a code.
+
+### Notes
+- `SemanticQuery` (`data_sql`) has new, optional parts: filter ops `any` (a list of filters: at least one holds), `linked` / `unlinked` (with `join`), `keyed` and `exists`.
+- `learn` never proposes an operator word as a synonym or a value alias.
+- A metric whose phrase is split by a negation or a grouping word is not matched ("parcels without sealed" is not "sealed parcels").
+- Two values of one column after two separate cues joined by "and" are refused: name them in one list ("A or B").
+- Refused and not yet built: top / bottom / first / latest, median, percentages, shares and ratios, comparisons of periods, before / after / until, tomorrow / next ..., a condition on a count ("more than 3 documents").
+- The drafting code did not change: drafts are not re-drafted.
+
 ## 0.2.2
 
 fix: a negation on a yes/no column that is not named like a flag answered ok 0 in 0.2.1 ("orders without a gift" was read as "gift is empty").

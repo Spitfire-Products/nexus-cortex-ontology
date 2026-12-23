@@ -70,5 +70,27 @@ export function parseTime(q: string, cfg: TimeCfg | undefined, now: Date): TimeM
   if ((m = /\b(?:in|during|for)\s+((?:19|20)\d{2})\b/.exec(q))) { const y = Number(m[1]); return { matched: m[0], range: { from: ymd(y, 0, 1), to: ymd(y, 12, 0), kind: 'calendar_year', label: `calendar year ${y}` } }; }
   return undefined;
 }
+// ───────────── time zones (0.2.3) ─────────────
+/** is this a zone name `Intl` knows? */
+export function isZone(z: string): boolean { try { new Intl.DateTimeFormat('en-US', { timeZone: z }); return true; } catch { return false; } }
+/** the zone when none is configured: the TZ environment variable, else the system's */
+export function defaultZone(env: Record<string, string | undefined> = process.env): string { const tz = env['TZ']; return tz && isZone(tz) ? tz : Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; }
+export const isUtc = (z: string): boolean => /^(etc\/)?(utc|uct|gmt|universal|zulu)$/i.test(z);
+const formats = new Map<string, Intl.DateTimeFormat>();
+/** the wall clock of `zone` at the instant `at`, as a Date whose UTC fields read like that clock */
+export function wallClock(at: Date, zone: string): Date {
+  if (isUtc(zone)) return at;
+  let f = formats.get(zone); if (!f) formats.set(zone, (f = new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })));
+  const p = Object.fromEntries(f.formatToParts(at).map((x) => [x.type, x.value])) as Record<string, string>;
+  return new Date(Date.UTC(Number(p['year']), Number(p['month']) - 1, Number(p['day']), Number(p['hour']), Number(p['minute']), Number(p['second'])));
+}
+/** the calendar day in `zone` of a stored value: a plain date is that day; a date-time is an instant (no zone written = UTC); a number is epoch milliseconds */
+export function localDay(v: unknown, zone: string): string | undefined {
+  if (v === null || v === undefined || v === '') return undefined;
+  if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
+  const ms = typeof v === 'number' ? v : v instanceof Date ? v.getTime() : Date.parse(typeof v === 'string' && !/(z|[+-]\d{2}:?\d{2})$/i.test(v) ? `${v.replace(' ', 'T')}Z` : String(v));
+  return Number.isNaN(ms) ? undefined : isoDate(wallClock(new Date(ms), zone));
+}
+
 /** half-open upper bound (next day) for a compare on a timestamp column */
 export const exclusiveEnd = (r: TimeRange): string => addDaysIso(r.to, 1);

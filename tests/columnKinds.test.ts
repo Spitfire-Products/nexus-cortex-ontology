@@ -87,7 +87,8 @@ describe('"no <dimension>" is an empty column, "not <value>" is every other valu
 describe('where nobody can tell, no figure', () => {
   it('a number that is never empty, or holds 0 beside empty, has no "no X"; one that is empty and never 0 has', async () => {
     const e = engine();
-    await cannot(e, 'jobs without colours', /job\.colours holds numbers, and 0 may mean none/); await cannot(e, 'jobs with colours'); await cannot(e, 'jobs without a discount', /0 may mean none/);
+    await cannot(e, 'jobs without colours', /job\.colours holds numbers, and 0 may mean none/); await cannot(e, 'jobs without a discount', /0 may mean none/);
+    await is(e, 'jobs with colours', n((r) => (r['colours'] as number) > 0), /job\.colours is greater than 0/);   // 0.2.3: having some = above 0
     await is(e, 'jobs without a deposit', n((r) => r['deposit'] === null), /job\.deposit is empty/);
     expect((await e.ask('jobs without colours')).reason).toBe('negation_not_supported');
   });

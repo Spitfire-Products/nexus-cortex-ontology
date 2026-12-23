@@ -17,8 +17,9 @@ const noFigure = (a: { rows: unknown[]; columns: unknown[]; summary: string; sta
 describe('a word nothing used: no figure', () => {
   it('an unknown column ("average reading time") names the words and is not the plain total', async () => {
     const a = await register().ask('what is the average reading time of documents'); noFigure(a);
-    expect(a.reason).toBe('dropped_words'); expect(a.droppedWords).toEqual(['average', 'reading', 'time']); expect(a.partial).toBe(true); expect(a.ignored).toEqual(a.droppedWords);
-    expect(a.summary).toMatch(/no definition for "average", "reading", "time"/); expect(a.semanticQuery).toBeUndefined(); expect(a.sources!.tables).toEqual([]); expect(a.trust).toBeUndefined();
+    // 0.2.3: "average" is an operator, so it is the reason
+    expect(a.reason).toBe('operator_not_supported'); expect(a.droppedWords).toEqual(['average', 'reading', 'time']); expect(a.partial).toBe(true); expect(a.ignored).toEqual(a.droppedWords);
+    expect(a.summary).toMatch(/"average" is not supported.*Not used: average, reading, time\./); expect(a.semanticQuery).toBeUndefined(); expect(a.sources!.tables).toEqual([]); expect(a.trust).toBeUndefined();
   });
   it('allowPartial gives the old answer: the figure, partial, ignored and the PARTIAL warning', async () => {
     const e = register(); noFigure(await e.ask('how many documents were laminated'));
@@ -69,8 +70,9 @@ describe('unknown values are named, and the words before a value say where to lo
     const a = await register().ask('documents approved by Mara Quill or Vera Nobody'); noFigure(a); expect(a.droppedWords).toEqual(expect.arrayContaining(['vera', 'nobody']));
     const two = await register().ask('documents approved by Mara Quill or Tom Reed'); expect(figure(two)).toBe(count((d) => d['approved_by'] !== null));
   });
-  it('"or" across two different definitions is not read as "and"', async () => {
-    const a = await register().ask('documents in Cartography or approved by Tom Reed'); noFigure(a); expect(a.droppedWords).toContain('or'); expect(a.missing!.join(' ')).toMatch(/"or" between two different definitions/);
+  it('"or" across two different definitions is a real "or" (0.2.3: the union of the rows), never an "and"; mixed with another condition it is refused', async () => {
+    const a = await register().ask('documents in Cartography or approved by Tom Reed'); expect(a.status).toBe('ok'); expect(figure(a)).toBe(count((d) => d['department_id'] === 1 || d['approved_by'] === 'Tom Reed'));
+    const b = await register().ask('documents in Cartography or approved by Tom Reed with no owner'); noFigure(b); expect(b.reason).toBe('operator_not_supported'); expect(b.droppedWords).toContain('or');
   });
   it('"exactly" takes whole values only', async () => {
     const e = register(); expect(figure(await e.ask('documents approved by Mara'))).toBe(count((d) => d['approved_by'] === 'Mara Quill'));

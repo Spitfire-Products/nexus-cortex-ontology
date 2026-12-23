@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Spitfire-Commercial
 // Copyright (c) 2025-2026 Spitfire Products. See LICENSE and LICENSE-COMMERCIAL.md.
 /** The query path: resolve -> plan -> compile+validate -> execute -> answer. Every step is code except the optional ModelPlanner call. */
-import type { Answer, AnswerSources, Clarification, DataSource, DefinitionUsed, Ontology, Row, SemanticQuery, Trust } from './types.js';
+import type { Answer, AnswerSources, Clarification, DataSource, DefinitionUsed, Ontology, Row, SemanticFilter, SemanticQuery, Trust } from './types.js';
 import { GuardedSource } from './source.js';
 import { Linker } from './linker.js';
 import { resolve, type Resolution } from './resolver.js';
 import { RulePlanner, validateSemanticQuery, type Planner } from './planner.js';
-import { PlanRefusal, compile, validatePlan } from './compiler.js';
+import { PlanRefusal, allSteps, compile, validatePlan } from './compiler.js';
+import { defaultZone, isUtc, isZone } from './time.js';
 import { execute } from './executor.js';
 import { metricText } from './ontology.js';
 import { unreviewedWarning } from './util.js';
 import { appendJsonl, canonicalJson, ontologyHash, ontologyRevision, resultHashOf, sha256, sourcesOfLog, sourcesOfPlan } from './lineage.js';
 import { defaultTrust, lowestTrust, trustOf } from './trust.js';
 
-export interface EngineOptions { ontology: Ontology; source: DataSource; planner?: Planner; now?: Date | (() => Date); /** JSONL audit trail (question, statements, row count) */ auditFile?: string;
+export interface EngineOptions { ontology: Ontology; source: DataSource; planner?: Planner; now?: Date | (() => Date); /** 0.2.3: the IANA time zone whose days "today", "this month" … mean (default: the TZ environment variable, else the system's) */ timezone?: string; /** JSONL audit trail (question, statements, row count) */ auditFile?: string;
   /** the source's ontology is an unapproved auto-draft: every answer (and describe) carries the unreviewed warning. Absent = behaves exactly as before. */
   unreviewed?: { source: string };
   /** sentences added to the `warnings` of EVERY answer (and of describe()); a warning, never a change of status. Example: "definitions were drafted by 0.1.0 …" for an approved draft that predates the package. */
@@ -48,8 +49,8 @@ export function formatValue(v: number | null, unit?: string): string {
 
 /** the answer of a question with words nothing used: no figure, the words, and what is closest to them */
 function droppedAnswer(r: Resolution): Pick<Answer, 'status' | 'reason' | 'missing' | 'droppedWords' | 'partial' | 'ignored' | 'summary'> {
-  const problems = r.problems ?? [];
-  const reason = problems.some((p) => p.kind === 'value') ? 'unknown_value' : problems.some((p) => p.kind === 'negation') ? 'negation_not_supported' : 'dropped_words';
+  const problems = r.problems ?? []; const has = (k: string): boolean => problems.some((p) => p.kind === k);
+  const reason = has('value') ? 'unknown_value' : has('operator') || has('or') ? 'operator_not_supported' : has('negation') ? 'negation_not_supported' : has('subject') ? 'subject_not_supported' : 'dropped_words';
   const missing = problems.length ? problems.map((p) => p.message) : [`a definition for ${r.ignored.map((w) => `"${w}"`).join(', ')}`];
   const summary = `Cannot answer: ${problems.length ? problems.map((p) => p.message).join('; ') : `no definition for ${r.ignored.map((w) => `"${w}"`).join(', ')}`}. Not used: ${r.ignored.join(', ')}. No figure is given, because it would answer a different question.${r.suggestions?.length ? ' ' + r.suggestions.join(' ') : ''}`;
   return { status: 'unanswerable', reason, missing, droppedWords: [...r.ignored], partial: true, ignored: [...r.ignored], summary };
@@ -60,8 +61,11 @@ export class OntologyEngine {
   /** 0.2.0: the revision and the content hash of the definitions this engine answers from */ readonly revision: number; readonly hash: string;
   /** 0.2.0: what a definition with no `trust` mark counts as here: draft in an unapproved source, reviewed otherwise */ readonly fallbackTrust: Trust;
   private readonly planner: Planner; private ready: Promise<void> | undefined; private pendingOnce: string[];
+  /** 0.2.3: the time zone day, week and month words are read in */ readonly zone: string;
   constructor(private readonly o: EngineOptions) {
     this.pendingOnce = [...(o.onceNotices ?? [])];
+    if (o.timezone !== undefined && !isZone(o.timezone)) throw new Error(`unknown time zone "${o.timezone}" (use an IANA name such as Europe/Paris, or UTC)`);
+    this.zone = o.timezone ?? defaultZone();
     this.revision = ontologyRevision(o.ontology); this.hash = ontologyHash(o.ontology); this.fallbackTrust = defaultTrust(!!o.unreviewed);
     this.ontology = o.ontology; this.guarded = new GuardedSource(o.source, o.ontology); this.linker = new Linker(o.ontology); this.planner = o.planner ?? new RulePlanner();
   }
@@ -117,7 +121,7 @@ export class OntologyEngine {
   async ask(question: string, opts: { choices?: Record<string, string>; allowPartial?: boolean } = {}): Promise<Answer> {
     const before = this.guarded.log.length; const cx = { ...(opts.choices ? { choices: opts.choices } : {}), ...(opts.allowPartial ? { allowPartial: true } : {}), kind: 'ask' as const };
     try { await this.init(); } catch (e) { return this.record(question, { ...empty(), status: 'refused', question, reason: 'source_error', summary: `Could not read the data source: ${(e as Error).message}` }, before, cx); }
-    const read = (): Resolution => resolve(question, this.ontology, this.linker, { now: this.now(), defaultTrust: this.fallbackTrust, ...(opts.choices ? { choices: opts.choices } : {}) });
+    const read = (): Resolution => resolve(question, this.ontology, this.linker, { now: this.now(), zone: this.zone, defaultTrust: this.fallbackTrust, ...(opts.choices ? { choices: opts.choices } : {}) });
     // 0.2.2: "with X" / "no X" depend on what the column holds: ask the source for the columns the question named (once each), then read the question again
     this.linker.forget(true);
     let r = read(); for (let i = 0; i < 3 && r.need?.length; i++) { await this.linker.classify(this.guarded, r.need); r = read(); }
@@ -126,7 +130,8 @@ export class OntologyEngine {
     if (r.status === 'ambiguous') return this.record(question, { ...base, status: 'ambiguous', reason: r.reason ?? 'ambiguous', clarifications: r.clarifications, summary: r.clarifications.map((c) => `${c.question} ${c.interpretations.map((i) => `[${i.id}] ${i.label}`).join(' | ')}`).join(' ') }, before, cx);
     if (r.status === 'unanswerable') return this.record(question, { ...base, status: 'unanswerable', reason: r.reason ?? 'unanswerable', missing: r.missing, ...(r.reason === 'no_metric' && r.ignored.length ? { unmatchedWords: r.ignored } : {}), summary: `Cannot answer: missing ${r.missing.join('; ')}.${r.interpretation[0] ? ' ' + r.interpretation[0] : ''}` }, before, cx);
     // 0.2.1: a figure that answers a different question is worse than none: every word must have been used
-    if (r.ignored.length && !opts.allowPartial) return this.record(question, { ...base, ...droppedAnswer(r) }, before, cx);
+    // `allowPartial` is about words that were not used; an operator, a negation or a subject that cannot be honoured never yields a figure
+    if (r.ignored.length && (!opts.allowPartial || r.problems?.some((p) => p.kind !== 'value'))) return this.record(question, { ...base, ...droppedAnswer(r) }, before, cx);
     let sq: SemanticQuery; try { sq = await this.planner.plan({ question, resolution: r, ontology: this.ontology, linker: this.linker }); } catch (e) { return this.record(question, { ...base, status: 'refused', reason: 'plan_failed', summary: `Planning failed: ${(e as Error).message}` }, before, cx); }
     return this.finish(question, sq, r, before, cx);
   }
@@ -134,6 +139,7 @@ export class OntologyEngine {
   /** run a SemanticQuery directly (the data_sql surface) */
   async run(sq: SemanticQuery): Promise<Answer> {
     const before = this.guarded.log.length;
+    if (sq.time && !sq.time.zone && !isUtc(this.zone)) sq = { ...sq, time: { ...sq.time, zone: this.zone } };
     const issues = validateSemanticQuery(this.ontology, sq); if (issues.length) return this.record(null, { ...empty(), status: 'refused', reason: 'invalid_query', summary: `Invalid semantic query: ${issues.join('; ')}` }, before, { kind: 'query' });
     try { await this.init(); } catch (e) { return this.record(null, { ...empty(), status: 'refused', reason: 'source_error', summary: `Could not read the data source: ${(e as Error).message}` }, before, { kind: 'query' }); }
     const defs: DefinitionUsed[] = [{ id: sq.metric, kind: 'metric', definition: metricText(this.ontology, sq.metric) }];
@@ -149,13 +155,22 @@ export class OntologyEngine {
     try {
       const plan = await compile(ont, sq, this.guarded, this.linker); base.explain = plan.explain;
       const unrevJoins: string[] = [];
-      for (const s of plan.steps) if (s.kind === 'join') {
+      for (const s of allSteps(plan)) if (s.kind === 'join' && !base.definitionsUsed.some((d) => d.kind === 'join' && d.id === s.join)) {
         const j = ont.joins![s.join]!; const keys = j.on.map((x) => `${x.left}=${x.right}`).join(',');
         base.definitionsUsed.push({ id: s.join, kind: 'join', definition: `${j.from} -> ${j.to} on ${keys}${j.asof ? ` as-of ${j.asof.right}` : ''}${j.unreviewed ? ' (PROPOSED by the draft, UNREVIEWED)' : ''}` });
         if (j.unreviewed) unrevJoins.push(`${j.from} -> ${j.to} on ${keys}`);
       }
       const bad = validatePlan(ont, plan); if (bad.length) return this.record(question, { ...base, status: 'refused', reason: 'plan_rejected', summary: `Plan rejected: ${bad.join('; ')}` }, before, cx);
       const res = await execute(ont, plan, this.guarded, this.linker); base.warnings = [...res.warnings, ...this.linker.problems];
+      // a count of 0 for a thing NAMED by its code, that is there but outside the definition's own conditions, would read as "there is none"
+      if (r.codes?.length && m.where?.length && !sq.groupBy?.length && m.agg === 'count' && !res.groups[0]?.value) {
+        const open: Ontology = { ...ont, metrics: { ...ont.metrics, [sq.metric]: { ...m, where: [] } } };
+        const found = await execute(open, await compile(open, sq, this.guarded, this.linker), this.guarded, this.linker);
+        if (found.groups[0]?.value) {
+          const why = `${found.groups[0].value} row(s) match, but all are left out by the conditions of "${m.label ?? sq.metric}" (${metricText(ont, sq.metric)}); ask with a definition that includes them`;
+          return this.record(question, { ...base, status: 'unanswerable', reason: 'outside_definition', missing: [why], summary: `Cannot answer: ${why}.` }, before, cx);
+        }
+      }
       if (unrevJoins.length) { base.unreviewedJoins = unrevJoins; base.warnings.unshift(`UNREVIEWED JOIN: this answer uses ${unrevJoins.length === 1 ? 'a join' : 'joins'} the draft proposed from a shared column and nobody has confirmed (${unrevJoins.join('; ')}). If the key repeats in the joined table the figure can count rows more than once. Check it in the draft and delete the "unreviewed": true line from the join once it is right.`); }
       const gdims = sq.groupBy ?? []; const unit = m.unit;
       let groups = res.groups; const ord = sq.orderBy ?? (gdims.length ? 'value_desc' : undefined);
@@ -164,8 +179,14 @@ export class OntologyEngine {
       base.columns = [...gdims.map((d) => ({ name: d, ...(ont.dimensions[d]!.unit ? { unit: ont.dimensions[d]!.unit! } : {}) })), { name: sq.metric, ...(unit ? { unit } : {}) }];
       for (const c of base.columns) if (c.unit) base.units[c.name] = c.unit;
       base.rows = groups.map((g): Row => { const o: Row = {}; gdims.forEach((d, i) => { o[d] = g.key[i]; }); o[sq.metric] = g.value; return o; });
-      if (sq.time) base.interpretedTime = { from: sq.time.from, to: sq.time.to, kind: sq.time.kind, label: sq.time.label };
-      const label = m.label ?? sq.metric.replace(/_/g, ' '); const flt = (sq.filters ?? []).map((f) => (f.op === 'empty' ? `${f.dimension} is empty` : f.op === 'present' ? `${f.dimension} is not empty` : `${f.dimension} ${({ eq: '=', in: 'in', gt: '>', gte: '>=', lt: '<', lte: '<=', neq: '!=' })[f.op]} ${JSON.stringify(f.value)}`)).join(', ');
+      if (sq.time) base.interpretedTime = { from: sq.time.from, to: sq.time.to, kind: sq.time.kind, label: sq.time.label, ...(sq.time.zone ? { zone: sq.time.zone } : {}) };
+      const sayFilter = (f: SemanticFilter): string => {
+        if (f.op === 'any') return `(${(f.value as SemanticFilter[]).map(sayFilter).join(' or ')})`;
+        if (f.op === 'linked' || f.op === 'unlinked') { const to = ont.joins![f.join!]!.to; return f.op === 'linked' ? `it has a ${to}` : `it has no ${to}`; }
+        return f.op === 'empty' ? `${f.dimension} is empty` : f.op === 'present' ? `${f.dimension} is not empty` : `${f.dimension} ${({ eq: '=', in: 'in', gt: '>', gte: '>=', lt: '<', lte: '<=', neq: '!=' })[f.op]} ${JSON.stringify(f.value)}`;
+      };
+      const having = sq.exists ? [`at least one ${ont.metrics[sq.exists.metric]!.base} matches: ${[...(sq.exists.filters ?? []).map(sayFilter), metricText(ont, sq.exists.metric)].join(', ')}`] : [];
+      const label = m.label ?? sq.metric.replace(/_/g, ' '); const flt = [...(sq.filters ?? []).map(sayFilter), ...having].join(', ');
       const scope = `${flt ? ` where ${flt}` : ''}${sq.time ? ` during ${sq.time.from}..${sq.time.to} (${sq.time.kind})` : ''}`;
       base.summary = gdims.length ? `${label}${scope}, by ${gdims.join(', ')}: ${base.rows.length} group(s)${base.rows[0] ? `; highest ${gdims.map((d) => String(base.rows[0]![d])).join(' / ')} = ${formatValue(groups[0]!.value, unit)}` : ''}.` : `${label}${scope} = ${formatValue(groups[0]?.value ?? null, unit)} (from ${res.rowsJoined} row(s)).`;
       if (r.ignored.length) { base.partial = true; base.ignored = [...r.ignored]; base.warnings = [`PARTIAL: these words of the question were not used by any definition: ${r.ignored.join(', ')}. The figure answers the question without them; rephrase, or check the interpretation.`, ...base.warnings]; }

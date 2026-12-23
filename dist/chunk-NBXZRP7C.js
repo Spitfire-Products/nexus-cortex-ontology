@@ -5,16 +5,17 @@ import {
   proposalsFile,
   propose,
   readProposals
-} from "./chunk-MGB55LPU.js";
+} from "./chunk-3G5YCPJV.js";
 import {
   SetupError,
   defaultWho,
   mutateOntology,
   needWritable,
   resolveSource
-} from "./chunk-QAAGMDYH.js";
+} from "./chunk-JZD57AFR.js";
 import {
   FILLER,
+  OPERATOR_WORDS,
   STOP,
   auditFileFor,
   bucketOf,
@@ -28,7 +29,7 @@ import {
   revisionsDir,
   stem,
   validateOntology
-} from "./chunk-JC6H4H2O.js";
+} from "./chunk-COX3TGDA.js";
 
 // src/eval.ts
 import fs from "node:fs";
@@ -196,7 +197,7 @@ async function learn(source, o = {}) {
   const understood = new Set(lines.filter((e) => e.status === "ok" && !e.ignored?.length).flatMap((e) => (e.question ?? "").toLowerCase().match(/[a-z]+/g) ?? []));
   const vocab = vocabulary(ont);
   const vocabTokens = new Set(vocab.map((v) => v.token));
-  const unknownWords = (list) => words(list).filter((w) => !vocabTokens.has(w));
+  const unknownWords = (list) => words(list).filter((w) => !vocabTokens.has(w) && !OPERATOR_WORDS.has(w));
   const count = /* @__PURE__ */ new Map();
   const examples = /* @__PURE__ */ new Map();
   for (const e of failures) for (const w of unknownWords(e.ignored)) {
@@ -397,4 +398,4 @@ export {
   replay,
   formatReplay
 };
-//# sourceMappingURL=chunk-22EPJTEY.js.map
+//# sourceMappingURL=chunk-NBXZRP7C.js.map

@@ -13,7 +13,7 @@ export interface Cluster { dimension: string; label: string; raws: Set<string>; 
 /** what a column holds, for "with X" / "no X" (0.2.2) */
 export type ColumnKind =
   | { kind: 'yesno'; yes: unknown[]; no: unknown[]; /** a "no" value is stored somewhere */ noStored: boolean; hasBlank: boolean }
-  | { kind: 'other'; /** why it was expected to be yes/no and is not */ expected?: string; /** the single value that may or may not be one half of a yes/no pair */ doubt?: string; hasBlank: boolean; hasZero: boolean; /** yes/no words beside other values */ mixed: boolean; hasValues: boolean }
+  | { kind: 'other'; /** a number below 0 is stored */ negative?: boolean; /** why it was expected to be yes/no and is not */ expected?: string; /** the single value that may or may not be one half of a yes/no pair */ doubt?: string; hasBlank: boolean; hasZero: boolean; /** yes/no words beside other values */ mixed: boolean; hasValues: boolean }
   | { kind: 'unreadable'; why: string };
 /** [no, yes] */
 const YES_NO: Array<[string, string]> = [['0', '1'], ['false', 'true'], ['no', 'yes'], ['n', 'y'], ['f', 't']];
@@ -103,7 +103,8 @@ export class Linker {
         const expected = doubt !== undefined ? undefined : fileSays ? 'declared by its values to be' : /^bool/i.test(declared ?? '') ? 'typed as' : isFlagNamed(d) ? 'named like' : undefined;
         const hasZero = values.some((v) => v === 0) || (!complete && d.type === 'number' && (await source.fetch(table, { columns: [d.column], where: [{ col: d.column, op: 'eq', value: 0 }], limit: 1 })).length > 0);
         const mixed = d.type !== 'date' && values.some((v) => ['true', 'false', 'yes', 'no'].includes(word(v)));
-        this.kinds.set(id, { kind: 'other', ...(expected ? { expected } : {}), ...(doubt !== undefined ? { doubt } : {}), hasBlank, hasZero, mixed, hasValues: values.length > 0 });
+        const negative = d.type === 'number' && (values.some((v) => Number(v) < 0) || (!complete && (await source.fetch(table, { columns: [d.column], where: [{ col: d.column, op: 'lt', value: 0 }], limit: 1 })).length > 0));
+        this.kinds.set(id, { kind: 'other', ...(expected ? { expected } : {}), ...(doubt !== undefined ? { doubt } : {}), hasBlank, hasZero, mixed, ...(negative ? { negative } : {}), hasValues: values.length > 0 });
       } catch (e) { this.kinds.set(id, { kind: 'unreadable', why: (e as Error).message }); }
     }
   }
