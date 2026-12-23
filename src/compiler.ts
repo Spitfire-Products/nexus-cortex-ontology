@@ -6,18 +6,31 @@
  */
 import type { DataSource, ExecutionPlan, Expr, FilterOp, JoinStep, Ontology, PlanStep, RowTest, SemanticFilter, SemanticQuery, WhereClause } from './types.js';
 import type { Linker } from './linker.js';
-import { exprRefs, exprText, isExcluded, maxRows } from './ontology.js';
+import { exprRefs, exprText, isExcluded, maxRows, timeoutMs } from './ontology.js';
 import { joinPath } from './graph.js';
 import { validateSemanticQuery } from './planner.js';
 import { renderSelect } from './util.js';
-import { exclusiveEnd, isUtc } from './time.js';
+import { exclusiveEnd, isDay, isUtc, localDay } from './time.js';
 import { addDaysIso, toMs } from './util.js';
 
 export class PlanRefusal extends Error {
   constructor(public readonly status: 'unanswerable' | 'refused', public readonly reason: string, public readonly missing: string[] = [], message?: string) { super(message ?? `${reason}: ${missing.join(', ')}`); this.name = 'PlanRefusal'; }
 }
 
-export async function compile(ont: Ontology, sq: SemanticQuery, source: DataSource, linker: Linker, keep: string[] = []): Promise<ExecutionPlan> {
+/**
+ * In UTC a period is pushed down as a comparison of text, which is right only where the text of every stored date-time starts with its UTC day. An offset
+ * ("2026-12-21T23:00:00-08:00" is the 22nd) breaks that: read the column around the range and say whether any value there does. A full read cannot tell.
+ */
+async function textDaysDiffer(source: DataSource, table: string, column: string, from: string, to: string, cap: number, limit: number): Promise<boolean> {
+  // (this read happens while the plan is built, so it gets the statement timeout of its own)
+  const ctl = new AbortController(); let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, rej) => { timer = setTimeout(() => { ctl.abort(); rej(new PlanRefusal('refused', 'timeout', [], `query exceeded the ${limit} ms statement timeout`)); }, limit); });
+  const read = source.fetch(table, { columns: [column], where: [{ col: column, op: 'gte', value: from }, { col: column, op: 'lt', value: to }], limit: cap, signal: ctl.signal });
+  const rows = await Promise.race([read, late]).finally(() => clearTimeout(timer));
+  return rows.length >= cap || rows.some((r) => { const v = r[column]; if (typeof v !== 'string') return false; const day = localDay(v, 'UTC'); return day !== undefined && day !== v.slice(0, 10); });
+}
+
+export async function compile(ont: Ontology, sq: SemanticQuery, source: DataSource, linker: Linker, keep: string[] = [], /** the zone whose days a condition on a date column means */ zone: string = 'UTC'): Promise<ExecutionPlan> {
   const issues = validateSemanticQuery(ont, sq); if (issues.length) throw new PlanRefusal('refused', 'invalid_query', issues);
   const m = ont.metrics[sq.metric]!; const dim = (id: string) => ont.dimensions[id]!; const all = ont.joins ?? {};
   const top = sq.filters ?? []; const flat = top.flatMap((f) => (f.op === 'any' ? (f.value as SemanticFilter[]) : [f]));
@@ -77,12 +90,24 @@ export async function compile(ont: Ontology, sq: SemanticQuery, source: DataSour
   const asTest = (f: SemanticFilter): RowTest => {
     const j = linkOf(f); if (j) return { col: `${j.to}.${j.on[0]!.right}`, op: f.op === 'linked' ? 'present' : 'empty', values: [] };
     const col = `${dim(f.dimension).entity}.${dim(f.dimension).column}`; const op = f.op as Exclude<FilterOp, 'any' | 'linked' | 'unlinked'>;
+    const days = Array.isArray(f.value) ? f.value : [f.value];
+    if (op !== 'empty' && op !== 'present' && dim(f.dimension).type === 'date' && days.every(isDay)) return { col, op: 'day', cmp: op, values: days, zone: dayZone };
     return { col, op, values: op === 'empty' || op === 'present' ? [] : stored(f.dimension, Array.isArray(f.value) ? f.value : [f.value]) };
+  };
+  const dayZone = sq.time?.zone ?? zone;
+  /** what the source can leave out before the days are compared in code: two days of margin, for any zone or offset */
+  const pushDays = (d: string, cmp: string, days: string[]): void => {
+    const sorted = [...days].sort(); const bound = (day: string, n: number): string | number => (dim(d).format === 'epoch_ms' ? toMs(addDaysIso(day, n)) : addDaysIso(day, n));
+    if (['eq', 'in', 'gt', 'gte'].includes(cmp)) push(d, { op: 'gte', value: bound(sorted[0]!, cmp === 'gt' ? -1 : -2) });
+    if (['eq', 'in', 'lt', 'lte'].includes(cmp)) push(d, { op: 'lt', value: bound(sorted[sorted.length - 1]!, cmp === 'lt' ? 2 : 3) });
   };
   const apply = (f: SemanticFilter): void => {
     if (f.op === 'any') { tests.push({ op: 'any', tests: (f.value as SemanticFilter[]).map(asTest) }); return; }
+    if (!linkOf(f) && dim(f.dimension).type === 'date') { const t = asTest(f); if (t.op === 'day') { tests.push(t); if (!loose.has(dim(f.dimension).entity)) pushDays(f.dimension, t.cmp, t.values); return; } }
     // in code: SQL's <> would drop the rows that have no value, and a condition on a table joined "if there is one" must be asked after the join
-    if (f.op === 'neq' || f.op === 'empty' || f.op === 'present' || linkOf(f) || loose.has(dim(f.dimension).entity)) { tests.push(asTest(f)); return; }
+    // a boolean is not a value every backend can bind, and a yes may be stored as 1, "yes" or "true": compared in code (SpacetimeDB has a boolean type of its own)
+    const bool = source.kind !== 'stdb' && (Array.isArray(f.value) ? f.value : [f.value]).some((v) => typeof v === 'boolean');
+    if (bool || f.op === 'neq' || f.op === 'empty' || f.op === 'present' || linkOf(f) || loose.has(dim(f.dimension).entity)) { tests.push(asTest(f)); return; }
     const d = f.dimension; const op = f.op as WhereClause['op'];
     if ((op === 'eq' || op === 'in') && linker.has(d) && (op === 'in' ? (f.value as unknown[]) : [f.value]).every((v) => typeof v === 'string')) {
       const raws = stored(d, op === 'in' ? (f.value as unknown[]) : [f.value]); push(d, raws.length === 1 ? { op: 'eq', value: raws[0] } : { op: 'in', value: raws });
@@ -91,7 +116,8 @@ export async function compile(ont: Ontology, sq: SemanticQuery, source: DataSour
   for (const w of metricWhere) apply({ dimension: w.dimension, op: w.op, value: w.value });
   for (const f of top) apply(f);
   if (sq.time && timeDim) {
-    const fmt = dim(timeDim).format ?? 'iso'; const zone = sq.time.zone ?? 'UTC'; const inCode = !isUtc(zone) || loose.has(dim(timeDim).entity);
+    const fmt = dim(timeDim).format ?? 'iso'; const zone = sq.time.zone ?? 'UTC';
+    const inCode = !isUtc(zone) || loose.has(dim(timeDim).entity) || (fmt !== 'epoch_ms' && (await textDaysDiffer(source, ont.entities[dim(timeDim).entity]!.table, dim(timeDim).column, addDaysIso(sq.time.from, -2), addDaysIso(exclusiveEnd(sq.time), 2), maxRows(ont) + 1, timeoutMs(ont))));
     // another zone than UTC: ask for two days more on each side and keep the rows whose day in that zone is in the range
     const from = inCode ? addDaysIso(sq.time.from, -2) : sq.time.from; const to = inCode ? addDaysIso(exclusiveEnd(sq.time), 2) : exclusiveEnd(sq.time);
     if (!loose.has(dim(timeDim).entity)) { push(timeDim, { op: 'gte', value: fmt === 'epoch_ms' ? toMs(from) : from }); push(timeDim, { op: 'lt', value: fmt === 'epoch_ms' ? toMs(to) : to }); }
@@ -117,6 +143,7 @@ export async function compile(ont: Ontology, sq: SemanticQuery, source: DataSour
   const say = (t: RowTest): string => {
     if (t.op === 'any') return `any of: ${t.tests.map(say).join('; or ')}`;
     if (t.op === 'days') return `the day of ${table(t.col)} in ${t.zone} is ${t.values[0]}..${t.values[1]}`;
+    if (t.op === 'day') return `the day of ${table(t.col)} in ${t.zone} is ${({ eq: '', in: 'one of ', neq: 'none of ', gt: 'after ', gte: 'on or after ', lt: 'before ', lte: 'on or before ' })[t.cmp]}${t.values.join(', ')}${t.cmp === 'neq' ? ' (or it has no value)' : ''}`;
     if (t.op === 'empty') return `${table(t.col)} has no value`; if (t.op === 'present') return `${table(t.col)} has a value`;
     const list = t.values.map((v) => JSON.stringify(v)).join(', ');
     if (t.op === 'neq') return `${table(t.col)} is none of ${list} (or has no value)`;
@@ -128,7 +155,7 @@ export async function compile(ont: Ontology, sq: SemanticQuery, source: DataSour
   }
   if (sq.exists) {
     const j = all[sq.exists.join]!; const refer = `${j.from}.${j.on[0]!.left}`; const key = `${j.to}.${j.on[0]!.right}`;
-    const plan = await compile(ont, { metric: sq.exists.metric, ...(sq.exists.filters ? { filters: sq.exists.filters } : {}) }, source, linker, [refer]);
+    const plan = await compile(ont, { metric: sq.exists.metric, ...(sq.exists.filters ? { filters: sq.exists.filters } : {}) }, source, linker, [refer], dayZone);
     steps.push({ kind: 'exists', key, refer, plan }); explain.push(`${explain.length + 1}. [in code] keep ${j.to} rows that have at least one matching ${j.from}:`, ...plan.explain.slice(0, -1).map((x) => `     ${x}`));
   }
   const aggText = `${m.agg.toUpperCase()}(${exprText(m.expr as Expr | undefined)})${groupBy.length ? ` GROUP BY ${groupBy.map((d) => (keys[d] ? `${keys[d]} (shown as ${d})` : d)).join(', ')}` : ''}${sq.orderBy ? ` ORDER BY ${sq.orderBy}` : ''}${sq.limit ? ` LIMIT ${sq.limit}` : ''}`;

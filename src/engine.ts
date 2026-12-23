@@ -50,7 +50,7 @@ export function formatValue(v: number | null, unit?: string): string {
 /** the answer of a question with words nothing used: no figure, the words, and what is closest to them */
 function droppedAnswer(r: Resolution): Pick<Answer, 'status' | 'reason' | 'missing' | 'droppedWords' | 'partial' | 'ignored' | 'summary'> {
   const problems = r.problems ?? []; const has = (k: string): boolean => problems.some((p) => p.kind === k);
-  const reason = has('value') ? 'unknown_value' : has('operator') || has('or') ? 'operator_not_supported' : has('negation') ? 'negation_not_supported' : has('subject') ? 'subject_not_supported' : 'dropped_words';
+  const reason = has('value') ? 'unknown_value' : has('reading') ? 'ambiguous_value' : has('operator') || has('or') ? 'operator_not_supported' : has('negation') ? 'negation_not_supported' : has('subject') ? 'subject_not_supported' : 'dropped_words';
   const missing = problems.length ? problems.map((p) => p.message) : [`a definition for ${r.ignored.map((w) => `"${w}"`).join(', ')}`];
   const summary = `Cannot answer: ${problems.length ? problems.map((p) => p.message).join('; ') : `no definition for ${r.ignored.map((w) => `"${w}"`).join(', ')}`}. Not used: ${r.ignored.join(', ')}. No figure is given, because it would answer a different question.${r.suggestions?.length ? ' ' + r.suggestions.join(' ') : ''}`;
   return { status: 'unanswerable', reason, missing, droppedWords: [...r.ignored], partial: true, ignored: [...r.ignored], summary };
@@ -131,7 +131,7 @@ export class OntologyEngine {
     if (r.status === 'unanswerable') return this.record(question, { ...base, status: 'unanswerable', reason: r.reason ?? 'unanswerable', missing: r.missing, ...(r.reason === 'no_metric' && r.ignored.length ? { unmatchedWords: r.ignored } : {}), summary: `Cannot answer: missing ${r.missing.join('; ')}.${r.interpretation[0] ? ' ' + r.interpretation[0] : ''}` }, before, cx);
     // 0.2.1: a figure that answers a different question is worse than none: every word must have been used
     // `allowPartial` is about words that were not used; an operator, a negation or a subject that cannot be honoured never yields a figure
-    if (r.ignored.length && (!opts.allowPartial || r.problems?.some((p) => p.kind !== 'value'))) return this.record(question, { ...base, ...droppedAnswer(r) }, before, cx);
+    if (r.ignored.length && (!opts.allowPartial || r.problems?.some((p) => p.kind !== 'value' && p.kind !== 'reading'))) return this.record(question, { ...base, ...droppedAnswer(r) }, before, cx);
     let sq: SemanticQuery; try { sq = await this.planner.plan({ question, resolution: r, ontology: this.ontology, linker: this.linker }); } catch (e) { return this.record(question, { ...base, status: 'refused', reason: 'plan_failed', summary: `Planning failed: ${(e as Error).message}` }, before, cx); }
     return this.finish(question, sq, r, before, cx);
   }
@@ -139,13 +139,17 @@ export class OntologyEngine {
   /** run a SemanticQuery directly (the data_sql surface) */
   async run(sq: SemanticQuery): Promise<Answer> {
     const before = this.guarded.log.length;
-    if (sq.time && !sq.time.zone && !isUtc(this.zone)) sq = { ...sq, time: { ...sq.time, zone: this.zone } };
     const issues = validateSemanticQuery(this.ontology, sq); if (issues.length) return this.record(null, { ...empty(), status: 'refused', reason: 'invalid_query', summary: `Invalid semantic query: ${issues.join('; ')}` }, before, { kind: 'query' });
+    if (sq.time) sq = { ...sq, time: { ...sq.time, kind: sq.time.kind ?? 'explicit', label: sq.time.label ?? 'explicit range', ...(sq.time.zone || isUtc(this.zone) ? {} : { zone: this.zone }) } };
     try { await this.init(); } catch (e) { return this.record(null, { ...empty(), status: 'refused', reason: 'source_error', summary: `Could not read the data source: ${(e as Error).message}` }, before, { kind: 'query' }); }
     const defs: DefinitionUsed[] = [{ id: sq.metric, kind: 'metric', definition: metricText(this.ontology, sq.metric) }];
-    for (const f of sq.filters ?? []) defs.push({ id: f.dimension, kind: 'dimension', definition: `${this.ontology.dimensions[f.dimension]!.entity}.${this.ontology.dimensions[f.dimension]!.column}` });
+    if (sq.exists) defs.push({ id: sq.exists.metric, kind: 'metric', definition: metricText(this.ontology, sq.exists.metric) });
+    // only what a filter really names: `any` names what its members name; `linked` / `unlinked` name a join (listed with the joins of the plan)
+    const dimensions = (list: SemanticFilter[] = []): string[] => list.flatMap((f) => (f.op === 'any' ? dimensions(f.value as SemanticFilter[]) : f.op === 'linked' || f.op === 'unlinked' ? [] : [f.dimension]));
+    for (const id of new Set([...dimensions(sq.filters), ...dimensions(sq.exists?.filters)])) { const d = this.ontology.dimensions[id]!; defs.push({ id, kind: 'dimension', definition: `${d.entity}.${d.column}` }); }
     if (sq.time) defs.push({ id: 'time', kind: 'time', definition: `${sq.time.label}: ${sq.time.from} to ${sq.time.to} inclusive` });
-    const r: Resolution = { status: 'resolved', clarifications: [], missing: [], interpretation: [], definitions: defs, ignored: [], query: sq };
+    const dated = [...dimensions(sq.filters), ...dimensions(sq.exists?.filters)].some((id) => this.ontology.dimensions[id]!.type === 'date');
+    const r: Resolution = { status: 'resolved', clarifications: [], missing: [], interpretation: dated ? [`conditions on a date column compare calendar days in time zone ${sq.time?.zone ?? this.zone}`] : [], definitions: defs, ignored: [], query: sq };
     return this.finish(null, sq, r, before, { kind: 'query' });
   }
 
@@ -153,7 +157,7 @@ export class OntologyEngine {
     const ont = this.ontology; const m = ont.metrics[sq.metric]!;
     const base: Answer = { ...empty(), status: 'ok', ...(question ? { question } : {}), interpretation: r.interpretation, definitionsUsed: [...r.definitions], semanticQuery: sq, summary: '' };
     try {
-      const plan = await compile(ont, sq, this.guarded, this.linker); base.explain = plan.explain;
+      const plan = await compile(ont, sq, this.guarded, this.linker, [], this.zone); base.explain = plan.explain;
       const unrevJoins: string[] = [];
       for (const s of allSteps(plan)) if (s.kind === 'join' && !base.definitionsUsed.some((d) => d.kind === 'join' && d.id === s.join)) {
         const j = ont.joins![s.join]!; const keys = j.on.map((x) => `${x.left}=${x.right}`).join(',');
@@ -165,7 +169,7 @@ export class OntologyEngine {
       // a count of 0 for a thing NAMED by its code, that is there but outside the definition's own conditions, would read as "there is none"
       if (r.codes?.length && m.where?.length && !sq.groupBy?.length && m.agg === 'count' && !res.groups[0]?.value) {
         const open: Ontology = { ...ont, metrics: { ...ont.metrics, [sq.metric]: { ...m, where: [] } } };
-        const found = await execute(open, await compile(open, sq, this.guarded, this.linker), this.guarded, this.linker);
+        const found = await execute(open, await compile(open, sq, this.guarded, this.linker, [], this.zone), this.guarded, this.linker);
         if (found.groups[0]?.value) {
           const why = `${found.groups[0].value} row(s) match, but all are left out by the conditions of "${m.label ?? sq.metric}" (${metricText(ont, sq.metric)}); ask with a definition that includes them`;
           return this.record(question, { ...base, status: 'unanswerable', reason: 'outside_definition', missing: [why], summary: `Cannot answer: ${why}.` }, before, cx);

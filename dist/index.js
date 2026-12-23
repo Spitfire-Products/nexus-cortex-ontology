@@ -12,10 +12,10 @@ import {
   runEval,
   sourcesMatchGuard,
   uncertify
-} from "./chunk-NBXZRP7C.js";
+} from "./chunk-ZKSOG7QV.js";
 import {
   createOntologyMCP
-} from "./chunk-PZIIOBW2.js";
+} from "./chunk-YS5E2H6Z.js";
 import {
   PROPOSAL_KINDS,
   acceptAll,
@@ -28,7 +28,7 @@ import {
   propose,
   readProposals,
   reviewProposal
-} from "./chunk-3G5YCPJV.js";
+} from "./chunk-A365UOKV.js";
 import {
   CATEGORICAL_MAX_VALUES,
   DETECT_MAX_DEPTH,
@@ -65,12 +65,12 @@ import {
   validateDir,
   withLock,
   writeAtomic
-} from "./chunk-JZD57AFR.js";
+} from "./chunk-3I33BKIS.js";
 import {
   VERSION,
   introspect,
   schemaFromSource
-} from "./chunk-6VYYECCR.js";
+} from "./chunk-54WDB5FT.js";
 import {
   FIXTURE_NOW,
   GuardedSource,
@@ -133,7 +133,7 @@ import {
   validateOntology,
   validatePlan,
   validateSemanticQuery
-} from "./chunk-COX3TGDA.js";
+} from "./chunk-XCEDYUUU.js";
 export {
   CATEGORICAL_MAX_VALUES,
   DETECT_MAX_DEPTH,

@@ -27,6 +27,13 @@ function yearRange(now: Date, kind: 'calendar' | 'fiscal', fyStart: number, offs
 }
 function weekRange(now: Date, offset: number): TimeRange { const dow = (now.getUTCDay() + 6) % 7; const mon = addDaysIso(isoDate(now), -dow + 7 * offset); return { from: mon, to: addDaysIso(mon, 6), kind: 'calendar_week', label: `week of ${mon} (Mon-Sun)` }; }
 
+/** a count no calendar holds, or none at all, is not a period; "last day" / "past day" with no number has no one meaning (yesterday, today, the last 24 hours) and is left for the resolver to refuse */
+function readable(rel: RegExpExecArray): boolean {
+  const [, , dir, count, , unit] = rel; if (dir === 'this' || dir === 'current') return true;
+  if (count !== undefined) { const n = NUM_WORDS[count] ?? Number(count); return n >= 1 && n <= 100_000; }
+  return !(unit === 'day' && (dir === 'last' || dir === 'past'));
+}
+
 /** Find a time phrase in the (preprocessed, lower-cased) question. Returns the range and the exact text matched so the caller can consume it. */
 export function parseTime(q: string, cfg: TimeCfg | undefined, now: Date): TimeMatch | undefined {
   const fyStart = cfg?.fiscalYearStartMonth ?? 1; const today = isoDate(now);
@@ -49,14 +56,18 @@ export function parseTime(q: string, cfg: TimeCfg | undefined, now: Date): TimeM
 
   // relative: last/previous/this + [fiscal|calendar] + unit, optionally with a count
   const rel = /\b(?:(fiscal|calendar)\s+)?(last|past|previous|prior|this|current)\s+(?:(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+)?(?:(fiscal|calendar)\s+)?(quarter|month|year|week|day)s?\b/.exec(q);
-  if (rel) {
+  if (rel && readable(rel)) {
     const dir = rel[2]!; const n = rel[3] ? (NUM_WORDS[rel[3]] ?? Number(rel[3])) : 1; const unit = rel[5]!; const k = qual(rel[1], rel[4]); const cur = dir === 'this' || dir === 'current';
     const off = cur ? 0 : -1; let range: TimeRange | undefined;
     if (unit === 'quarter') range = n === 1 || cur ? quarterRange(now, k, fyStart, off) : (() => { const a = quarterRange(now, k, fyStart, -n); const b = quarterRange(now, k, fyStart, -1); return { from: a.from, to: b.to, kind: `${k}_quarters`, label: `last ${n} ${k} quarters (${a.from} to ${b.to})` }; })();
     else if (unit === 'month') range = n === 1 || cur ? monthRange(now, off) : (() => { const a = monthRange(now, -n); const b = monthRange(now, -1); return { from: a.from, to: b.to, kind: 'calendar_months', label: `last ${n} months (${a.from} to ${b.to})` }; })();
     else if (unit === 'year') range = n === 1 || cur ? yearRange(now, k, fyStart, off) : (() => { const a = yearRange(now, k, fyStart, -n); const b = yearRange(now, k, fyStart, -1); return { from: a.from, to: b.to, kind: `${k}_years`, label: `last ${n} ${k} years (${a.from} to ${b.to})` }; })();
     else if (unit === 'week') range = n === 1 || cur ? weekRange(now, off) : (() => { const a = weekRange(now, -n); const b = weekRange(now, -1); return { from: a.from, to: b.to, kind: 'calendar_weeks', label: `last ${n} weeks (${a.from} to ${b.to})` }; })();
-    else range = cur ? { from: today, to: today, kind: 'day', label: today } : { from: addDaysIso(today, -n), to: today, kind: 'rolling_days', label: `last ${n} days (${addDaysIso(today, -n)} to ${today}, today included)` };
+    else if (cur) range = { from: today, to: today, kind: 'day', label: today };
+    // "previous day / week": whole ones before the current one
+    else if (dir === 'previous' || dir === 'prior') { const from = addDaysIso(today, -n); const to = addDaysIso(today, -1); range = n === 1 ? { from, to, kind: 'day', label: from } : { from, to, kind: 'previous_days', label: `previous ${n} days (${from} to ${to}, today not included)` }; }
+    // "last / past N days": the N calendar days that end today
+    else { const from = addDaysIso(today, 1 - n); range = { from, to: today, kind: 'rolling_days', label: `last ${n} day${n === 1 ? '' : 's'} (${from} to ${today}, today included)` }; }
     return { matched: rel[0], range };
   }
   if ((m = /\byesterday\b/.exec(q))) { const y = addDaysIso(today, -1); return { matched: m[0], range: { from: y, to: y, kind: 'day', label: y } }; }
@@ -88,9 +99,17 @@ export function wallClock(at: Date, zone: string): Date {
 export function localDay(v: unknown, zone: string): string | undefined {
   if (v === null || v === undefined || v === '') return undefined;
   if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
-  const ms = typeof v === 'number' ? v : v instanceof Date ? v.getTime() : Date.parse(typeof v === 'string' && !/(z|[+-]\d{2}:?\d{2})$/i.test(v) ? `${v.replace(' ', 'T')}Z` : String(v));
+  const ms = typeof v === 'number' ? v : v instanceof Date ? v.getTime() : instantOf(String(v));
   return Number.isNaN(ms) ? undefined : isoDate(wallClock(new Date(ms), zone));
 }
+/** a stored date-time as an instant: `T` or a space, no zone written = UTC, an offset as "+05:30", "+0530" or "+05" (0.2.4: "+05", "+00" and " UTC" were not read, and the row was left out) */
+function instantOf(v: string): number {
+  const iso = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)\s*(?:z|utc|gmt|([+-]\d{2})(?::?(\d{2}))?)?$/i.exec(v.trim());
+  if (iso) return Date.parse(`${iso[1]}T${iso[2]}${iso[3] ? `${iso[3]}:${iso[4] ?? '00'}` : 'Z'}`);
+  return Date.parse(/(z|[+-]\d{2}:?\d{2})$/i.test(v) ? v : `${v.replace(' ', 'T')}Z`);
+}
+/** a calendar day written YYYY-MM-DD that exists ("2026-02-30" does not) */
+export function isDay(v: unknown): v is string { if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false; const t = Date.parse(`${v}T00:00:00Z`); return !Number.isNaN(t) && isoDate(new Date(t)) === v; }
 
 /** half-open upper bound (next day) for a compare on a timestamp column */
 export const exclusiveEnd = (r: TimeRange): string => addDaysIso(r.to, 1);

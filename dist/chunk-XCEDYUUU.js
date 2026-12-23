@@ -779,6 +779,15 @@ function weekRange(now, offset) {
   const mon = addDaysIso(isoDate(now), -dow + 7 * offset);
   return { from: mon, to: addDaysIso(mon, 6), kind: "calendar_week", label: `week of ${mon} (Mon-Sun)` };
 }
+function readable(rel) {
+  const [, , dir, count, , unit] = rel;
+  if (dir === "this" || dir === "current") return true;
+  if (count !== void 0) {
+    const n = NUM_WORDS[count] ?? Number(count);
+    return n >= 1 && n <= 1e5;
+  }
+  return !(unit === "day" && (dir === "last" || dir === "past"));
+}
 function parseTime(q, cfg, now) {
   const fyStart = cfg?.fiscalYearStartMonth ?? 1;
   const today = isoDate(now);
@@ -810,7 +819,7 @@ function parseTime(q, cfg, now) {
     return { matched: mm, range: { ...y, to: today, kind: `${k}_ytd`, label: `${k} year to date (${y.from} to ${today})` } };
   }
   const rel = /\b(?:(fiscal|calendar)\s+)?(last|past|previous|prior|this|current)\s+(?:(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+)?(?:(fiscal|calendar)\s+)?(quarter|month|year|week|day)s?\b/.exec(q);
-  if (rel) {
+  if (rel && readable(rel)) {
     const dir = rel[2];
     const n = rel[3] ? NUM_WORDS[rel[3]] ?? Number(rel[3]) : 1;
     const unit = rel[5];
@@ -838,7 +847,15 @@ function parseTime(q, cfg, now) {
       const b = weekRange(now, -1);
       return { from: a.from, to: b.to, kind: "calendar_weeks", label: `last ${n} weeks (${a.from} to ${b.to})` };
     })();
-    else range = cur ? { from: today, to: today, kind: "day", label: today } : { from: addDaysIso(today, -n), to: today, kind: "rolling_days", label: `last ${n} days (${addDaysIso(today, -n)} to ${today}, today included)` };
+    else if (cur) range = { from: today, to: today, kind: "day", label: today };
+    else if (dir === "previous" || dir === "prior") {
+      const from = addDaysIso(today, -n);
+      const to = addDaysIso(today, -1);
+      range = n === 1 ? { from, to, kind: "day", label: from } : { from, to, kind: "previous_days", label: `previous ${n} days (${from} to ${to}, today not included)` };
+    } else {
+      const from = addDaysIso(today, 1 - n);
+      range = { from, to: today, kind: "rolling_days", label: `last ${n} day${n === 1 ? "" : "s"} (${from} to ${today}, today included)` };
+    }
     return { matched: rel[0], range };
   }
   if (m = /\byesterday\b/.exec(q)) {
@@ -882,8 +899,18 @@ function wallClock(at, zone) {
 function localDay(v, zone) {
   if (v === null || v === void 0 || v === "") return void 0;
   if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
-  const ms = typeof v === "number" ? v : v instanceof Date ? v.getTime() : Date.parse(typeof v === "string" && !/(z|[+-]\d{2}:?\d{2})$/i.test(v) ? `${v.replace(" ", "T")}Z` : String(v));
+  const ms = typeof v === "number" ? v : v instanceof Date ? v.getTime() : instantOf(String(v));
   return Number.isNaN(ms) ? void 0 : isoDate(wallClock(new Date(ms), zone));
+}
+function instantOf(v) {
+  const iso2 = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)\s*(?:z|utc|gmt|([+-]\d{2})(?::?(\d{2}))?)?$/i.exec(v.trim());
+  if (iso2) return Date.parse(`${iso2[1]}T${iso2[2]}${iso2[3] ? `${iso2[3]}:${iso2[4] ?? "00"}` : "Z"}`);
+  return Date.parse(/(z|[+-]\d{2}:?\d{2})$/i.test(v) ? v : `${v.replace(" ", "T")}Z`);
+}
+function isDay(v) {
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const t = Date.parse(`${v}T00:00:00Z`);
+  return !Number.isNaN(t) && isoDate(new Date(t)) === v;
 }
 var exclusiveEnd = (r) => addDaysIso(r.to, 1);
 
@@ -1256,14 +1283,14 @@ function resolve(question, ont, linker, opts) {
     const best = Math.max(...cands.map((c) => c.score));
     const phrase = cands.some((c) => c.score === best && c.score >= 2 && c.idx.includes(at) && ont.metrics[c.id].base !== H);
     const children = Object.entries(ont.joins ?? {}).filter(([, j]) => j.to === H && j.from !== H);
-    const named = children.filter(([, j]) => nouns.some((n) => n.entity === j.from && n.start !== subject.start) || cands.some((c) => ont.metrics[c.id].base === j.from && !c.idx.includes(at)));
+    const named2 = children.filter(([, j]) => nouns.some((n) => n.entity === j.from && n.start !== subject.start) || cands.some((c) => ont.metrics[c.id].base === j.from && !c.idx.includes(at)));
     const countsHere = cands.every((c) => isCount(c.id));
-    if (!phrase && countsHere && (named.length || cands.some((c) => ont.metrics[c.id].base !== H))) {
+    if (!phrase && countsHere && (named2.length || cands.some((c) => ont.metrics[c.id].base !== H))) {
       const own = cands.filter((c) => ont.metrics[c.id].base === H).sort((a, b) => b.score - a.score);
       const parent = own[0]?.id ?? countOf(H);
       if (!parent) subjectProblem = `the question counts ${humanize(H)}, and no definition counts ${humanize(H)}`;
-      else if (named.length === 1) {
-        const [jn, j] = named[0];
+      else if (named2.length === 1) {
+        const [jn, j] = named2[0];
         const theirs = cands.filter((c) => ont.metrics[c.id].base === j.from).sort((a, b) => b.score - a.score || (ont.metrics[a.id].where?.length ?? 0) - (ont.metrics[b.id].where?.length ?? 0));
         const childCand = theirs[0] ?? (countOf(j.from) ? stand(countOf(j.from)) : void 0);
         const childNouns = nouns.filter((n) => n.entity === j.from).map((n) => n.start);
@@ -1273,7 +1300,7 @@ function resolve(question, ont, linker, opts) {
           exists = { join: jn, parent, child: childCand.id, childAt, negBefore };
           cands = [childCand];
         } else subjectProblem = `no definition counts ${humanize(j.from)}`;
-      } else if (named.length > 1) subjectProblem = "the question names more than one table linked to the counted one";
+      } else if (named2.length > 1) subjectProblem = "the question names more than one table linked to the counted one";
       else cands = own.length ? own : [stand(parent)];
     }
   }
@@ -1320,10 +1347,10 @@ function resolve(question, ont, linker, opts) {
   const metricToks = chosen.idx.map((i) => toks0[i]);
   let phraseAtom;
   if (allToks.some((t) => t.t === "or" && free(t.start, t.end)) && metric.where?.length && isCount(metricId)) {
-    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-    const plainer = Object.entries(ont.metrics).filter(([id, b]) => id !== metricId && b.base === metric.base && b.agg === metric.agg && same(b.expr, metric.expr) && (b.where?.length ?? 0) < metric.where.length && (b.where ?? []).every((w) => metric.where.some((x) => same(x, w))) && (b.joins ?? []).every((j) => metric.joins?.includes(j))).sort((a, b) => (b[1].where?.length ?? 0) - (a[1].where?.length ?? 0))[0];
+    const same2 = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const plainer = Object.entries(ont.metrics).filter(([id, b]) => id !== metricId && b.base === metric.base && b.agg === metric.agg && same2(b.expr, metric.expr) && (b.where?.length ?? 0) < metric.where.length && (b.where ?? []).every((w) => metric.where.some((x) => same2(x, w))) && (b.joins ?? []).every((j) => metric.joins?.includes(j))).sort((a, b) => (b[1].where?.length ?? 0) - (a[1].where?.length ?? 0))[0];
     const own = metricToks.filter((t) => !nouns.some((n) => n.start === t.start && n.entity === metric.base));
-    const extra = plainer ? metric.where.filter((w) => !(plainer[1].where ?? []).some((x) => same(x, w))) : [];
+    const extra = plainer ? metric.where.filter((w) => !(plainer[1].where ?? []).some((x) => same2(x, w))) : [];
     if (plainer && own.length && extra.length === 1) {
       phraseAtom = { start: Math.min(...own.map((t) => t.start)), end: Math.max(...own.map((t) => t.end)), filter: { dimension: extra[0].dimension, op: extra[0].op, value: extra[0].value } };
       metricId = plainer[0];
@@ -1389,8 +1416,14 @@ function resolve(question, ont, linker, opts) {
     if (!timeDim) return { ...out, status: "unanswerable", reason: "no_time_dimension", missing: [`a time dimension for metric ${metricId} (its source has no date column)`], interpretation: out.interpretation };
     time = { ...time, dimension: timeDim };
     out.definitions.push({ id: "time", kind: "time", definition: `${time.label}: ${time.from} to ${time.to} inclusive on ${timeDim}` });
-    out.interpretation.push(`time "${time.kind}" -> ${time.from}..${time.to} (inclusive), resolved by code from now=${localNow.toISOString().slice(0, 10)}${ont.time?.defaultQuarter ? `; quarters default to ${ont.time.defaultQuarter}` : ""}`);
+    const days = time.kind === "rolling_days" ? `, ${(Date.parse(time.to) - Date.parse(time.from)) / 864e5 + 1} calendar day(s), today included) in time zone ${zone}` : time.kind === "previous_days" ? `, today not included) in time zone ${zone}` : ")";
+    out.interpretation.push(`time "${time.kind}" -> ${time.from}..${time.to} (inclusive${days}, resolved by code from now=${localNow.toISOString().slice(0, 10)}${ont.time?.defaultQuarter ? `; quarters default to ${ont.time.defaultQuarter}` : ""}`);
     if (!isUtc(zone) || /day|week/.test(time.kind)) out.interpretation.push(`time zone ${zone}: ${time.from}..${time.to} are calendar days there`);
+  }
+  const dayless = [];
+  for (const m of view().matchAll(/(?<![a-z0-9])(?:last|past)\s+days?(?![a-z0-9])/g)) {
+    dayless.push([m.index, m.index + m[0].length]);
+    problem("operator", `"${m[0]}" is not supported: it can mean yesterday, today or the last 24 hours. Ask "today", "yesterday" or "in the last N days"`, m.index, m.index + m[0].length);
   }
   const numDims = reach.filter((id) => dimOf(id).type === "number");
   const numDimsAll = Object.keys(ont.dimensions).filter((id) => dimOf(id).type === "number");
@@ -1626,10 +1659,10 @@ function resolve(question, ont, linker, opts) {
     }
     const codeLike = dims.filter((d) => linker.clusters(d).some((x) => [...x.raws].some((r) => findCodes(r.toLowerCase()).length)));
     const near = codeLike.filter((d) => linker.clusters(d).some((x) => codeKey(x.label).split(" ")[0] === codeKey(c.text).split(" ")[0]));
-    const named = cue ? dims : near.length ? near : codeLike;
-    const label = cue ? dimLabel(ont, dims[0]) : named.length ? [...new Set(named.map((d) => dimLabel(ont, d)))].join(" or ") : "value";
+    const named2 = cue ? dims : near.length ? near : codeLike;
+    const label = cue ? dimLabel(ont, dims[0]) : named2.length ? [...new Set(named2.map((d) => dimLabel(ont, d)))].join(" or ") : "value";
     const elsewhere = codeHits(linkedAll.filter((d) => !valueDims.includes(d)), c.text)[0];
-    problem("value", elsewhere && !cue ? `"${original(c.text)}" is a value of ${elsewhere.d}, which metric ${metricId} does not reach` : `no such ${label}: "${original(c.text)}" (a code matches a stored value whole, never in part${named.length ? "" : "; no value-linked definition holds it"})`, start, c.end);
+    problem("value", elsewhere && !cue ? `"${original(c.text)}" is a value of ${elsewhere.d}, which metric ${metricId} does not reach` : `no such ${label}: "${original(c.text)}" (a code matches a stored value whole, never in part${named2.length ? "" : "; no value-linked definition holds it"})`, start, c.end);
   }
   const claimed = [];
   const entityWordsAll = new Set(Object.keys(ont.entities).flatMap((e) => entityWordsOf(ont, e)));
@@ -1828,6 +1861,44 @@ function resolve(question, ont, linker, opts) {
       }
     };
     const valueBeyond = (start, end) => mentions.some((m) => (m.start === start || m.cueStart === start) && m.end > end);
+    const namesLinked = (m, E, own) => {
+      const d = dimOf(m.dim);
+      const cued = m.cueStart !== void 0 && m.cueStart < m.start;
+      const before = s.slice(0, m.start).trimEnd();
+      const ends = (x) => Math.max(0, ...dimWords(ont, x).filter((w) => new RegExp(`(?<![a-z0-9])${escRe(w)}$`).test(before)).map((w) => w.length));
+      if (Math.max(0, ...own.map(ends)) > ends(m.dim)) return false;
+      if (!cued && (/(^|_)(name|title|label)$/i.test(d.column) || d.column === d.entity)) return true;
+      if (cued) {
+        const cue = s.slice(m.cueStart, m.start);
+        const longest = (x) => Math.max(0, ...dimWords(ont, x).filter((w) => new RegExp(`(?<![a-z0-9])${escRe(w)}(?![a-z0-9])`).test(cue)).map((w) => w.length));
+        if (longest(m.dim) > Math.max(0, ...own.map(longest))) return true;
+      }
+      const nounHere = (t) => nouns.find((n) => t.start >= n.start && t.end <= n.end)?.entity;
+      const inValue = (t) => mentions.some((x) => t.start >= x.start && t.end <= x.end);
+      const words = new Set(dimWords(ont, m.dim).flatMap((w) => tokenize(w)));
+      let described = false;
+      for (const t of allToks.filter((x) => x.start >= m.end)) {
+        const noun = nounHere(t);
+        if (noun) {
+          if (noun === E) return true;
+          described = true;
+          break;
+        }
+        if (!(inValue(t) || words.has(t.t) || ["and", "or", "nor", "not", "the", "a", "an"].includes(t.t))) break;
+      }
+      if (!described) {
+        const listed = (t) => mentions.some((x) => x.dim === m.dim && t.start >= x.start && t.end <= x.end);
+        for (const t of allToks.filter((x) => x.end <= (m.from ?? m.cueStart ?? m.start)).reverse()) {
+          const noun = nounHere(t);
+          if (noun) {
+            if (noun === E) return true;
+            break;
+          }
+          if (!(listed(t) || words.has(t.t) || ["that", "which", "are", "is", "with", "whose", "having", "the", "a", "an", "not", "and", "or", "currently", "now", "still", "also"].includes(t.t))) break;
+        }
+      }
+      return /(^|_)code$/i.test(d.column) && /(?<![a-z0-9])(?:in|from|at|of|for)\s+(?:(?:the|a|an)\s+)?$/.test(s.slice(0, m.start));
+    };
     const nounAt = (k) => {
       let end = -1;
       const dims = [];
@@ -2002,6 +2073,22 @@ function resolve(question, ont, linker, opts) {
         problem("presence", r.why, n.start, noun.end);
       }
     }
+    for (const m of [...mentions]) {
+      const E = dimOf(m.dim).entity;
+      if (E === metric.base) continue;
+      const mine = /* @__PURE__ */ new Set([dimOf(m.dim).column.toLowerCase(), ...dimWords(ont, m.dim)]);
+      const own = Object.keys(ont.dimensions).filter((d) => dimOf(d).entity === metric.base && [dimOf(d).column.toLowerCase(), ...dimWords(ont, d)].some((w) => mine.has(w)));
+      if (!own.length || own.some((d) => tiedBy(d, m.dim))) continue;
+      const linkedOwn = own.filter((d) => linker.has(d));
+      if (m.labels.every((l) => linkedOwn.some((d) => linker.lookup(d, l).length))) continue;
+      if (namesLinked(m, E, own)) continue;
+      const counted = humanize(metric.base);
+      const other = humanize(E);
+      const at = m.from ?? m.cueStart ?? m.start;
+      drop(m.start, m.end);
+      problem("reading", `"${original(m.text)}" can be read two ways: ${counted} has its own ${dimLabel(ont, own[0])}, and "${original(m.text)}" is not one of its values${linkedOwn.length ? ` (known: ${listValues(linkedOwn)})` : " (they are not listed in the definitions)"}; it is a value of ${m.dim}, the ${dimLabel(ont, m.dim)} of the linked ${other}. For the ${other}'s, name it ("... ${original(m.text)} ${other}"); for the ${counted}'s, use one of its values`, at, m.end);
+      if (m.negated) problems.push({ kind: "negation", message: `the negation before "${original(m.text)}" could not be applied` });
+    }
     for (const m of mentions.filter((x) => x.negated)) {
       for (const n of m.notes) {
         const at = out.interpretation.indexOf(n);
@@ -2112,6 +2199,7 @@ function resolve(question, ont, linker, opts) {
     for (const [a, b] of claimed) cover(a, b);
     for (const x of atoms) cover(x.start, x.end);
     for (const c of codes) cover(c.start, c.end);
+    for (const [a, b] of dayless) cover(a, b);
     for (const cue of cues) for (const m of s.matchAll(new RegExp(`(?<![a-z0-9])${escRe(cue.phrase)}(?![a-z0-9])`, "g"))) {
       const next = allToks.find((t) => t.start >= m.index + cue.phrase.length && !(STOP.has(t.t) || FILLER.has(t.t) || NEGATORS.has(t.t) || t.t === "either"));
       if (next && mentions.some((x) => x.start === next.start && cue.dims.includes(x.dim))) cover(m.index, m.index + cue.phrase.length);
@@ -2199,64 +2287,98 @@ function resolve(question, ont, linker, opts) {
 
 // src/planner.ts
 var OPS = ["eq", "in", "gt", "gte", "lt", "lte", "neq", "empty", "present", "any", "linked", "unlinked"];
-var DATE = /^\d{4}-\d{2}-\d{2}$/;
+var isObject = (x) => !!x && typeof x === "object" && !Array.isArray(x);
+var named = (all, id) => typeof id === "string" && all && Object.prototype.hasOwnProperty.call(all, id) ? all[id] : void 0;
+var KEYS = { query: ["metric", "filters", "groupBy", "time", "orderBy", "limit", "keyed", "exists"], filter: ["dimension", "op", "value", "join", "note"], time: ["dimension", "from", "to", "kind", "label", "zone"], exists: ["join", "metric", "filters"] };
+var unknownKeys = (o, known, where) => Object.entries(o).filter(([k, v]) => v !== void 0 && !known.includes(k)).map(([k]) => `unknown key "${k}" in ${where} (it has: ${known.join(", ")})`);
+var given = (v) => v !== void 0 && v !== null && v !== "";
 function validateSemanticQuery(ont, q) {
   const issues = [];
-  if (!q || typeof q !== "object") return ["semantic query must be an object"];
+  if (!isObject(q)) return ["semantic query must be an object"];
   const sq = q;
-  const m = ont.metrics[sq.metric];
+  const m = named(ont.metrics, sq.metric);
   if (!m) return [`unknown metric "${String(sq.metric)}"`];
+  issues.push(...unknownKeys(sq, KEYS.query, "the query"));
+  for (const k of ["filters", "groupBy", "keyed"]) if (sq[k] != null && !Array.isArray(sq[k])) return [...issues, `${k} must be a list`];
+  for (const k of ["time", "exists"]) if (sq[k] != null && !isObject(sq[k])) return [...issues, `${k} must be an object`];
+  for (const k of ["groupBy", "keyed"]) for (const [i, g] of (sq[k] ?? []).entries()) if (typeof g !== "string") return [...issues, `${k}[${i}]: a group is the id of a dimension (a string)${isObject(g) ? `, not an object with ${Object.keys(g).map((x) => `"${x}"`).join(", ")}` : ""}`];
   const reach = new Set(reachableDimensions(ont, sq.metric));
   const flat = [];
-  for (const [i, f] of (sq.filters ?? []).entries()) {
+  const one = (i, f) => {
+    issues.push(...unknownKeys(f, KEYS.filter, `filters[${i}]`));
+    const unused = [...f.op === "linked" || f.op === "unlinked" ? [["dimension", f.dimension]] : [["join", f.join]], ...["linked", "unlinked", "empty", "present"].includes(f.op) ? [["value", f.value]] : []];
+    for (const [k, v] of unused) if (given(v)) issues.push(`filters[${i}]: "${k}" is not used by ${String(f.op)}`);
     if (f.op === "linked" || f.op === "unlinked") {
-      const j = ont.joins?.[f.join ?? ""];
+      const j = named(ont.joins, f.join);
       if (!j || j.from !== m.base) issues.push(`filters[${i}]: ${f.op} needs a join that starts at ${m.base}`);
-      continue;
-    }
-    if (f.op === "any") {
-      const list = Array.isArray(f.value) ? f.value : [];
-      if (list.length < 2 || list.some((x) => !x || x.op === "any")) issues.push(`filters[${i}]: any needs two or more filters`);
-      else for (const x of list) {
-        if (x.op === "linked" || x.op === "unlinked") {
-          const j = ont.joins?.[x.join ?? ""];
-          if (!j || j.from !== m.base) issues.push(`filters[${i}]: ${x.op} needs a join that starts at ${m.base}`);
-        } else flat.push([i, x]);
-      }
-      continue;
+      return;
     }
     flat.push([i, f]);
+  };
+  for (const [i, f] of (sq.filters ?? []).entries()) {
+    if (!isObject(f)) {
+      issues.push(`filters[${i}]: a filter must be an object`);
+      continue;
+    }
+    if (f.op !== "any") {
+      one(i, f);
+      continue;
+    }
+    issues.push(...unknownKeys(f, KEYS.filter, `filters[${i}]`));
+    for (const k of ["dimension", "join"]) if (given(f[k])) issues.push(`filters[${i}]: "${k}" is not used by any`);
+    const list = Array.isArray(f.value) ? f.value : [];
+    if (list.length < 2 || list.some((x) => !isObject(x) || x.op === "any")) issues.push(`filters[${i}]: any needs two or more filters in "value" (none of them "any")`);
+    else for (const x of list) one(i, x);
   }
   for (const [i, f] of flat) {
-    const d = ont.dimensions[f.dimension];
+    const d = named(ont.dimensions, f.dimension);
     if (!d) {
-      issues.push(`filters[${i}]: unknown dimension "${f.dimension}"`);
+      issues.push(f.dimension ? `filters[${i}]: unknown dimension "${f.dimension}"` : `filters[${i}]: ${String(f.op)} needs a dimension`);
       continue;
     }
     if (!reach.has(f.dimension)) issues.push(`filters[${i}]: dimension ${f.dimension} is not reachable from metric ${sq.metric}`);
-    if (!OPS.includes(f.op)) issues.push(`filters[${i}]: bad operator "${String(f.op)}"`);
+    if (!OPS.includes(f.op)) {
+      issues.push(`filters[${i}]: bad operator "${String(f.op)}"`);
+      continue;
+    }
     if (f.op === "empty" || f.op === "present") continue;
-    const vals = f.op === "in" ? Array.isArray(f.value) ? f.value : [NaN] : f.op === "neq" && Array.isArray(f.value) ? f.value : [f.value];
+    if (f.value === void 0) {
+      issues.push(`filters[${i}]: ${f.op} needs a value`);
+      continue;
+    }
+    if (f.op === "in" && !Array.isArray(f.value)) {
+      issues.push(`filters[${i}]: in needs a list of values`);
+      continue;
+    }
+    const vals = Array.isArray(f.value) && (f.op === "in" || f.op === "neq") ? f.value : [f.value];
+    if (d.type === "date") {
+      if (!(vals.every(isDay) || d.format === "epoch_ms" && vals.every((v) => typeof v === "number" && Number.isFinite(v)))) issues.push(`filters[${i}]: value ${JSON.stringify(f.value)} does not fit date dimension ${f.dimension}: give a day as YYYY-MM-DD (the days of the time zone)`);
+      continue;
+    }
     for (const v of vals) if (typeof v === "boolean" && ["eq", "in", "neq"].includes(f.op) ? false : d.type === "number" ? typeof v !== "number" || !Number.isFinite(v) : d.type === "string" ? typeof v !== "string" : typeof v !== "string" && typeof v !== "number") issues.push(`filters[${i}]: value ${JSON.stringify(v)} does not fit ${d.type} dimension ${f.dimension}`);
     if (d.type === "string" && f.op !== "eq" && f.op !== "in" && f.op !== "neq") issues.push(`filters[${i}]: only eq/in on string dimension ${f.dimension}`);
   }
   for (const k of sq.keyed ?? []) if (!(sq.groupBy ?? []).includes(k)) issues.push(`keyed: ${k} is not grouped`);
   if (sq.exists) {
-    const j = ont.joins?.[sq.exists.join];
-    const c = ont.metrics[sq.exists.metric];
+    issues.push(...unknownKeys(sq.exists, KEYS.exists, "exists"));
+    const j = named(ont.joins, sq.exists.join);
+    const c = named(ont.metrics, sq.exists.metric);
     if (!j || !c || j.to !== m.base || j.from !== c.base) issues.push("exists: needs a join from the base of exists.metric to the base of the metric");
     else issues.push(...validateSemanticQuery(ont, { metric: sq.exists.metric, ...sq.exists.filters ? { filters: sq.exists.filters } : {} }).map((x) => `exists: ${x}`));
   }
   for (const g of sq.groupBy ?? []) {
-    const d = ont.dimensions[g];
+    const d = named(ont.dimensions, g);
     if (!d) issues.push(`groupBy: unknown dimension "${g}"`);
     else if (!reach.has(g)) issues.push(`groupBy: ${g} is not reachable from metric ${sq.metric}`);
     else if (d.type === "date") issues.push(`groupBy: date dimension ${g} is not supported`);
   }
   if (sq.time) {
-    if (sq.time.dimension !== void 0 && m.timeCandidates?.length && !m.timeCandidates.includes(sq.time.dimension)) issues.push(`time.dimension: ${sq.time.dimension} is not one of ${m.timeCandidates.join(", ")}`);
+    issues.push(...unknownKeys(sq.time, KEYS.time, "time"));
+    const td = sq.time.dimension;
+    if (td !== void 0 && (m.timeCandidates?.length ? !m.timeCandidates.includes(td) : td !== m.time)) issues.push(`time.dimension: ${td} is not one of ${(m.timeCandidates?.length ? m.timeCandidates : [m.time ?? "(none)"]).join(", ")}`);
     if (!m.time) issues.push(`metric ${sq.metric} has no time dimension`);
-    if (!DATE.test(sq.time.from) || !DATE.test(sq.time.to) || sq.time.from > sq.time.to) issues.push("time: from/to must be YYYY-MM-DD with from <= to");
+    if (!isDay(sq.time.from) || !isDay(sq.time.to) || sq.time.from > sq.time.to) issues.push("time: from/to must be YYYY-MM-DD with from <= to");
+    if (sq.time.zone !== void 0 && !isZone(sq.time.zone)) issues.push(`time.zone: unknown time zone "${sq.time.zone}"`);
   }
   if (sq.limit !== void 0 && !(Number.isInteger(sq.limit) && sq.limit >= 1 && sq.limit <= maxRows(ont))) issues.push(`limit: integer 1..${maxRows(ont)}`);
   if (sq.orderBy !== void 0 && !["value_desc", "value_asc", "group"].includes(sq.orderBy)) issues.push("orderBy: value_desc|value_asc|group");
@@ -2335,7 +2457,25 @@ var PlanRefusal = class extends Error {
     this.name = "PlanRefusal";
   }
 };
-async function compile(ont, sq, source, linker, keep = []) {
+async function textDaysDiffer(source, table, column, from, to, cap, limit) {
+  const ctl = new AbortController();
+  let timer;
+  const late = new Promise((_, rej) => {
+    timer = setTimeout(() => {
+      ctl.abort();
+      rej(new PlanRefusal("refused", "timeout", [], `query exceeded the ${limit} ms statement timeout`));
+    }, limit);
+  });
+  const read = source.fetch(table, { columns: [column], where: [{ col: column, op: "gte", value: from }, { col: column, op: "lt", value: to }], limit: cap, signal: ctl.signal });
+  const rows = await Promise.race([read, late]).finally(() => clearTimeout(timer));
+  return rows.length >= cap || rows.some((r) => {
+    const v = r[column];
+    if (typeof v !== "string") return false;
+    const day = localDay(v, "UTC");
+    return day !== void 0 && day !== v.slice(0, 10);
+  });
+}
+async function compile(ont, sq, source, linker, keep = [], zone = "UTC") {
   const issues = validateSemanticQuery(ont, sq);
   if (issues.length) throw new PlanRefusal("refused", "invalid_query", issues);
   const m = ont.metrics[sq.metric];
@@ -2439,14 +2579,32 @@ async function compile(ont, sq, source, linker, keep = []) {
     if (j) return { col: `${j.to}.${j.on[0].right}`, op: f.op === "linked" ? "present" : "empty", values: [] };
     const col = `${dim(f.dimension).entity}.${dim(f.dimension).column}`;
     const op = f.op;
+    const days = Array.isArray(f.value) ? f.value : [f.value];
+    if (op !== "empty" && op !== "present" && dim(f.dimension).type === "date" && days.every(isDay)) return { col, op: "day", cmp: op, values: days, zone: dayZone };
     return { col, op, values: op === "empty" || op === "present" ? [] : stored(f.dimension, Array.isArray(f.value) ? f.value : [f.value]) };
+  };
+  const dayZone = sq.time?.zone ?? zone;
+  const pushDays = (d, cmp2, days) => {
+    const sorted = [...days].sort();
+    const bound = (day, n) => dim(d).format === "epoch_ms" ? toMs(addDaysIso(day, n)) : addDaysIso(day, n);
+    if (["eq", "in", "gt", "gte"].includes(cmp2)) push(d, { op: "gte", value: bound(sorted[0], cmp2 === "gt" ? -1 : -2) });
+    if (["eq", "in", "lt", "lte"].includes(cmp2)) push(d, { op: "lt", value: bound(sorted[sorted.length - 1], cmp2 === "lt" ? 2 : 3) });
   };
   const apply = (f) => {
     if (f.op === "any") {
       tests.push({ op: "any", tests: f.value.map(asTest) });
       return;
     }
-    if (f.op === "neq" || f.op === "empty" || f.op === "present" || linkOf(f) || loose.has(dim(f.dimension).entity)) {
+    if (!linkOf(f) && dim(f.dimension).type === "date") {
+      const t = asTest(f);
+      if (t.op === "day") {
+        tests.push(t);
+        if (!loose.has(dim(f.dimension).entity)) pushDays(f.dimension, t.cmp, t.values);
+        return;
+      }
+    }
+    const bool = source.kind !== "stdb" && (Array.isArray(f.value) ? f.value : [f.value]).some((v) => typeof v === "boolean");
+    if (bool || f.op === "neq" || f.op === "empty" || f.op === "present" || linkOf(f) || loose.has(dim(f.dimension).entity)) {
       tests.push(asTest(f));
       return;
     }
@@ -2461,15 +2619,15 @@ async function compile(ont, sq, source, linker, keep = []) {
   for (const f of top) apply(f);
   if (sq.time && timeDim) {
     const fmt = dim(timeDim).format ?? "iso";
-    const zone = sq.time.zone ?? "UTC";
-    const inCode = !isUtc(zone) || loose.has(dim(timeDim).entity);
+    const zone2 = sq.time.zone ?? "UTC";
+    const inCode = !isUtc(zone2) || loose.has(dim(timeDim).entity) || fmt !== "epoch_ms" && await textDaysDiffer(source, ont.entities[dim(timeDim).entity].table, dim(timeDim).column, addDaysIso(sq.time.from, -2), addDaysIso(exclusiveEnd(sq.time), 2), maxRows(ont) + 1, timeoutMs(ont));
     const from = inCode ? addDaysIso(sq.time.from, -2) : sq.time.from;
     const to = inCode ? addDaysIso(exclusiveEnd(sq.time), 2) : exclusiveEnd(sq.time);
     if (!loose.has(dim(timeDim).entity)) {
       push(timeDim, { op: "gte", value: fmt === "epoch_ms" ? toMs(from) : from });
       push(timeDim, { op: "lt", value: fmt === "epoch_ms" ? toMs(to) : to });
     }
-    if (inCode) tests.push({ col: `${dim(timeDim).entity}.${dim(timeDim).column}`, op: "days", values: [sq.time.from, sq.time.to], zone });
+    if (inCode) tests.push({ col: `${dim(timeDim).entity}.${dim(timeDim).column}`, op: "days", values: [sq.time.from, sq.time.to], zone: zone2 });
   }
   const cap = maxRows(ont) + 1;
   const steps = [];
@@ -2497,6 +2655,7 @@ async function compile(ont, sq, source, linker, keep = []) {
   const say = (t) => {
     if (t.op === "any") return `any of: ${t.tests.map(say).join("; or ")}`;
     if (t.op === "days") return `the day of ${table(t.col)} in ${t.zone} is ${t.values[0]}..${t.values[1]}`;
+    if (t.op === "day") return `the day of ${table(t.col)} in ${t.zone} is ${{ eq: "", in: "one of ", neq: "none of ", gt: "after ", gte: "on or after ", lt: "before ", lte: "on or before " }[t.cmp]}${t.values.join(", ")}${t.cmp === "neq" ? " (or it has no value)" : ""}`;
     if (t.op === "empty") return `${table(t.col)} has no value`;
     if (t.op === "present") return `${table(t.col)} has a value`;
     const list = t.values.map((v) => JSON.stringify(v)).join(", ");
@@ -2511,7 +2670,7 @@ async function compile(ont, sq, source, linker, keep = []) {
     const j = all[sq.exists.join];
     const refer = `${j.from}.${j.on[0].left}`;
     const key = `${j.to}.${j.on[0].right}`;
-    const plan = await compile(ont, { metric: sq.exists.metric, ...sq.exists.filters ? { filters: sq.exists.filters } : {} }, source, linker, [refer]);
+    const plan = await compile(ont, { metric: sq.exists.metric, ...sq.exists.filters ? { filters: sq.exists.filters } : {} }, source, linker, [refer], dayZone);
     steps.push({ kind: "exists", key, refer, plan });
     explain.push(`${explain.length + 1}. [in code] keep ${j.to} rows that have at least one matching ${j.from}:`, ...plan.explain.slice(0, -1).map((x) => `     ${x}`));
   }
@@ -2659,18 +2818,32 @@ function aggregate(rows, s, linker, ont) {
   return { groups, nullSkipped };
 }
 var blank = (v) => v === null || v === void 0 || v === "";
+var YES = /* @__PURE__ */ new Set(["true", "1", "yes", "y", "t"]);
+var NO = /* @__PURE__ */ new Set(["false", "0", "no", "n", "f"]);
+var yesNo = (v) => {
+  const w = String(v).trim().toLowerCase();
+  return YES.has(w) ? true : NO.has(w) ? false : void 0;
+};
+var same = (x, v) => typeof x === "boolean" || typeof v === "boolean" ? yesNo(x) !== void 0 && yesNo(x) === yesNo(v) : String(x) === String(v);
 function passes(row, t) {
   if (t.op === "any") return t.tests.some((x2) => passes(row, x2));
   const v = row[t.col];
   if (t.op === "empty") return blank(v);
   if (t.op === "present") return !blank(v);
-  if (t.op === "neq") return blank(v) || !t.values.some((x2) => String(x2) === String(v));
+  if (t.op === "day") {
+    const day = blank(v) ? void 0 : localDay(v, t.zone);
+    if (day === void 0) return t.cmp === "neq";
+    const d = t.values[0];
+    const listed = t.values.includes(day);
+    return t.cmp === "eq" || t.cmp === "in" ? listed : t.cmp === "neq" ? !listed : t.cmp === "gt" ? day > d : t.cmp === "gte" ? day >= d : t.cmp === "lt" ? day < d : day <= d;
+  }
+  if (t.op === "neq") return blank(v) || !t.values.some((x2) => same(x2, v));
   if (blank(v)) return false;
   if (t.op === "days") {
     const day = localDay(v, t.zone);
     return day !== void 0 && day >= t.values[0] && day <= t.values[1];
   }
-  if (t.op === "eq" || t.op === "in") return t.values.some((x2) => String(x2) === String(v));
+  if (t.op === "eq" || t.op === "in") return t.values.some((x2) => same(x2, v));
   const x = t.values[0];
   const a = typeof x === "number" ? Number(v) : String(v);
   const b = typeof x === "number" ? x : String(x);
@@ -2836,7 +3009,7 @@ function formatValue(v, unit) {
 function droppedAnswer(r) {
   const problems = r.problems ?? [];
   const has = (k) => problems.some((p) => p.kind === k);
-  const reason = has("value") ? "unknown_value" : has("operator") || has("or") ? "operator_not_supported" : has("negation") ? "negation_not_supported" : has("subject") ? "subject_not_supported" : "dropped_words";
+  const reason = has("value") ? "unknown_value" : has("reading") ? "ambiguous_value" : has("operator") || has("or") ? "operator_not_supported" : has("negation") ? "negation_not_supported" : has("subject") ? "subject_not_supported" : "dropped_words";
   const missing = problems.length ? problems.map((p) => p.message) : [`a definition for ${r.ignored.map((w) => `"${w}"`).join(", ")}`];
   const summary = `Cannot answer: ${problems.length ? problems.map((p) => p.message).join("; ") : `no definition for ${r.ignored.map((w) => `"${w}"`).join(", ")}`}. Not used: ${r.ignored.join(", ")}. No figure is given, because it would answer a different question.${r.suggestions?.length ? " " + r.suggestions.join(" ") : ""}`;
   return { status: "unanswerable", reason, missing, droppedWords: [...r.ignored], partial: true, ignored: [...r.ignored], summary };
@@ -2931,8 +3104,8 @@ var OntologyEngine = class {
       const draft = a.sources.definitions.filter((d) => d.trust === "draft");
       if (draft.length) a.draftDefinitions = draft.map((d) => `${d.kind}:${d.id}`);
       const joinMarked = new Set(Object.entries(this.ontology.joins ?? {}).filter(([, j]) => j.unreviewed).map(([id]) => `join:${id}`));
-      const named = (a.draftDefinitions ?? []).filter((x) => !joinMarked.has(x));
-      if (named.length && !this.o.unreviewed) a.warnings = [`DRAFT: this answer relies on definitions nobody has reviewed: ${named.join(", ")}. Say so when you give the figure; a person can review them (nexus-ontology certify, or approve a proposal).`, ...a.warnings];
+      const named2 = (a.draftDefinitions ?? []).filter((x) => !joinMarked.has(x));
+      if (named2.length && !this.o.unreviewed) a.warnings = [`DRAFT: this answer relies on definitions nobody has reviewed: ${named2.join(", ")}. Say so when you give the figure; a person can review them (nexus-ontology certify, or approve a proposal).`, ...a.warnings];
     }
     const at = (/* @__PURE__ */ new Date()).toISOString();
     const e = {
@@ -2986,7 +3159,7 @@ var OntologyEngine = class {
     if (r.status === "refused") return this.record(question, { ...base, status: "refused", reason: r.reason ?? "refused", summary: `Refused: ${r.interpretation[0] ?? "this question cannot be run"}` }, before, cx);
     if (r.status === "ambiguous") return this.record(question, { ...base, status: "ambiguous", reason: r.reason ?? "ambiguous", clarifications: r.clarifications, summary: r.clarifications.map((c) => `${c.question} ${c.interpretations.map((i) => `[${i.id}] ${i.label}`).join(" | ")}`).join(" ") }, before, cx);
     if (r.status === "unanswerable") return this.record(question, { ...base, status: "unanswerable", reason: r.reason ?? "unanswerable", missing: r.missing, ...r.reason === "no_metric" && r.ignored.length ? { unmatchedWords: r.ignored } : {}, summary: `Cannot answer: missing ${r.missing.join("; ")}.${r.interpretation[0] ? " " + r.interpretation[0] : ""}` }, before, cx);
-    if (r.ignored.length && (!opts.allowPartial || r.problems?.some((p) => p.kind !== "value"))) return this.record(question, { ...base, ...droppedAnswer(r) }, before, cx);
+    if (r.ignored.length && (!opts.allowPartial || r.problems?.some((p) => p.kind !== "value" && p.kind !== "reading"))) return this.record(question, { ...base, ...droppedAnswer(r) }, before, cx);
     let sq;
     try {
       sq = await this.planner.plan({ question, resolution: r, ontology: this.ontology, linker: this.linker });
@@ -2998,18 +3171,24 @@ var OntologyEngine = class {
   /** run a SemanticQuery directly (the data_sql surface) */
   async run(sq) {
     const before = this.guarded.log.length;
-    if (sq.time && !sq.time.zone && !isUtc(this.zone)) sq = { ...sq, time: { ...sq.time, zone: this.zone } };
     const issues = validateSemanticQuery(this.ontology, sq);
     if (issues.length) return this.record(null, { ...empty(), status: "refused", reason: "invalid_query", summary: `Invalid semantic query: ${issues.join("; ")}` }, before, { kind: "query" });
+    if (sq.time) sq = { ...sq, time: { ...sq.time, kind: sq.time.kind ?? "explicit", label: sq.time.label ?? "explicit range", ...sq.time.zone || isUtc(this.zone) ? {} : { zone: this.zone } } };
     try {
       await this.init();
     } catch (e) {
       return this.record(null, { ...empty(), status: "refused", reason: "source_error", summary: `Could not read the data source: ${e.message}` }, before, { kind: "query" });
     }
     const defs = [{ id: sq.metric, kind: "metric", definition: metricText(this.ontology, sq.metric) }];
-    for (const f of sq.filters ?? []) defs.push({ id: f.dimension, kind: "dimension", definition: `${this.ontology.dimensions[f.dimension].entity}.${this.ontology.dimensions[f.dimension].column}` });
+    if (sq.exists) defs.push({ id: sq.exists.metric, kind: "metric", definition: metricText(this.ontology, sq.exists.metric) });
+    const dimensions = (list = []) => list.flatMap((f) => f.op === "any" ? dimensions(f.value) : f.op === "linked" || f.op === "unlinked" ? [] : [f.dimension]);
+    for (const id of /* @__PURE__ */ new Set([...dimensions(sq.filters), ...dimensions(sq.exists?.filters)])) {
+      const d = this.ontology.dimensions[id];
+      defs.push({ id, kind: "dimension", definition: `${d.entity}.${d.column}` });
+    }
     if (sq.time) defs.push({ id: "time", kind: "time", definition: `${sq.time.label}: ${sq.time.from} to ${sq.time.to} inclusive` });
-    const r = { status: "resolved", clarifications: [], missing: [], interpretation: [], definitions: defs, ignored: [], query: sq };
+    const dated = [...dimensions(sq.filters), ...dimensions(sq.exists?.filters)].some((id) => this.ontology.dimensions[id].type === "date");
+    const r = { status: "resolved", clarifications: [], missing: [], interpretation: dated ? [`conditions on a date column compare calendar days in time zone ${sq.time?.zone ?? this.zone}`] : [], definitions: defs, ignored: [], query: sq };
     return this.finish(null, sq, r, before, { kind: "query" });
   }
   async finish(question, sq, r, before, cx = {}) {
@@ -3017,7 +3196,7 @@ var OntologyEngine = class {
     const m = ont.metrics[sq.metric];
     const base = { ...empty(), status: "ok", ...question ? { question } : {}, interpretation: r.interpretation, definitionsUsed: [...r.definitions], semanticQuery: sq, summary: "" };
     try {
-      const plan = await compile(ont, sq, this.guarded, this.linker);
+      const plan = await compile(ont, sq, this.guarded, this.linker, [], this.zone);
       base.explain = plan.explain;
       const unrevJoins = [];
       for (const s of allSteps(plan)) if (s.kind === "join" && !base.definitionsUsed.some((d) => d.kind === "join" && d.id === s.join)) {
@@ -3032,7 +3211,7 @@ var OntologyEngine = class {
       base.warnings = [...res.warnings, ...this.linker.problems];
       if (r.codes?.length && m.where?.length && !sq.groupBy?.length && m.agg === "count" && !res.groups[0]?.value) {
         const open = { ...ont, metrics: { ...ont.metrics, [sq.metric]: { ...m, where: [] } } };
-        const found = await execute(open, await compile(open, sq, this.guarded, this.linker), this.guarded, this.linker);
+        const found = await execute(open, await compile(open, sq, this.guarded, this.linker, [], this.zone), this.guarded, this.linker);
         if (found.groups[0]?.value) {
           const why = `${found.groups[0].value} row(s) match, but all are left out by the conditions of "${m.label ?? sq.metric}" (${metricText(ont, sq.metric)}); ask with a definition that includes them`;
           return this.record(question, { ...base, status: "unanswerable", reason: "outside_definition", missing: [why], summary: `Cannot answer: ${why}.` }, before, cx);
@@ -3598,16 +3777,16 @@ var homeOf = (env) => (
 var isNoDemo = (env = process.env) => /^(1|true|yes|on)$/i.test(String(env["ONTOLOGY_NO_DEMO"] ?? "").trim());
 var configFiles = (env = process.env, cwd = process.cwd()) => env["ONTOLOGY_CONFIG"] ? [path3.resolve(cwd, env["ONTOLOGY_CONFIG"])] : [path3.join(cwd, ".cortex", "ontology.json"), path3.join(homeOf(env), ".cortex", "ontology.json")];
 function loadConfig(file, env = process.env, cwd = process.cwd()) {
-  const named = file ? { path: path3.resolve(cwd, file), by: "the config file given" } : env["ONTOLOGY_CONFIG"] ? { path: path3.resolve(cwd, env["ONTOLOGY_CONFIG"]), by: "ONTOLOGY_CONFIG" } : void 0;
-  if (named) {
+  const named2 = file ? { path: path3.resolve(cwd, file), by: "the config file given" } : env["ONTOLOGY_CONFIG"] ? { path: path3.resolve(cwd, env["ONTOLOGY_CONFIG"]), by: "ONTOLOGY_CONFIG" } : void 0;
+  if (named2) {
     try {
-      if (!fs5.statSync(named.path).isFile()) throw new Error("it is not a file");
-      fs5.accessSync(named.path, fs5.constants.R_OK);
+      if (!fs5.statSync(named2.path).isFile()) throw new Error("it is not a file");
+      fs5.accessSync(named2.path, fs5.constants.R_OK);
     } catch (e) {
-      throw new Error(`${named.by} names ${named.path}, which ${e.code === "ENOENT" ? "does not exist" : `cannot be read (${e.code ?? e.message})`}. No other config is used in its place: fix the path${file ? "" : ", create it with `nexus-ontology connect`, or unset ONTOLOGY_CONFIG"}.`);
+      throw new Error(`${named2.by} names ${named2.path}, which ${e.code === "ENOENT" ? "does not exist" : `cannot be read (${e.code ?? e.message})`}. No other config is used in its place: fix the path${file ? "" : ", create it with `nexus-ontology connect`, or unset ONTOLOGY_CONFIG"}.`);
     }
   }
-  for (const f of named ? [named.path] : configFiles(env, cwd)) {
+  for (const f of named2 ? [named2.path] : configFiles(env, cwd)) {
     try {
       if (!fs5.existsSync(f)) continue;
       const cfg = JSON.parse(fs5.readFileSync(f, "utf8"));
@@ -3672,7 +3851,7 @@ async function openEngine(name, cfg = loadConfig(), o = {}) {
   const id = name ?? pickSource(cfg, o.cwd).name;
   const entry = id ? cfg.sources[id] : void 0;
   if (!id || !entry) throw new Error(`unknown data source "${name ?? ""}"; configured: ${Object.keys(cfg.sources).join(", ") || "(none)"}${Object.keys(cfg.sources).length ? "" : " \u2014 connect one with: nexus-ontology connect --sqlite <file> | --stdb <database>"}`);
-  const stale = typeof entry.reviewed === "boolean" && entry.ontology ? await (await import("./setup-DOELJHP6.js")).refreshStaleDraft(id, entry, { env: o.env ?? process.env, ...o.cwd ? { cwd: o.cwd } : {} }) : {};
+  const stale = typeof entry.reviewed === "boolean" && entry.ontology ? await (await import("./setup-EGH4KJLJ.js")).refreshStaleDraft(id, entry, { env: o.env ?? process.env, ...o.cwd ? { cwd: o.cwd } : {} }) : {};
   const src = await openSource(entry.source);
   const ontology = o.ontology ?? (entry.ontology ? loadOntology(entry.ontology) : src.ontology);
   if (!ontology) throw new Error(`source "${id}" needs an "ontology" file`);
@@ -3753,4 +3932,4 @@ export {
   plannerFromConfig,
   openEngine
 };
-//# sourceMappingURL=chunk-COX3TGDA.js.map
+//# sourceMappingURL=chunk-XCEDYUUU.js.map

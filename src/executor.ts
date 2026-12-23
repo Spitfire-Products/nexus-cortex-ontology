@@ -66,15 +66,24 @@ function aggregate(rows: Row[], s: AggStep, linker: Linker, ont: Ontology): { gr
 }
 
 const blank = (v: unknown): boolean => v === null || v === undefined || v === '';
+const YES = new Set(['true', '1', 'yes', 'y', 't']); const NO = new Set(['false', '0', 'no', 'n', 'f']);
+const yesNo = (v: unknown): boolean | undefined => { const w = String(v).trim().toLowerCase(); return YES.has(w) ? true : NO.has(w) ? false : undefined; };
+/** a condition's value against a stored one; a boolean on either side means yes / no, however the other side writes it */
+const same = (x: unknown, v: unknown): boolean => (typeof x === 'boolean' || typeof v === 'boolean' ? yesNo(x) !== undefined && yesNo(x) === yesNo(v) : String(x) === String(v));
 /** does a joined row pass a condition? */
 export function passes(row: Row, t: RowTest): boolean {
   if (t.op === 'any') return t.tests.some((x) => passes(row, x));
   const v = row[t.col];
   if (t.op === 'empty') return blank(v); if (t.op === 'present') return !blank(v);
-  if (t.op === 'neq') return blank(v) || !t.values.some((x) => String(x) === String(v));
+  if (t.op === 'day') {
+    const day = blank(v) ? undefined : localDay(v, t.zone); if (day === undefined) return t.cmp === 'neq';
+    const d = t.values[0]!; const listed = t.values.includes(day);
+    return t.cmp === 'eq' || t.cmp === 'in' ? listed : t.cmp === 'neq' ? !listed : t.cmp === 'gt' ? day > d : t.cmp === 'gte' ? day >= d : t.cmp === 'lt' ? day < d : day <= d;
+  }
+  if (t.op === 'neq') return blank(v) || !t.values.some((x) => same(x, v));
   if (blank(v)) return false;
   if (t.op === 'days') { const day = localDay(v, t.zone); return day !== undefined && day >= t.values[0] && day <= t.values[1]; }
-  if (t.op === 'eq' || t.op === 'in') return t.values.some((x) => String(x) === String(v));
+  if (t.op === 'eq' || t.op === 'in') return t.values.some((x) => same(x, v));
   const x = t.values[0]; const a = typeof x === 'number' ? Number(v) : String(v); const b = typeof x === 'number' ? x : String(x);
   return t.op === 'gt' ? a > b : t.op === 'gte' ? a >= b : t.op === 'lt' ? a < b : a <= b;
 }

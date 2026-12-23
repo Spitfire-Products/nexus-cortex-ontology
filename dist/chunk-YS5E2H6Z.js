@@ -2,7 +2,7 @@ import {
   PROPOSAL_KINDS,
   listProposals,
   propose
-} from "./chunk-3G5YCPJV.js";
+} from "./chunk-A365UOKV.js";
 import {
   SetupError,
   approveDraft,
@@ -14,15 +14,15 @@ import {
   formatRemove,
   isReadOnly,
   removeSource
-} from "./chunk-JZD57AFR.js";
+} from "./chunk-3I33BKIS.js";
 import {
   VERSION
-} from "./chunk-6VYYECCR.js";
+} from "./chunk-54WDB5FT.js";
 import {
   loadConfig,
   openEngine,
   pickSource
-} from "./chunk-COX3TGDA.js";
+} from "./chunk-XCEDYUUU.js";
 
 // src/mcp.ts
 import fs from "node:fs";
@@ -31,13 +31,14 @@ import { z } from "zod";
 var json = (v) => ({ content: [{ type: "text", text: typeof v === "string" ? v : JSON.stringify(v, null, 2) }] });
 var fail = (e) => ({ isError: true, content: [{ type: "text", text: e instanceof SetupError ? `${e.message}` : `Failed: ${e?.message ?? String(e)}` }] });
 var filterSchema = z.object({
-  dimension: z.string(),
+  dimension: z.string().optional(),
   op: z.enum(["eq", "in", "gt", "gte", "lt", "lte", "neq", "empty", "present", "any", "linked", "unlinked"]),
-  value: z.unknown(),
+  value: z.unknown().optional(),
   /** 0.2.3: the join of `linked` / `unlinked` */
-  join: z.string().optional()
-});
-var timeSchema = z.object({ from: z.string(), to: z.string(), kind: z.string().default("explicit"), label: z.string().default("explicit range") });
+  join: z.string().optional(),
+  note: z.string().optional()
+}).strict();
+var timeSchema = z.object({ from: z.string(), to: z.string(), kind: z.string().default("explicit"), label: z.string().default("explicit range"), dimension: z.string().optional(), zone: z.string().optional() }).strict();
 function noSource(readOnly) {
   return {
     status: "unanswerable",
@@ -111,9 +112,9 @@ function createOntologyMCP(cfg, open, opts = {}) {
       return fail(e);
     }
   });
-  server.registerTool("data_sql", {
-    description: "Run a structured query when you already know the exact metric and dimension names (from data_describe): a SemanticQuery in JSON, NOT SQL: {metric, filters:[{dimension,op,value}], groupBy:[dimension], time:{from,to}, orderBy, limit}. Validated against the ontology; read-only. For a plain-language question use data_query.",
-    inputSchema: { semantic_query: z.object({ metric: z.string(), filters: z.array(filterSchema).optional(), groupBy: z.array(z.string()).optional(), time: timeSchema.optional(), orderBy: z.enum(["value_desc", "value_asc", "group"]).optional(), limit: z.number().int().optional(), keyed: z.array(z.string()).optional(), exists: z.object({ join: z.string(), metric: z.string(), filters: z.array(filterSchema).optional() }).optional() }), source: z.string().optional() }
+  const sql = server.registerTool("data_sql", {
+    description: 'Run a structured query when you already know the exact metric and dimension names (from data_describe): a SemanticQuery in JSON, NOT SQL: {metric, filters:[{dimension,op,value}], groupBy:[dimension], time:{from,to}, orderBy, limit}. eq/in/neq/gt/gte/lt/lte take dimension and value; empty/present take a dimension only; linked/unlinked take {op, join} only; {op:"any", value:[filters]} = at least one holds. Validated against the ontology; read-only. For a plain-language question use data_query.',
+    inputSchema: { semantic_query: z.object({ metric: z.string(), filters: z.array(filterSchema).optional(), groupBy: z.array(z.string()).optional(), time: timeSchema.optional(), orderBy: z.enum(["value_desc", "value_asc", "group"]).optional(), limit: z.number().int().optional(), keyed: z.array(z.string()).optional(), exists: z.object({ join: z.string(), metric: z.string(), filters: z.array(filterSchema).optional() }).strict().optional() }).strict(), source: z.string().optional() }
   }, async ({ semantic_query, source }) => {
     try {
       if (noSources()) return json(noSource(readOnly));
@@ -122,6 +123,8 @@ function createOntologyMCP(cfg, open, opts = {}) {
       return fail(e);
     }
   });
+  const args = sql.inputSchema;
+  if (args?.strict) sql.inputSchema = args.strict();
   server.registerTool("data_proposals", {
     description: "List the changes to the definitions that are waiting for a person to review (or, with status, accepted / rejected / all): id, kind, target, the exact change, the reason and evidence. Read-only. Call it before data_propose so you do not propose what is already waiting; a proposal that was rejected is not raised again. You cannot accept or reject: that is the user's act (nexus-ontology review <source> <id> --accept | --reject; from the harness: cortex ontology review \u2026).",
     inputSchema: { source: z.string().optional(), status: z.enum(["pending", "accepted", "rejected", "all"]).optional() }
@@ -212,4 +215,4 @@ function createOntologyMCP(cfg, open, opts = {}) {
 export {
   createOntologyMCP
 };
-//# sourceMappingURL=chunk-PZIIOBW2.js.map
+//# sourceMappingURL=chunk-YS5E2H6Z.js.map

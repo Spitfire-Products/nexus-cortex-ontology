@@ -44,7 +44,7 @@ describe('time resolution (by code, relative to an injected now)', () => {
   it('months, years, weeks, days, explicit dates, ytd', () => {
     expect(t('last month')).toMatchObject({ from: '2026-11-01', to: '2026-11-30' }); expect(t('in march 2026')).toMatchObject({ from: '2026-03-01', to: '2026-03-31' });
     expect(t('last year')).toMatchObject({ from: '2025-01-01', to: '2025-12-31' }); expect(t('in 2025')).toMatchObject({ from: '2025-01-01', to: '2025-12-31' });
-    expect(t('last week')).toMatchObject({ from: '2026-11-23', to: '2026-11-29' }); expect(t('last 30 days')).toMatchObject({ from: '2026-11-06', to: '2026-12-06' });
+    expect(t('last week')).toMatchObject({ from: '2026-11-23', to: '2026-11-29' }); expect(t('last 30 days')).toMatchObject({ from: '2026-11-07', to: '2026-12-06' });   // 0.2.4: 30 calendar days, today included
     expect(t('between 2026-07-01 and 2026-07-31')).toMatchObject({ from: '2026-07-01', to: '2026-07-31' }); expect(t('year to date')).toMatchObject({ from: '2026-01-01', to: '2026-12-06' });
     expect(t('no time words here')).toBeUndefined();
   });

@@ -82,6 +82,8 @@ export interface FetchStep { kind: 'fetch'; entity: string; table: string; colum
 export type RowTest =
   | { col: string; op: 'eq' | 'in' | 'neq' | 'empty' | 'present' | 'gt' | 'gte' | 'lt' | 'lte'; values: unknown[] }
   | { col: string; op: 'days'; values: [string, string]; zone: string }
+  /** 0.2.4: a condition on a date column: the calendar day of the stored value in `zone` against the days asked */
+  | { col: string; op: 'day'; cmp: 'eq' | 'in' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte'; values: string[]; zone: string }
   | { op: 'any'; tests: RowTest[] };
 export interface JoinStep { kind: 'join'; join: string; from: string; to: string; on: JoinOn[]; asof?: JoinDef['asof']; text: string; reportUnmatched: boolean; /** 0.2.3: a row with no partner is kept (with no values from the joined table) */ outer?: boolean; }
 /** 0.2.3: the conditions of the joined rows (after every join) */

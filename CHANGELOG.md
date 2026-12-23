@@ -2,6 +2,25 @@
 
 Releases before 0.2.0 were described in the git log of the monorepo and in the harness's changelogs; this file starts with 0.2.0.
 
+## 0.2.4
+
+**Behaviour changes: some `ok` figures are different, and some questions that were `ok` are now refused.** Ontology files and configs of 0.1.x / 0.2.x load unchanged.
+
+- **"in the last N days" / "past N days" is N calendar days that end today** (today included, in the configured zone). 0.2.3 counted N+1 days: "last 7 days" covered 8. The interpretation line states the range, the number of days, "today included" and the zone. "last N weeks / months / quarters / years" keep their meaning (whole periods before the current one).
+- **"last day" / "past day" without a number is refused** (`operator_not_supported`): it can mean yesterday, today or the last 24 hours. Ask "today", "yesterday" or "in the last 1 day".
+- **"previous day" / "previous N days" are whole days before today** ("previous day" is yesterday; 0.2.3 also counted today).
+- **A value only a linked table has is not quietly taken from it** when the counted table has its own column of the same meaning (the same column name, or a shared synonym): "how many active documents", where documents have a `status` without "active" and departments have one with it, is now `unanswerable` with the new reason `ambiguous_value`. Name the linked thing ("documents in active departments", "documents of departments that are active") and it is answered through the link as before. A linked thing called by its own name ("documents in Sales", "Sales documents") is answered as before.
+
+- **Date columns are compared by whole days of the time zone.** A condition on a date column in `data_sql` / `nexus-ontology query` (`eq`, `neq`, `in`, `gt`, `gte`, `lt`, `lte`) takes a day as `YYYY-MM-DD` and means the calendar day of the stored date-time in the zone; 0.2.3 compared the text ("sent_at = 2026-12-22" matched nothing). Anything else (a date-time, "yesterday", a day that does not exist) is refused; a column of epoch milliseconds also still takes a number.
+- **Period figures change where stored date-times carry an offset.** Stamps written "+00", "+09" or with " UTC" were left out in every zone, and in UTC an offset such as "-08:00" was compared as text (the wrong day near midnight). Both are now read as the instant they are.
+- **`data_sql` / `nexus-ontology query` are strict.** A misspelled or unknown key (`filter`, `group_by`, `timezone` inside `time` …), or a key its op does not read (`value` on `linked`, `join` on `eq`), is refused (`invalid_query`) and named; 0.2.3 dropped it and answered without it. The `data_sql` input schema says `additionalProperties: false` (the MCP server then refuses the call before the engine sees it, also a stray argument beside `semantic_query`).
+
+### Notes
+- Fixed: `data_sql` and `nexus-ontology query` crashed on the filter ops `any`, `linked` and `unlinked` of 0.2.3, and the `data_sql` input schema demanded a `value` (and a `dimension`) from ops that have none.
+- Fixed (structured path): a boolean value on a 0/1, yes/no or true/false column gave a wrong figure with `neq` (every row) and a source error with `eq` / `in`; an unknown `time.zone` was accepted; `data_sql` silently dropped `time.dimension` and `time.zone`; a `time.dimension` a metric does not offer was ignored; a malformed query (a filter that is not an object, `filters` that is not a list) threw instead of being refused.
+- With `ambiguous_value`, `allowPartial` answers without the word (`partial`, `ignored`), except where it was negated or joined by "and" / "or".
+- The drafting code did not change: drafts are not re-drafted.
+
 ## 0.2.3
 
 **Behaviour changes: more questions are refused, and some `ok` figures are different.** 0.2.2 could answer `ok` while reading a word as something else ("or" as "and", a "by X" that was swallowed, "today" as the UTC day, a count of one table for a question about another, the total of a column for "how many ... with X"). Ontology files and configs of 0.1.x / 0.2.x load unchanged.

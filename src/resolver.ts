@@ -23,7 +23,7 @@ export interface Resolution {
   query?: SemanticQuery; clarifications: Clarification[]; missing: string[]; reason?: string;
   interpretation: string[]; definitions: DefinitionUsed[]; /** words of the question that nothing used */ ignored: string[];
   /** 0.2.1: why some of those words could not be used: a value that does not exist, a negation or an "or" that cannot be honoured */
-  problems?: Array<{ kind: 'value' | 'negation' | 'presence' | 'or' | 'operator' | 'subject'; message: string }>;
+  problems?: Array<{ kind: 'value' | 'negation' | 'presence' | 'or' | 'operator' | 'subject' | /** 0.2.4: a value only a LINKED table has, where the counted one has a column of the same meaning */ 'reading'; message: string }>;
   /** 0.2.3: the dimensions a code of the question filtered */ codes?: string[];
   /** 0.2.1: the nearest definitions to the unused words, ready to show */ suggestions?: string[];
   /** 0.2.2: dimensions whose column has to be read (`linker.classify`) before "with" / "no" can be understood; resolve again after that */ need?: string[];
@@ -327,9 +327,15 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
     if (!timeDim) return { ...out, status: 'unanswerable', reason: 'no_time_dimension', missing: [`a time dimension for metric ${metricId} (its source has no date column)`], interpretation: out.interpretation };
     time = { ...time, dimension: timeDim };
     out.definitions.push({ id: 'time', kind: 'time', definition: `${time.label}: ${time.from} to ${time.to} inclusive on ${timeDim}` });
-    out.interpretation.push(`time "${time.kind}" -> ${time.from}..${time.to} (inclusive), resolved by code from now=${localNow.toISOString().slice(0, 10)}${ont.time?.defaultQuarter ? `; quarters default to ${ont.time.defaultQuarter}` : ''}`);
+    // a range of days says how many, whether today is one of them and, in the same line, its zone (every other period keeps its line, and the zone line below)
+    const days = time.kind === 'rolling_days' ? `, ${(Date.parse(time.to) - Date.parse(time.from)) / 86_400_000 + 1} calendar day(s), today included) in time zone ${zone}` : time.kind === 'previous_days' ? `, today not included) in time zone ${zone}` : ')';
+    out.interpretation.push(`time "${time.kind}" -> ${time.from}..${time.to} (inclusive${days}, resolved by code from now=${localNow.toISOString().slice(0, 10)}${ont.time?.defaultQuarter ? `; quarters default to ${ont.time.defaultQuarter}` : ''}`);
     if (!isUtc(zone) || /day|week/.test(time.kind)) out.interpretation.push(`time zone ${zone}: ${time.from}..${time.to} are calendar days there`);
   }
+
+  // "last day" / "past day" without a number: not a period (`parseTime` leaves it), and never dropped as a mere word
+  const dayless: Array<[number, number]> = [];
+  for (const m of view().matchAll(/(?<![a-z0-9])(?:last|past)\s+days?(?![a-z0-9])/g)) { dayless.push([m.index!, m.index! + m[0].length]); problem('operator', `"${m[0]}" is not supported: it can mean yesterday, today or the last 24 hours. Ask "today", "yesterday" or "in the last N days"`, m.index!, m.index! + m[0].length); }
 
   // 4. numeric constraints with units
   const numDims = reach.filter((id) => dimOf(id).type === 'number'); const numDimsAll = Object.keys(ont.dimensions).filter((id) => dimOf(id).type === 'number');
@@ -608,6 +614,30 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
     // the values read inside the name of a dimension were not values
     const drop = (start: number, end: number): void => { for (const m of mentions.filter((x) => x.start >= start && x.end <= end)) { mentions.splice(mentions.indexOf(m), 1); for (const n of m.notes) { const at = out.interpretation.indexOf(n); if (at >= 0) out.interpretation.splice(at, 1); } const d = out.definitions.indexOf(m.def); if (d >= 0) out.definitions.splice(d, 1); } };
     const valueBeyond = (start: number, end: number): boolean => mentions.some((m) => (m.start === start || m.cueStart === start) && m.end > end);
+    /** does the question say that this value is the linked thing's? Its NAME ("Sales documents", "not in Sales"), "active departments", "departments that are active", "department status closed" */
+    const namesLinked = (m: Mention, E: string, own: string[]): boolean => {
+      const d = dimOf(m.dim); const cued = m.cueStart !== undefined && m.cueStart < m.start;
+      // words right before it that only the counted table's column has ("with name Harbor") say whose value was meant
+      const before = s.slice(0, m.start).trimEnd(); const ends = (x: string): number => Math.max(0, ...dimWords(ont, x).filter((w) => new RegExp(`(?<![a-z0-9])${escRe(w)}$`).test(before)).map((w) => w.length));
+      if (Math.max(0, ...own.map(ends)) > ends(m.dim)) return false;
+      // the linked thing called by its own name is that thing (unless a word such as "name" points at a column both have)
+      if (!cued && (/(^|_)(name|title|label)$/i.test(d.column) || d.column === d.entity)) return true;
+      // a cue only the linked column has ("department status closed")
+      if (cued) { const cue = s.slice(m.cueStart, m.start); const longest = (x: string): number => Math.max(0, ...dimWords(ont, x).filter((w) => new RegExp(`(?<![a-z0-9])${escRe(w)}(?![a-z0-9])`).test(cue)).map((w) => w.length)); if (longest(m.dim) > Math.max(0, ...own.map(longest))) return true; }
+      const nounHere = (t: Tok): string | undefined => nouns.find((n) => t.start >= n.start && t.end <= n.end)?.entity;
+      const inValue = (t: Tok): boolean => mentions.some((x) => t.start >= x.start && t.end <= x.end);
+      // the noun it stands before: "active departments", "active or closed departments", "active status departments"; another noun there is what it describes
+      const words = new Set(dimWords(ont, m.dim).flatMap((w) => tokenize(w)));
+      let described = false;
+      for (const t of allToks.filter((x) => x.start >= m.end)) { const noun = nounHere(t); if (noun) { if (noun === E) return true; described = true; break; } if (!(inValue(t) || words.has(t.t) || ['and', 'or', 'nor', 'not', 'the', 'a', 'an'].includes(t.t))) break; }
+      // the noun before it: "departments that are active", "in departments with status active". A value of ANOTHER column in between ("in depot Harbor that are active") leaves it open
+      if (!described) {
+        const listed = (t: Tok): boolean => mentions.some((x) => x.dim === m.dim && t.start >= x.start && t.end <= x.end);
+        for (const t of allToks.filter((x) => x.end <= (m.from ?? m.cueStart ?? m.start)).reverse()) { const noun = nounHere(t); if (noun) { if (noun === E) return true; break; } if (!(listed(t) || words.has(t.t) || ['that', 'which', 'are', 'is', 'with', 'whose', 'having', 'the', 'a', 'an', 'not', 'and', 'or', 'currently', 'now', 'still', 'also'].includes(t.t))) break; }
+      }
+      // a CODE of the linked thing after a word of place names that thing: "for LIB-001"
+      return /(^|_)code$/i.test(d.column) && /(?<![a-z0-9])(?:in|from|at|of|for)\s+(?:(?:the|a|an)\s+)?$/.test(s.slice(0, m.start));
+    };
     const nounAt = (k: number): { dims: string[]; end: number; link?: string } | undefined => {
       let end = -1; const dims: string[] = [];
       for (const d of reach) for (const p of namePhrases(ont, d)) { const e = seq(k, p); if (e < 0) continue; if (e > end) { end = e; dims.length = 0; } if (e === end && !dims.includes(d)) dims.push(d); }
@@ -712,6 +742,22 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
       const r = apply(noun, n.start, true, false, s.slice(t.start, noun.end), t.start);
       if (r === 'done') { drop(n.start, noun.end); consume(t.start, noun.end); } else if (r !== 'no') { drop(n.start, noun.end); problem('presence', r.why, n.start, noun.end); }
     }
+    // 0.2.4: a bare value only a LINKED table has, where the counted table has its own column of that meaning, is not quietly taken from the linked one
+    for (const m of [...mentions]) {
+      const E = dimOf(m.dim).entity; if (E === metric.base) continue;
+      // the counted table's columns of the same meaning: the same name, or a shared word for it (a column a join ties to this one IS this one)
+      const mine = new Set([dimOf(m.dim).column.toLowerCase(), ...dimWords(ont, m.dim)]);
+      const own = Object.keys(ont.dimensions).filter((d) => dimOf(d).entity === metric.base && [dimOf(d).column.toLowerCase(), ...dimWords(ont, d)].some((w) => mine.has(w)));
+      if (!own.length || own.some((d) => tiedBy(d, m.dim))) continue;
+      const linkedOwn = own.filter((d) => linker.has(d));
+      if (m.labels.every((l) => linkedOwn.some((d) => linker.lookup(d, l).length))) continue;
+      if (namesLinked(m, E, own)) continue;
+      const counted = humanize(metric.base); const other = humanize(E); const at = m.from ?? m.cueStart ?? m.start;
+      drop(m.start, m.end);
+      problem('reading', `"${original(m.text)}" can be read two ways: ${counted} has its own ${dimLabel(ont, own[0]!)}, and "${original(m.text)}" is not one of its values${linkedOwn.length ? ` (known: ${listValues(linkedOwn)})` : ' (they are not listed in the definitions)'}; it is a value of ${m.dim}, the ${dimLabel(ont, m.dim)} of the linked ${other}. For the ${other}'s, name it ("... ${original(m.text)} ${other}"); for the ${counted}'s, use one of its values`, at, m.end);
+      // a negation dropped with it would give the opposite of what was asked, also with allowPartial
+      if (m.negated) problems.push({ kind: 'negation', message: `the negation before "${original(m.text)}" could not be applied` });
+    }
     // a negated value is said once, as what it means (not first as "= value")
     for (const m of mentions.filter((x) => x.negated)) { for (const n of m.notes) { const at = out.interpretation.indexOf(n); if (at >= 0) out.interpretation.splice(at, 1); } m.def.definition = `${m.dim} NOT IN [${m.labels.slice(0, 8).join(', ')}]`; out.interpretation.push(`"not ${m.text}" -> ${m.dim} is none of [${m.labels.join(', ')}] (rows with no value are counted${dimOf(m.dim).entity !== metric.base ? `, and rows with no ${dimOf(m.dim).entity}` : ''})`); }
   }
@@ -801,6 +847,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
     for (const [a, b] of claimed) cover(a, b);
     for (const x of atoms) cover(x.start, x.end);
     for (const c of codes) cover(c.start, c.end);
+    for (const [a, b] of dayless) cover(a, b);   // (already said why)
     // "handled by neither A nor B": the cue's words belong to the values that follow it
     for (const cue of cues) for (const m of s.matchAll(new RegExp(`(?<![a-z0-9])${escRe(cue.phrase)}(?![a-z0-9])`, 'g'))) {
       const next = allToks.find((t) => t.start >= m.index! + cue.phrase.length && !(STOP.has(t.t) || FILLER.has(t.t) || NEGATORS.has(t.t) || t.t === 'either'));

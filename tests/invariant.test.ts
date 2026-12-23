@@ -11,7 +11,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { OntologyEngine, type EngineOptions } from '../src/engine.js';
+import { createOntologyMCP } from '../src/mcp.js';
 import { loadOntology } from '../src/ontology.js';
 import { SqliteSource, loadSqlite, sqliteAvailable } from '../src/sqlite.js';
 import type { Answer } from '../src/types.js';
@@ -269,5 +272,390 @@ describe.runIf(sqlite)('invariants over generated databases and questions', () =
     if (SEEDS.length >= 8) expect(total).toBeGreaterThanOrEqual(1200);
     expect(broken.slice(0, 20), `seeds ${SEEDS.join(',')}`).toEqual([]);
     expect(wrong.slice(0, 25), `${wrong.length} wrong "ok" answers; seeds ${SEEDS.join(',')}`).toEqual([]);
+  }, 200_000);
+});
+
+// ───────────────────────── 0.2.4: the structured path, the "last N days" words, and one column name on two tables ─────────────────────────
+type Tally = Map<string, { asked: number; right: number; wrong: number; refused: number }>;
+const tally = (t: Tally, template: string, verdict: 'right' | 'wrong' | 'refused'): void => { const row = t.get(template) ?? { asked: 0, right: 0, wrong: 0, refused: 0 }; t.set(template, row); row.asked++; row[verdict]++; };
+function report(title: string, t: Tally, broken: string[], wrong: string[]): void {
+  const line = (n: string, x: { asked: number; right: number; wrong: number; refused: number }): string => `${n.padEnd(24)} ${String(x.asked).padStart(5)} ${String(x.right).padStart(8)} ${String(x.wrong).padStart(8)} ${String(x.refused).padStart(8)}`;
+  const sum = [...t.values()].reduce((s, x) => ({ asked: s.asked + x.asked, right: s.right + x.right, wrong: s.wrong + x.wrong, refused: s.refused + x.refused }), { asked: 0, right: 0, wrong: 0, refused: 0 });
+  process.stdout.write(`\n== ${title}\n${'template'.padEnd(24)} asked ok-right ok-WRONG  refused\n${[...t.entries()].map(([k, x]) => line(k, x)).join('\n')}\n${line('TOTAL', sum)}\nbroken invariants: ${broken.length}\n`);
+  if (process.env['INVARIANT_SHOW']) process.stdout.write([...new Set(broken.map((b) => b.replace(/seed \d+/, 'seed')))].slice(0, 40).join('\n') + '\n' + wrong.slice(0, 40).join('\n') + '\n');
+}
+
+interface Atom { op: string; f: Record<string, unknown>; sql: string; link: boolean }
+interface Call { template: string; sq: unknown; truth: Q['truth']; /** the key a refusal has to name */ names?: string }
+
+/** every filter op the engine declares, on the counted table and across the link, with the truth in the generator's own SQL */
+function structured(db: Db, r: () => number, clock: (typeof CLOCKS)[number], scoped: boolean): Call[] {
+  const out: Call[] = [];
+  const pick = <T>(xs: T[]): T => xs[Math.floor(r() * xs.length)]!;
+  const scope = scoped ? SCOPE : '1=1'; const scopeO = scoped ? "o.kind IN ('public','staff')" : '1=1';
+  const P = 'FROM parcels p LEFT JOIN depots d ON d.id = p.depot_id';
+  const scalar = (sql: string): number => Number((db.prepare(sql).all()[0] as { n: number | null }).n ?? 0);
+  const count = (w = '1=1'): number => scalar(`SELECT count(*) AS n ${P} WHERE ${scope} AND (${w})`);
+  const total = (w = '1=1'): number => scalar(`SELECT sum(p.weight) AS n ${P} WHERE ${scope} AND (${w})`);
+  const groups = (key: string, label: string, w = '1=1'): Array<[unknown, number]> => (db.prepare(`SELECT ${label} AS l, count(*) AS n ${P} WHERE ${scope} AND (${w}) GROUP BY ${key}`).all() as Array<{ l: unknown; n: number }>).map((x) => [x.l, x.n]);
+  const depots = (w: string): number => scalar(`SELECT count(*) AS n FROM depots d WHERE ${scope} AND (${w})`);
+  const distinct = (col: string, from = 'parcels'): string[] => (db.prepare(`SELECT DISTINCT ${col} AS v FROM ${from} WHERE ${col} IS NOT NULL AND ${col} <> ''`).all() as Array<{ v: string }>).map((x) => String(x.v));
+  const colours = distinct('colour'); const types = distinct('type'); const handlers = distinct('handler'); const codes = distinct('code'); const regions = distinct('region', 'depots'); const names = distinct('name', 'depots');
+  const days = ['2026-11-30', '2026-12-01', '2026-12-21', '2026-12-22'];
+  const q = (s: string): string => `'${s}'`; const list = (xs: unknown[]): string => xs.map((x) => (typeof x === 'string' ? q(x) : String(x))).join(',');
+  const two = (xs: string[]): string[] => [pick(xs), pick(xs)];
+  const blank = (c: string): string => `(${c} IS NULL OR ${c} = '')`;
+  const maybe = (f: Record<string, unknown>, extra: Record<string, unknown>): Record<string, unknown> => (r() < 0.5 ? { ...f, ...extra } : f);
+  const A = (op: string, dimension: string, value: unknown, sql: string): Atom => ({ op, f: { dimension, op, value }, sql: `(${sql})`, link: dimension.startsWith('depot.') });
+  const bare = (op: 'empty' | 'present', dimension: string, sql: string): Atom => ({ op, f: maybe({ dimension, op }, { value: null }), sql: `(${sql})`, link: dimension.startsWith('depot.') });
+  /** one random atom of one kind */
+  const make: Record<string, () => Atom> = {
+    eq: () => pick([() => { const v = pick(colours); return A('eq', 'parcel.colour', v, `p.colour = ${q(v)}`); }, () => { const v = pick(types); return A('eq', 'parcel.type', v, `p.type = ${q(v)}`); }, () => { const v = pick(handlers); return A('eq', 'parcel.handler', v, `p.handler = ${q(v)}`); }, () => { const v = pick(codes); return A('eq', 'parcel.code', v, `p.code = ${q(v)}`); }, () => { const v = pick([0, 1]); return A('eq', 'parcel.sealed', v, `p.sealed = ${v}`); }, () => { const v = 1 + Math.floor(r() * 8); return A('eq', 'parcel.weight', v, `p.weight = ${v}`); }, () => { const v = pick(days); return A('eq', 'parcel.packed_on', v, `p.packed_on = ${q(v)}`); }])(),
+    'eq-bool': () => { const v = r() < 0.5; return pick([() => A('eq', 'parcel.sealed', v, `p.sealed = ${v ? 1 : 0}`), () => A('eq', 'parcel.checked', v, `p.checked = ${q(v ? 'yes' : 'no')}`), () => A('eq', 'parcel.fragile', v, `p.fragile = ${q(v ? 'true' : 'false')}`), () => A('in', 'parcel.sealed', [v], `p.sealed = ${v ? 1 : 0}`)])(); },
+    'neq-bool': () => { const v = r() < 0.5; return pick([() => A('neq', 'parcel.sealed', v, `p.sealed IS NULL OR p.sealed <> ${v ? 1 : 0}`), () => A('neq', 'parcel.fragile', v, `p.fragile IS NULL OR p.fragile <> ${q(v ? 'true' : 'false')}`)])(); },
+    in: () => pick([() => { const v = two(colours); return A('in', 'parcel.colour', v, `p.colour IN (${list(v)})`); }, () => { const v = [pick(types)]; return A('in', 'parcel.type', v, `p.type IN (${list(v)})`); }, () => { const v = [1, 2, 3]; return A('in', 'parcel.weight', v, `p.weight IN (${list(v)})`); }])(),
+    neq: () => pick([() => { const v = pick(colours); return A('neq', 'parcel.colour', v, `p.colour IS NULL OR p.colour <> ${q(v)}`); }, () => { const v = two(handlers); return A('neq', 'parcel.handler', v, `p.handler IS NULL OR p.handler NOT IN (${list(v)})`); }, () => A('neq', 'parcel.sealed', 1, 'p.sealed IS NULL OR p.sealed <> 1'), () => { const v = [1, 2]; return A('neq', 'parcel.weight', v, `p.weight IS NULL OR p.weight NOT IN (1,2)`); }])(),
+    empty: () => pick([() => bare('empty', 'parcel.handler', blank('p.handler')), () => bare('empty', 'parcel.colour', blank('p.colour')), () => bare('empty', 'parcel.sent_at', 'p.sent_at IS NULL'), () => bare('empty', 'parcel.weight', 'p.weight IS NULL')])(),
+    present: () => pick([() => bare('present', 'parcel.handler', `NOT ${blank('p.handler')}`), () => bare('present', 'parcel.colour', `NOT ${blank('p.colour')}`), () => bare('present', 'parcel.sent_at', 'p.sent_at IS NOT NULL')])(),
+    gt: () => { const v = Math.floor(r() * 8); return pick([() => A('gt', 'parcel.weight', v, `p.weight > ${v}`), () => A('gt', 'parcel.packed_on', '2026-12-01', `p.packed_on > '2026-12-01'`)])(); },
+    gte: () => { const v = Math.floor(r() * 8); return pick([() => A('gte', 'parcel.weight', v, `p.weight >= ${v}`), () => A('gte', 'parcel.packed_on', '2026-12-01', `p.packed_on >= '2026-12-01'`)])(); },
+    lt: () => { const v = 1 + Math.floor(r() * 8); return pick([() => A('lt', 'parcel.weight', v, `p.weight < ${v}`), () => A('lt', 'parcel.packed_on', '2026-12-01', `p.packed_on < '2026-12-01'`)])(); },
+    lte: () => { const v = Math.floor(r() * 8); return pick([() => A('lte', 'parcel.weight', v, `p.weight <= ${v}`), () => A('lte', 'parcel.packed_on', '2026-12-01', `p.packed_on <= '2026-12-01'`)])(); },
+    'eq-link': () => pick([() => { const v = pick(regions); return A('eq', 'depot.region', v, `d.region = ${q(v)}`); }, () => { const v = pick(names); return A('eq', 'depot.name', v, `d.name = ${q(v)}`); }, () => A('eq', 'depot.kind', 'closed', `d.kind = 'closed'`)])(),
+    'in-link': () => { const v = two(regions); return A('in', 'depot.region', v, `d.region IN (${list(v)})`); },
+    'neq-link': () => pick([() => { const v = pick(regions); return A('neq', 'depot.region', v, `d.region IS NULL OR d.region <> ${q(v)}`); }, () => { const v = pick(names); return A('neq', 'depot.name', v, `d.name IS NULL OR d.name <> ${q(v)}`); }])(),
+    'empty-link': () => bare('empty', 'depot.region', blank('d.region')),
+    'present-link': () => bare('present', 'depot.region', `NOT ${blank('d.region')}`),
+    linked: () => ({ op: 'linked', f: maybe(maybe({ op: 'linked', join: 'parcel_to_depot' }, { dimension: '' }), { value: null }), sql: '(d.id IS NOT NULL)', link: true }),
+    unlinked: () => ({ op: 'unlinked', f: maybe(maybe({ op: 'unlinked', join: 'parcel_to_depot' }, { dimension: '' }), { value: null }), sql: '(d.id IS NULL)', link: true }),
+  };
+  const kinds = Object.keys(make);
+  const atom = (ks: string[] = kinds): Atom => make[pick(ks)]!();
+  const anyOf = (n = 2): { f: Record<string, unknown>; sql: string } => { const xs = Array.from({ length: n }, () => atom()); return { f: maybe({ op: 'any', value: xs.map((x) => x.f) }, { dimension: '' }), sql: `(${xs.map((x) => x.sql).join(' OR ')})` }; };
+  const add = (template: string, sq: unknown, truth: Q['truth']): void => { out.push({ template, sq, truth }); };
+  const M = 'parcel_count';
+
+  for (const k of kinds) for (let i = 0; i < 4; i++) { const a = make[k]!(); add(`s-${k}`, { metric: M, filters: [a.f] }, count(a.sql)); }
+  for (let i = 0; i < 20; i++) { const a = atom(); const b = atom(); add('s-and', { metric: M, filters: [a.f, b.f] }, count(`${a.sql} AND ${b.sql}`)); }
+  for (let i = 0; i < 30; i++) { const x = anyOf(2 + (i % 2)); add('s-any', { metric: M, filters: [x.f] }, count(x.sql)); }
+  for (const k of kinds) { const a = make[k]!(); const b = atom(); add('s-any-each', { metric: M, filters: [{ op: 'any', value: [a.f, b.f] }] }, count(`${a.sql} OR ${b.sql}`)); }
+  for (let i = 0; i < 10; i++) { const x = anyOf(); const a = atom(); add('s-any-and', { metric: M, filters: [a.f, x.f] }, count(`${a.sql} AND ${x.sql}`)); }
+  for (let i = 0; i < 12; i++) { const a = atom(); add('s-sum', { metric: 'parcel_weight_total', filters: [a.f] }, total(a.sql)); }
+  // the counted table is the depot
+  for (let i = 0; i < 12; i++) { const a = atom(['eq-link', 'in-link', 'neq-link', 'empty-link', 'present-link']); add('s-parent', { metric: 'depot_count', filters: [a.f] }, depots(a.sql)); }
+  const have = (child: string, childSql: string, w = '1=1'): number => scalar(`SELECT count(*) AS n FROM depots o WHERE ${scopeO} AND (${w}) AND EXISTS (SELECT 1 ${P} WHERE p.depot_id = o.id AND ${scope} AND ${child === 'parcel_sealed_count' ? 'p.sealed = 1' : '1=1'} AND (${childSql}))`);
+  const exists = (child: string, filters?: unknown[]): Record<string, unknown> => ({ join: 'parcel_to_depot', metric: child, ...(filters ? { filters } : {}) });
+  for (const k of kinds) { const a = make[k]!(); add('s-exists', { metric: 'depot_count', exists: exists(M, [a.f]) }, have(M, a.sql)); }
+  for (let i = 0; i < 10; i++) { const x = anyOf(); add('s-exists-any', { metric: 'depot_count', exists: exists(M, [x.f]) }, have(M, x.sql)); }
+  for (let i = 0; i < 6; i++) { const a = atom(); add('s-exists-phrase', { metric: 'depot_count', exists: exists('parcel_sealed_count', [a.f]) }, have('parcel_sealed_count', a.sql)); }
+  add('s-exists', { metric: 'depot_count', exists: exists(M) }, have(M, '1=1'));
+  for (let i = 0; i < 6; i++) { const a = atom(); const v = pick(regions); add('s-exists-parent', { metric: 'depot_count', filters: [{ dimension: 'depot.region', op: 'eq', value: v }], exists: exists(M, [a.f]) }, have(M, a.sql, `o.region = '${v}'`)); }
+  // groups, by name and by key
+  for (let i = 0; i < 6; i++) {
+    const a = atom();
+    add('s-group', { metric: M, filters: [a.f], groupBy: ['parcel.colour'] }, groups('p.colour', 'p.colour', a.sql));
+    add('s-group-link', { metric: M, filters: [a.f], groupBy: ['depot.region'] }, groups('d.region', 'd.region', a.sql));
+    add('s-group-link', { metric: M, filters: [a.f], groupBy: ['depot.name'] }, groups('d.name', 'd.name', a.sql));
+    add('s-keyed', { metric: M, filters: [a.f], groupBy: ['depot.name'], keyed: ['depot.name'] }, groups('d.id', 'd.name', a.sql));
+  }
+  // a period, on either date column, with and without kind / label
+  const local = (c: string): string => (c === 'packed_on' ? 'p.packed_on' : `date(p.sent_at, '${clock.offset}')`);
+  for (let i = 0; i < 8; i++) {
+    const c = i % 2 ? 'sent_at' : 'packed_on'; const from = pick(['2026-11-01', '2026-12-01', '2026-12-21']); const to = pick(['2026-12-21', '2026-12-22', '2026-12-23']);
+    const time = { from, to, ...(c === 'sent_at' ? { dimension: 'parcel.sent_at' } : {}), ...(i % 4 < 2 ? { kind: 'explicit', label: 'explicit range' } : {}) };
+    add('s-time', { metric: M, time }, count(`${local(c)} BETWEEN '${from}' AND '${to}'`));
+  }
+
+  // a call that lacks what its op needs, or names what is not there: a refusal with a reason, never a crash
+  const ok = { dimension: 'parcel.colour', op: 'eq', value: colours[0] };
+  const bad: unknown[] = [
+    ...['eq', 'in', 'neq', 'gt', 'gte', 'lt', 'lte'].map((op) => ({ metric: M, filters: [{ dimension: 'parcel.weight', op }] })),
+    { metric: M, filters: [{ dimension: 'parcel.weight', op: 'in', value: 3 }] },
+    ...['linked', 'unlinked'].flatMap((op) => [{ metric: M, filters: [{ op }] }, { metric: M, filters: [{ op, join: 'no_such_join' }] }, { metric: 'depot_count', filters: [{ op, join: 'parcel_to_depot' }] }, { metric: M, filters: [{ op: 'any', value: [ok, { op }] }] }]),
+    { metric: M, filters: [{ op: 'any' }] }, { metric: M, filters: [{ op: 'any', value: [ok] }] }, { metric: M, filters: [{ op: 'any', value: [ok, { op: 'any', value: [ok, ok] }] }] },
+    { metric: M, filters: [{ op: 'any', value: [ok, null] }] }, { metric: M, filters: [{ op: 'any', value: [ok, { op: 'eq', value: 1 }] }] }, { metric: M, filters: [{ op: 'any', value: [ok, { dimension: 'parcel.colour', op: 'eq' }] }] },
+    { metric: M, filters: [{ op: 'eq', value: 'x' }] }, { metric: M, filters: [{ dimension: 'parcel.colour', value: 'x' }] }, { metric: M, filters: [{ dimension: 'parcel.colour', op: 'like', value: 'x' }] },
+    { metric: M, filters: [{ op: 'empty' }] }, { metric: M, filters: [{ op: 'present' }] }, { metric: M, filters: [{ dimension: 'parcel.nothing', op: 'eq', value: 'x' }] }, { metric: M, filters: [{ dimension: 'toString', op: 'empty' }] },
+    { metric: M, filters: [null] }, { metric: M, filters: ok }, { metric: M, groupBy: 'parcel.colour' }, { metric: M, keyed: ['depot.name'] }, { metric: 'constructor' }, {}, null,
+    { metric: 'depot_count', exists: {} }, { metric: 'depot_count', exists: { join: 'parcel_to_depot' } }, { metric: 'depot_count', exists: { metric: M } }, { metric: M, exists: { join: 'parcel_to_depot', metric: M } },
+    { metric: 'depot_count', exists: { join: 'parcel_to_depot', metric: M, filters: [{ dimension: 'parcel.colour', op: 'eq' }] } },
+    { metric: 'depot_count', time: { from: '2026-12-01', to: '2026-12-02' } }, { metric: M, time: { from: '2026-12-02', to: '2026-12-01' } }, { metric: M, time: { from: '2026-12-01', to: '2026-12-02', zone: 'Mars/Olympus' } },
+    { metric: 'parcel_weight_total', time: { from: '2026-12-01', to: '2026-12-02', dimension: 'parcel.sent_at' } }, { metric: M, limit: 0 },
+  ];
+  for (const sq of bad) add('s-missing-or-invalid', sq, null);
+
+  // a key the engine does not read (misspelled, unknown, or meaningless for its op) is a refusal that names it, never an answer without it
+  const c = colours[0]!; const day = { from: '2026-12-01', to: '2026-12-02' };
+  const f = (extra: Record<string, unknown>): Record<string, unknown> => ({ metric: M, filters: [{ ...ok, ...extra }] });
+  const extras: Array<[string, unknown]> = [
+    ...['filter', 'Filters', 'where', 'groupby', 'group_by', 'group', 'orderby', 'order_by', 'Limit', 'times', 'date', 'exist', 'key'].map((k): [string, unknown] => [k, { metric: M, [k]: k === 'filter' || k === 'Filters' || k === 'where' ? [ok] : k.toLowerCase().startsWith('group') ? ['parcel.colour'] : 1 }]),
+    ...['Dimension', 'field', 'column', 'values', 'val', 'operator', 'negate', 'not'].map((k): [string, unknown] => [k, f({ [k]: c })]),
+    ['join', f({ join: 'parcel_to_depot' })],
+    ['value', { metric: M, filters: [{ op: 'linked', join: 'parcel_to_depot', value: 'Harbor' }] }], ['value', { metric: M, filters: [{ dimension: 'parcel.handler', op: 'empty', value: 'x' }] }],
+    ['dimension', { metric: M, filters: [{ op: 'unlinked', join: 'parcel_to_depot', dimension: 'depot.region' }] }], ['dimension', { metric: M, filters: [{ op: 'any', dimension: 'parcel.colour', value: [ok, ok] }] }],
+    ['negate', { metric: M, filters: [{ op: 'any', value: [ok, { ...ok, negate: true }] }] }], ['values', { metric: M, filters: [{ op: 'any', value: [ok, ok], values: [c] }] }],
+    ...['start', 'end', 'From', 'timezone', 'zon', 'field'].map((k): [string, unknown] => [k, { metric: M, time: { ...day, [k]: 'UTC' } }]),
+    ['desc', { metric: M, groupBy: [{ dimension: 'parcel.colour', desc: true }] }], ['dimension', { metric: M, groupBy: [{ dimension: 'parcel.colour' }] }], ['dimension', { metric: M, groupBy: ['depot.name'], keyed: [{ dimension: 'depot.name' }] }],
+    ...['filter', 'where', 'on', 'groupBy'].map((k): [string, unknown] => [k, { metric: 'depot_count', exists: { join: 'parcel_to_depot', metric: M, [k]: [ok] } }]),
+    ['field', { metric: 'depot_count', exists: { join: 'parcel_to_depot', metric: M, filters: [{ ...ok, field: c }] } }],
+    ['time', { metric: M, time: false }], ['exists', { metric: 'depot_count', exists: false }],
+  ];
+  for (const [key, sq] of extras) out.push({ template: 's-unknown-key', sq, truth: null, names: key });
+  return out;
+}
+
+describe.runIf(sqlite)('invariants over the structured path (data_sql, nexus-ontology query)', () => {
+  it('every op, on the counted table and across the link: never a throw, ok is the truth, a bad call is refused with a reason, the MCP schema takes every good call', async () => {
+    const t: Tally = new Map(); const broken: string[] = []; const wrong: string[] = [];
+    for (const [i, seed] of SEEDS.entries()) {
+      const scoped = i % 4 >= 2; const { file, ont, db, r } = await build(seed + 1000, scoped); const clock = CLOCKS[i % CLOCKS.length]!;
+      const source = await SqliteSource.open(file);
+      const engine = new OntologyEngine({ ontology: loadOntology(ont), source, now: new Date(clock.now), timezone: clock.timezone } as EngineOptions);
+      const server = createOntologyMCP(undefined, async () => engine, { readOnly: true }); const client = new Client({ name: 't', version: '0' });
+      const [a, b] = InMemoryTransport.createLinkedPair(); await Promise.all([server.connect(a), client.connect(b)]);
+      const schema = (await client.listTools()).tools.find((x) => x.name === 'data_sql')!.inputSchema as any;
+      const required: string[] = schema.properties.semantic_query.properties.filters.items.required ?? [];
+      for (const c of structured(db, r, clock, scoped)) {
+        const said = JSON.stringify(c.sq); const at = `seed ${seed} [${c.template}] ${said}`;
+        let ans: Answer | undefined;
+        try { ans = await engine.run(c.sq as never); } catch (e) { broken.push(`throw ${at}: ${(e as Error).message}`); tally(t, c.template, 'refused'); }
+        if (ans) {
+          const verdict = judge({ template: c.template, q: said, truth: c.truth }, ans); tally(t, c.template, verdict);
+          if (verdict === 'wrong') wrong.push(`${at} -> ${JSON.stringify(ans.rows.map((x) => Object.values(x))).slice(0, 80)} truth ${JSON.stringify(c.truth).slice(0, 80)}`);
+          if (ans.status !== 'ok' && (ans.rows.length || !ans.reason || ans.reason === 'source_error')) broken.push(`refusal without a proper reason (${String(ans.reason)}) ${at}: ${ans.summary.slice(0, 120)}`);
+          if (c.names && ans.status !== 'ok' && !ans.summary.includes(c.names)) broken.push(`the refusal does not name "${c.names}" ${at}: ${ans.summary.slice(0, 160)}`);
+          if (ans.definitionsUsed.some((d) => !d.id || /undefined/.test(d.definition))) broken.push(`empty or undefined definition ${at}: ${JSON.stringify(ans.definitionsUsed).slice(0, 160)}`);
+        }
+        if (c.truth !== null) {
+          const missing = required.filter((k) => ((c.sq as any).filters ?? []).some((f: any) => !(k in f)));
+          if (missing.length) broken.push(`the declared schema requires ${missing.join(',')} ${at}`);
+        }
+        if (c.sq === null) continue;
+        const res = await client.callTool({ name: 'data_sql', arguments: { semantic_query: c.sq as never } }).catch((e: Error) => ({ isError: true, content: [{ type: 'text', text: e.message }] }));
+        const text = (res.content as Array<{ text: string }>)[0]!.text;
+        if (/Cannot read|is not a function|TypeError/.test(text)) broken.push(`mcp crash ${at}: ${text.slice(0, 120)}`);
+        else if (c.truth === null) {
+          if (!res.isError && (JSON.parse(text) as Answer).status === 'ok') broken.push(`mcp answers ok to a bad call ${at}: ${JSON.stringify((JSON.parse(text) as Answer).rows).slice(0, 80)}`);
+          else if (c.names && !text.includes(c.names) && !/semantic_query.*(groupBy|keyed)/s.test(text)) broken.push(`mcp refusal does not name "${c.names}" ${at}: ${text.slice(0, 160)}`);
+        } else {
+          if (res.isError) broken.push(`mcp rejects a good call ${at}: ${text.slice(0, 140)}`);
+          else if (ans && JSON.stringify((JSON.parse(text) as Answer).rows) !== JSON.stringify(ans.rows)) broken.push(`mcp answers differently from run() ${at}`);
+        }
+      }
+      // the arguments of the tool itself: a query key beside `semantic_query`, or a misspelled `source`, is not dropped either
+      for (const extra of [{ filters: [{ dimension: 'parcel.colour', op: 'eq', value: 'red' }] }, { sources: 'other' }]) {
+        const res = await client.callTool({ name: 'data_sql', arguments: { semantic_query: { metric: 'parcel_count' }, ...extra } }).catch((e: Error) => ({ isError: true, content: [{ type: 'text', text: e.message }] }));
+        if (!res.isError) broken.push(`mcp drops the argument ${Object.keys(extra)[0]} (seed ${seed})`);
+      }
+      // the declared schema says so wherever the engine refuses an unknown key
+      const q = schema.properties.semantic_query;
+      for (const [where, at] of Object.entries({ arguments: schema, semantic_query: q, filter: q.properties.filters.items, time: q.properties.time, exists: q.properties.exists, 'exists filter': q.properties.exists.properties.filters.items })) {
+        const node = (at as { $ref?: string }).$ref ? (at as { $ref: string }).$ref.split('/').slice(1).reduce((n: any, k) => n[k], schema) : (at as any);
+        if (node.additionalProperties !== false) broken.push(`the schema allows additional properties: ${where} (seed ${seed})`);
+      }
+      await client.close(); source.close(); db.close();
+    }
+    report('structured path', t, broken, wrong);
+    expect(broken.slice(0, 20)).toEqual([]);
+    expect(wrong.slice(0, 20), `${wrong.length} wrong "ok" answers`).toEqual([]);
+  }, 200_000);
+});
+
+/** rows on every day around today, so that a range one day too long or too short shows */
+async function buildDays(seed: number, today: string): Promise<{ file: string; ont: string; db: Db }> {
+  const r = rng(seed); const { DatabaseSync } = await loadSqlite() as unknown as { DatabaseSync: new (p: string, o?: { readOnly?: boolean }) => Db };
+  const file = path.join(dir, `days${seed}.sqlite`); const w = new DatabaseSync(file);
+  w.exec(`CREATE TABLE depots (id INTEGER PRIMARY KEY, name TEXT, region TEXT, kind TEXT);
+CREATE TABLE parcels (id INTEGER PRIMARY KEY, depot_id INTEGER, code TEXT, colour TEXT, type TEXT, handler TEXT, sealed INTEGER, checked TEXT, fragile TEXT, weight INTEGER, packed_on TEXT, sent_at TEXT);`);
+  w.prepare('INSERT INTO depots VALUES (?,?,?,?)').run(1, 'Harbor', 'north', 'public');
+  w.exec('ALTER TABLE parcels ADD COLUMN scanned_ms INTEGER; ALTER TABLE parcels ADD COLUMN sent_ms INTEGER;');
+  const par = w.prepare('INSERT INTO parcels VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)'); let id = 0;
+  /** one instant, written one of the ways ISO 8601 and databases write it */
+  const written = (ms: number): string => {
+    const at = (hours: number): string => new Date(ms + hours * 3_600_000).toISOString().slice(0, 19);
+    const ways = [`${at(0)}Z`, `${at(0)}.000Z`, `${at(0)}+00:00`, `${at(5.5)}+05:30`, `${at(-8)}-08:00`, `${at(13)}+13:00`, `${at(0).replace('T', ' ')}`, `${at(0).replace('T', ' ')}+00`, `${at(9)}+09`];
+    return ways[Math.floor(r() * ways.length)]!;
+  };
+  for (let offset = -130; offset <= 3; offset++) {
+    const day = new Date(Date.parse(`${today}T00:00:00Z`) + offset * 86400000).toISOString().slice(0, 10);
+    for (let n = 1 + Math.floor(r() * 3); n > 0; n--) {
+      // (no instants before the last change of summer time: the truth below is written with one fixed offset)
+      // the first and the last moment of a day turn up often
+      const hour = [0, 23, 12][Math.floor(r() * 3)]!; const ms = offset > -50 ? Date.parse(`${day}T00:30:00Z`) + (r() < 0.6 ? hour : Math.floor(r() * 24)) * 3_600_000 : null; id++;
+      par.run(id, 1, `AB-${id}`, 'red', 'crate', 'Ava Stone', r() < 0.5 ? 1 : 0, 'yes', 'false', 1, day, ms === null ? null : written(ms), ms, ms);
+    }
+  }
+  const o = plain(); (o.dimensions as Record<string, unknown>)['parcel.scanned_ms'] = { entity: 'parcel', column: 'scanned_ms', type: 'date', format: 'epoch_ms', synonyms: ['scanned ms'] };
+  w.close(); const ont = path.join(dir, `days${seed}.json`); fs.writeFileSync(ont, JSON.stringify(o, null, 2));
+  return { file, ont, db: new DatabaseSync(file, { readOnly: true }) };
+}
+
+describe.runIf(sqlite)('invariants over "the last N days / weeks / months"', () => {
+  it('N days are the N calendar days that end today in the zone; the answer states the range and the zone', async () => {
+    const t: Tally = new Map(); const broken: string[] = []; const wrong: string[] = [];
+    const clocks = [...CLOCKS, { timezone: 'UTC', now: '2026-12-23T04:00:00Z', offset: '+0 hours', today: '2026-12-23' }];
+    for (const [i, seed] of SEEDS.entries()) {
+      const clock = clocks[i % clocks.length]!; const today = clock.today; const { file, ont, db } = await buildDays(seed, today);
+      const source = await SqliteSource.open(file);
+      const engine = new OntologyEngine({ ontology: loadOntology(ont), source, now: new Date(clock.now), timezone: clock.timezone } as EngineOptions);
+      const day = (o: number): string => new Date(Date.parse(`${today}T00:00:00Z`) + o * 86400000).toISOString().slice(0, 10);
+      const local = (c: string): string => (c === 'packed' ? 'packed_on' : `date(sent_ms / 1000, 'unixepoch', '${clock.offset}')`);
+      const count = (c: string, from: string, to: string): number => Number((db.prepare(`SELECT count(*) AS n FROM parcels WHERE ${local(c)} BETWEEN '${from}' AND '${to}'`).all()[0] as { n: number }).n);
+      const qs: Array<{ template: string; q: string; truth: number | null }> = [];
+      const add = (template: string, q: string, truth: number | null): void => { qs.push({ template, q, truth }); };
+      for (const verb of ['packed', 'sent']) {
+        for (const n of [1, 2, 7, 30]) {
+          const truth = count(verb, day(1 - n), day(0)); const unit = n === 1 ? 'day' : 'days';
+          for (const lead of ['in the last', 'in the past', 'over the past', 'within the last', 'during the last']) add(`t-days-${n}`, `how many parcels ${verb} ${lead} ${n} ${unit}`, truth);
+        }
+        add('t-days-7', `how many parcels ${verb} in the last seven days`, count(verb, day(-6), day(0)));
+        for (const q of ['last day', 'in the last day', 'in the past day', 'over the past day', 'in the last days']) add('t-bare-day', `how many parcels ${verb} ${q}`, null);
+        add('t-previous', `how many parcels ${verb} previous day`, count(verb, day(-1), day(-1)));
+        add('t-previous', `how many parcels ${verb} in the previous 7 days`, count(verb, day(-7), day(-1)));
+        add('t-today', `how many parcels ${verb} today`, count(verb, day(0), day(0)));
+        add('t-today', `how many parcels ${verb} yesterday`, count(verb, day(-1), day(-1)));
+        const monday = -((new Date(`${today}T00:00:00Z`).getUTCDay() + 6) % 7);
+        add('t-weeks', `how many parcels ${verb} last week`, count(verb, day(monday - 7), day(monday - 1)));
+        for (const n of [1, 2, 3]) for (const lead of ['in the last', 'in the past']) add('t-weeks', `how many parcels ${verb} ${lead} ${n} weeks`, count(verb, day(monday - 7 * n), day(monday - 1)));
+      }
+      const month = (o: number): string => new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 1 + o, 1)).toISOString().slice(0, 10);
+      const before = new Date(Date.parse(`${month(0)}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
+      add('t-months', 'how many parcels packed last month', count('packed', month(-1), before));
+      for (const n of [1, 2, 3]) for (const lead of ['in the last', 'in the past']) add('t-months', `how many parcels packed ${lead} ${n} months`, count('packed', month(-n), before));
+      add('t-huge', 'how many parcels packed in the last 999999999 days', null);
+      // a day named in the question, on the date column and on the column of date-times
+      for (const verb of ['packed', 'sent']) {
+        const n = (w: string): number => Number((db.prepare(`SELECT count(*) AS n FROM parcels WHERE ${w}`).all()[0] as { n: number }).n); const L = local(verb);
+        for (const d of [day(0), day(-1), day(-7)]) {
+          add('t-on-date', `how many parcels ${verb} on ${d}`, count(verb, d, d)); add('t-on-date', `how many parcels ${verb} ${d}`, count(verb, d, d));
+          add('t-before-after', `how many parcels ${verb} before ${d}`, n(`${L} < '${d}'`)); add('t-before-after', `how many parcels ${verb} after ${d}`, n(`${L} > '${d}'`)); add('t-before-after', `how many parcels ${verb} until ${d}`, n(`${L} <= '${d}'`));
+          add('t-since', `how many parcels ${verb} since ${d}`, count(verb, d, today));
+        }
+        add('t-between', `how many parcels ${verb} between ${day(-7)} and ${day(-1)}`, count(verb, day(-7), day(-1))); add('t-between', `how many parcels ${verb} between ${day(0)} and ${day(0)}`, count(verb, day(0), day(0)));
+      }
+      for (const q of qs) {
+        const at = `seed ${seed} [${q.template}] "${q.q}"`;
+        let ans: Answer;
+        try { ans = await engine.ask(q.q); } catch (e) { broken.push(`throw ${at}: ${(e as Error).message}`); tally(t, q.template, 'refused'); continue; }
+        const verdict = judge(q, ans); tally(t, q.template, verdict);
+        if (verdict === 'wrong') wrong.push(`${at} -> ${JSON.stringify(ans.rows.map((x) => Object.values(x)))} truth ${q.truth} | ${ans.summary.slice(0, 160)}`);
+        if (ans.status !== 'ok' && (ans.rows.length || !(ans.reason || ans.status === 'ambiguous'))) broken.push(`refusal without a reason ${at}`);
+        // (a calendar month in UTC keeps its 0.1.x line, without a zone)
+        if (ans.status === 'ok' && ans.interpretedTime && !(clock.timezone === 'UTC' && !/day|week/.test(ans.interpretedTime.kind))) {
+          const said = ans.interpretation.filter((l) => l.startsWith('time ')).join(' | '); const tm = ans.interpretedTime;
+          if (!said.includes(`${tm.from}..${tm.to}`) || !said.includes(clock.timezone)) broken.push(`the interpretation does not state range and zone ${at}: ${said}`);
+          if (/^t-days/.test(q.template) && !said.includes('today included')) broken.push(`no "today included" ${at}: ${said}`);
+        }
+      }
+      // the structured path: a condition on a date column is about whole days of the zone; a period too
+      const n = (w: string): number => Number((db.prepare(`SELECT count(*) AS n FROM parcels WHERE ${w}`).all()[0] as { n: number }).n);
+      const calls: Array<{ template: string; sq: unknown; truth: number | null }> = [];
+      for (const [dim, L] of [['parcel.packed_on', 'packed_on'], ['parcel.sent_at', local('sent')], ['parcel.scanned_ms', local('sent')]] as const) {
+        const q1 = (template: string, filters: unknown[], truth: number | null): void => { calls.push({ template, sq: { metric: 'parcel_count', filters }, truth }); };
+        const F = (op: string, value: unknown): unknown => ({ dimension: dim, op, value });
+        for (const d of [day(0), day(-1), day(-7), day(1)]) {
+          q1('d-eq', [F('eq', d)], n(`${L} = '${d}'`)); q1('d-neq', [F('neq', d)], n(`${L} IS NULL OR ${L} <> '${d}'`));
+          q1('d-before-after', [F('lt', d)], n(`${L} < '${d}'`)); q1('d-before-after', [F('lte', d)], n(`${L} <= '${d}'`)); q1('d-before-after', [F('gt', d)], n(`${L} > '${d}'`)); q1('d-before-after', [F('gte', d)], n(`${L} >= '${d}'`));
+        }
+        q1('d-between', [F('gte', day(-7)), F('lte', day(-1))], n(`${L} BETWEEN '${day(-7)}' AND '${day(-1)}'`)); q1('d-between', [F('gte', day(0)), F('lte', day(0))], n(`${L} = '${day(0)}'`));
+        q1('d-in', [F('in', [day(0), day(-7)])], n(`${L} IN ('${day(0)}','${day(-7)}')`)); q1('d-any', [{ op: 'any', value: [F('eq', day(0)), F('lt', day(-30))] }], n(`${L} = '${day(0)}' OR ${L} < '${day(-30)}'`));
+        for (const bad of ['yesterday', '2026-02-30', '2026-13-01', '2026-12', `${day(0)}T09:00:00Z`]) q1('d-not-a-day', [F('eq', bad)], null);
+      }
+      for (const [from, to] of [[day(0), day(0)], [day(-7), day(-1)], [day(-1), day(0)]] as const) for (const [dimension, L] of [['parcel.packed_on', 'packed_on'], ['parcel.sent_at', local('sent')]] as const) calls.push({ template: 'd-period', sq: { metric: 'parcel_count', time: { from, to, dimension } }, truth: n(`${L} BETWEEN '${from}' AND '${to}'`) });
+      calls.push({ template: 'd-not-a-day', sq: { metric: 'parcel_count', time: { from: '2026-02-30', to: '2026-03-02' } }, truth: null });
+      for (const c of calls) {
+        const at = `seed ${seed} ${clock.timezone} [${c.template}] ${JSON.stringify(c.sq)}`;
+        let ans: Answer;
+        try { ans = await engine.run(c.sq as never); } catch (e) { broken.push(`throw ${at}: ${(e as Error).message}`); tally(t, c.template, 'refused'); continue; }
+        const verdict = judge({ template: c.template, q: at, truth: c.truth }, ans); tally(t, c.template, verdict);
+        if (verdict === 'wrong') wrong.push(`${at} -> ${JSON.stringify(ans.rows.map((x) => Object.values(x)))} truth ${c.truth}`);
+        if (ans.status !== 'ok' && (!ans.reason || ans.reason === 'source_error')) broken.push(`refusal without a proper reason (${String(ans.reason)}) ${at}: ${ans.summary.slice(0, 140)}`);
+      }
+      source.close(); db.close();
+    }
+    report('time', t, broken, wrong);
+    expect(broken.slice(0, 20)).toEqual([]);
+    expect(wrong.slice(0, 20), `${wrong.length} wrong "ok" answers`).toEqual([]);
+  }, 200_000);
+});
+
+/**
+ * Both tables have a column of the same meaning with different values: depot.status (active, closed, hold) and parcel.status (queued, shipped, hold); both have a name.
+ * Three shapes: the same column name; another column name with the shared synonym; the parcel's column with no value list.
+ */
+async function buildSame(seed: number, shape: number): Promise<{ file: string; ont: string; db: Db; column: string; title: string }> {
+  const r = rng(seed); const pick = <T>(xs: T[]): T => xs[Math.floor(r() * xs.length)]!;
+  const { DatabaseSync } = await loadSqlite() as unknown as { DatabaseSync: new (p: string, o?: { readOnly?: boolean }) => Db };
+  const file = path.join(dir, `same${seed}.sqlite`); const w = new DatabaseSync(file); const column = shape === 1 ? 'state' : 'status'; const title = shape === 1 ? 'title' : 'name';
+  w.exec(`CREATE TABLE depots (id INTEGER PRIMARY KEY, ${title} TEXT, ${column} TEXT); CREATE TABLE parcels (id INTEGER PRIMARY KEY, depot_id INTEGER, ${title} TEXT, status TEXT);`);
+  const dep = w.prepare('INSERT INTO depots VALUES (?,?,?)'); for (const [i, n] of ['Harbor', 'Mill', 'Quarry', 'Orchard'].entries()) dep.run(i + 1, n, ['active', 'closed', 'hold', 'active'][i]!);
+  const par = w.prepare('INSERT INTO parcels VALUES (?,?,?,?)'); for (let i = 1; i <= 60; i++) par.run(i, r() < 0.1 ? null : 1 + Math.floor(r() * 4), pick(['Kite', 'Lark', 'Wren']), r() < 0.1 ? null : pick(['queued', 'shipped', 'hold']));
+  w.close();
+  const values = { values: { sample: true } };
+  const o = {
+    version: 1, name: 'depots and parcels (invented)',
+    entities: { depot: { table: 'depots', primaryKey: 'id', synonyms: ['depot', 'depots'] }, parcel: { table: 'parcels', primaryKey: 'id', synonyms: ['parcel', 'parcels'] } },
+    joins: { parcel_to_depot: { from: 'parcel', to: 'depot', on: [{ left: 'depot_id', right: 'id' }], cardinality: 'many_to_one' } },
+    dimensions: {
+      'depot.name': { entity: 'depot', column: title, type: 'string', synonyms: ['depot'], ...values },
+      [`depot.${column}`]: { entity: 'depot', column, type: 'string', synonyms: ['status', 'depot status'], ...values },
+      'parcel.name': { entity: 'parcel', column: title, type: 'string', synonyms: ['parcel name', ...(shape === 1 ? ['name'] : [])], ...values },
+      'parcel.status': { entity: 'parcel', column: 'status', type: 'string', synonyms: ['status', 'parcel status'], ...(shape === 2 ? {} : values) },
+    },
+    metrics: { parcel_count: { base: 'parcel', agg: 'count', synonyms: ['parcels', 'number of parcels'] }, depot_count: { base: 'depot', agg: 'count', synonyms: ['depots', 'number of depots'] } },
+  };
+  const ont = path.join(dir, `same${seed}.json`); fs.writeFileSync(ont, JSON.stringify(o, null, 2));
+  return { file, ont, db: new DatabaseSync(file, { readOnly: true }), column, title };
+}
+
+describe.runIf(sqlite)('invariants over one column name on two tables', () => {
+  it('a bare value only the linked table has is not answered with it; naming the linked thing still is', async () => {
+    const t: Tally = new Map(); const broken: string[] = []; const wrong: string[] = [];
+    for (const [i, seed] of SEEDS.entries()) {
+      const { file, ont, db, column, title } = await buildSame(seed, i % 3);
+      const source = await SqliteSource.open(file); const engine = new OntologyEngine({ ontology: loadOntology(ont), source, timezone: 'UTC' } as EngineOptions);
+      const n = (w: string): number => Number((db.prepare(`SELECT count(*) AS n FROM parcels p LEFT JOIN depots d ON d.id = p.depot_id WHERE ${w}`).all()[0] as { n: number }).n);
+      const has = (dw: string, pw = '1=1'): number => Number((db.prepare(`SELECT count(*) AS n FROM depots d WHERE ${dw} AND EXISTS (SELECT 1 FROM parcels p WHERE p.depot_id = d.id AND ${pw})`).all()[0] as { n: number }).n);
+      const D = `d.${column}`; const qs: Array<{ template: string; q: string; truth: number | null }> = [];
+      const add = (template: string, q: string, truth: number | null): void => { qs.push({ template, q, truth }); };
+      for (const v of ['queued', 'shipped']) {
+        add('c-child-value', `how many ${v} parcels`, n(`p.status = '${v}'`)); add('c-child-value', `how many parcels ${v}`, n(`p.status = '${v}'`)); add('c-child-value', `how many parcels with status ${v}`, n(`p.status = '${v}'`));
+        add('c-child-value', `how many parcels not ${v}`, n(`p.status IS NULL OR p.status <> '${v}'`));
+      }
+      for (const v of ['active', 'closed']) {
+        for (const q of [`how many ${v} parcels`, `how many parcels ${v}`, `${v} parcels`, `number of ${v} parcels`, `how many parcels with status ${v}`, `how many parcels that are ${v}`, `how many parcels not ${v}`, `how many parcels except ${v}`, `how many ${v} or queued parcels`, `how many parcels in ${v}`, `how many ${v} parcels in depot Harbor`]) add('c-parent-value-bare', q, null);
+        for (const q of [`how many parcels in ${v} depots`, `parcels of ${v} depots`, `how many parcels from ${v} depots`, `how many parcels in depots that are ${v}`, `how many parcels in ${v} depot`, `how many parcels with depot status ${v}`, `how many parcels whose depot is ${v}`, `how many parcels in depots which are currently ${v}`, `how many parcels that belong to an ${v} depot`]) add('c-parent-named', q, n(`${D} = '${v}'`));
+        for (const q of [`how many parcels ${v} in depots`, `how many parcels with ${v} status`, `how many ${v} status parcels`]) add('c-parent-value-bare', q, null);
+        add('c-parent-named', `how many parcels not in ${v} depots`, n(`${D} IS NULL OR ${D} <> '${v}'`));
+        add('c-parent-named', `how many queued parcels in ${v} depots`, n(`p.status = 'queued' AND ${D} = '${v}'`));
+        add('c-parent-subject', `how many ${v} depots have parcels`, has(`${D} = '${v}'`));
+        add('c-parent-subject', `how many ${v} depots have queued parcels`, has(`${D} = '${v}'`, `p.status = 'queued'`));
+        add('c-parent-subject-bare', `how many depots have ${v} parcels`, null);
+        add('c-counted-depot', `how many ${v} depots`, Number((db.prepare(`SELECT count(*) AS n FROM depots d WHERE ${D} = '${v}'`).all()[0] as { n: number }).n));
+      }
+      add('c-parent-named', 'how many parcels in active or closed depots', n(`${D} IN ('active','closed')`));
+      add('c-parent-named', 'how many parcels in depots that are closed or active', n(`${D} IN ('active','closed')`));
+      // after another thing's name the clause may be the parcels' own
+      add('c-parent-value-bare', 'how many parcels in depot Harbor that are active', null);
+      add('c-parent-value-bare', 'how many active parcels in active depots', null);
+      add('c-both', 'how many hold parcels', n(`p.status = 'hold'`)); add('c-both', 'how many parcels on hold', n(`p.status = 'hold'`)); add('c-both', 'how many parcels in hold depots', n(`${D} = 'hold'`));
+      for (const q of ['how many parcels in Harbor', 'how many parcels from Harbor', 'how many parcels in the Harbor depot', 'parcels in depot Harbor', 'how many parcels for Harbor', 'how many parcels at Harbor', 'how many Harbor parcels']) add('c-parent-name', q, n(`d.${title} = 'Harbor'`));
+      for (const q of ['how many parcels not in Harbor', 'how many parcels are not in Harbor', 'parcels not from Harbor']) add('c-parent-name', q, n(`d.${title} IS NULL OR d.${title} <> 'Harbor'`));
+      add('c-parent-value-bare', 'how many parcels with name Harbor', null);
+      add('c-child-name', 'how many parcels in Kite', n(`p.${title} = 'Kite'`)); add('c-child-name', 'how many Kite parcels', n(`p.${title} = 'Kite'`));
+      for (const q of qs) {
+        const at = `seed ${seed} shape ${i % 3} [${q.template}] "${q.q}"`;
+        let ans: Answer;
+        try { ans = await engine.ask(q.q); } catch (e) { broken.push(`throw ${at}: ${(e as Error).message}`); tally(t, q.template, 'refused'); continue; }
+        const verdict = judge(q, ans); tally(t, q.template, verdict);
+        if (verdict === 'wrong') wrong.push(`${at} -> ${JSON.stringify(ans.rows.map((x) => Object.values(x)))} truth ${q.truth} | ${ans.summary.slice(0, 160)}`);
+        if (verdict === 'refused' && process.env['INVARIANT_REFUSALS']?.split(',').includes(q.template)) process.stdout.write(`R ${at} ${ans.status}/${ans.reason ?? ''} ${ans.summary.slice(0, 200)}\n`);
+        if (ans.status !== 'ok' && (ans.rows.length || !(ans.reason || ans.status === 'ambiguous'))) broken.push(`refusal without a reason ${at}`);
+      }
+      source.close(); db.close();
+    }
+    report('one column name on two tables', t, broken, wrong);
+    expect(broken.slice(0, 20)).toEqual([]);
+    expect(wrong.slice(0, 20), `${wrong.length} wrong "ok" answers`).toEqual([]);
   }, 200_000);
 });
