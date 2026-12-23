@@ -2,7 +2,7 @@
 // Copyright (c) 2025-2026 Spitfire Products. See LICENSE and LICENSE-COMMERCIAL.md.
 /** Executor: runs an ExecutionPlan over a DataSource. The source only filters; joins (inner, key-based, optional as-of), grouping and SUM/AVG/MIN/MAX/COUNT happen here, in code. */
 import type { AggStep, DataSource, ExecutionPlan, Expr, JoinStep, Ontology, Row, RowTest } from './types.js';
-import { localDay } from './time.js';
+import { storedDay } from './time.js';
 import type { Linker } from './linker.js';
 import { PlanRefusal } from './compiler.js';
 import { maxRows, timeoutMs } from './ontology.js';
@@ -76,13 +76,13 @@ export function passes(row: Row, t: RowTest): boolean {
   const v = row[t.col];
   if (t.op === 'empty') return blank(v); if (t.op === 'present') return !blank(v);
   if (t.op === 'day') {
-    const day = blank(v) ? undefined : localDay(v, t.zone); if (day === undefined) return t.cmp === 'neq';
+    const day = blank(v) ? undefined : storedDay(v, t.zone, !!t.epoch); if (day === undefined) return t.cmp === 'neq';
     const d = t.values[0]!; const listed = t.values.includes(day);
     return t.cmp === 'eq' || t.cmp === 'in' ? listed : t.cmp === 'neq' ? !listed : t.cmp === 'gt' ? day > d : t.cmp === 'gte' ? day >= d : t.cmp === 'lt' ? day < d : day <= d;
   }
   if (t.op === 'neq') return blank(v) || !t.values.some((x) => same(x, v));
   if (blank(v)) return false;
-  if (t.op === 'days') { const day = localDay(v, t.zone); return day !== undefined && day >= t.values[0] && day <= t.values[1]; }
+  if (t.op === 'days') { const day = storedDay(v, t.zone, !!t.epoch); return day !== undefined && day >= t.values[0] && day <= t.values[1]; }
   if (t.op === 'eq' || t.op === 'in') return t.values.some((x) => same(x, v));
   const x = t.values[0]; const a = typeof x === 'number' ? Number(v) : String(v); const b = typeof x === 'number' ? x : String(x);
   return t.op === 'gt' ? a > b : t.op === 'gte' ? a >= b : t.op === 'lt' ? a < b : a <= b;

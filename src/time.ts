@@ -95,18 +95,23 @@ export function wallClock(at: Date, zone: string): Date {
   const p = Object.fromEntries(f.formatToParts(at).map((x) => [x.type, x.value])) as Record<string, string>;
   return new Date(Date.UTC(Number(p['year']), Number(p['month']) - 1, Number(p['day']), Number(p['hour']), Number(p['minute']), Number(p['second'])));
 }
+/** the day of a stored value as a date column reads it: a column of epoch milliseconds holds numbers, every other date column holds text (or a Date). undefined = not readable */
+export function storedDay(v: unknown, zone: string, epoch: boolean): string | undefined {
+  if (!epoch) return typeof v === 'number' ? undefined : localDay(v, zone);
+  return typeof v === 'number' || typeof v === 'bigint' || (typeof v === 'string' && /^-?\d+$/.test(v)) ? localDay(Number(v), zone) : undefined;
+}
 /** the calendar day in `zone` of a stored value: a plain date is that day; a date-time is an instant (no zone written = UTC); a number is epoch milliseconds */
 export function localDay(v: unknown, zone: string): string | undefined {
   if (v === null || v === undefined || v === '') return undefined;
-  if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
+  if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) return isDay(v) ? v : undefined;
   const ms = typeof v === 'number' ? v : v instanceof Date ? v.getTime() : instantOf(String(v));
-  return Number.isNaN(ms) ? undefined : isoDate(wallClock(new Date(ms), zone));
+  return Math.abs(ms) <= 8.64e15 ? isoDate(wallClock(new Date(ms), zone)) : undefined;   // (NaN and out-of-range numbers are not days)
 }
 /** a stored date-time as an instant: `T` or a space, no zone written = UTC, an offset as "+05:30", "+0530" or "+05" (0.2.4: "+05", "+00" and " UTC" were not read, and the row was left out) */
 function instantOf(v: string): number {
   const iso = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)\s*(?:z|utc|gmt|([+-]\d{2})(?::?(\d{2}))?)?$/i.exec(v.trim());
-  if (iso) return Date.parse(`${iso[1]}T${iso[2]}${iso[3] ? `${iso[3]}:${iso[4] ?? '00'}` : 'Z'}`);
-  return Date.parse(/(z|[+-]\d{2}:?\d{2})$/i.test(v) ? v : `${v.replace(' ', 'T')}Z`);
+  // 0.2.5: nothing else is guessed at (0.2.4 let the platform's date parser have a go, so "12/05/2026" was a day in one zone and left out in UTC)
+  return iso && isDay(iso[1]) ? Date.parse(`${iso[1]}T${iso[2]}${iso[3] ? `${iso[3]}:${iso[4] ?? '00'}` : 'Z'}`) : NaN;
 }
 /** a calendar day written YYYY-MM-DD that exists ("2026-02-30" does not) */
 export function isDay(v: unknown): v is string { if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false; const t = Date.parse(`${v}T00:00:00Z`); return !Number.isNaN(t) && isoDate(new Date(t)) === v; }

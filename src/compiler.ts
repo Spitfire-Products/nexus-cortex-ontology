@@ -10,7 +10,7 @@ import { exprRefs, exprText, isExcluded, maxRows, timeoutMs } from './ontology.j
 import { joinPath } from './graph.js';
 import { validateSemanticQuery } from './planner.js';
 import { renderSelect } from './util.js';
-import { exclusiveEnd, isDay, isUtc, localDay } from './time.js';
+import { exclusiveEnd, isDay, isUtc, storedDay } from './time.js';
 import { addDaysIso, toMs } from './util.js';
 
 export class PlanRefusal extends Error {
@@ -27,7 +27,7 @@ async function textDaysDiffer(source: DataSource, table: string, column: string,
   const late = new Promise<never>((_, rej) => { timer = setTimeout(() => { ctl.abort(); rej(new PlanRefusal('refused', 'timeout', [], `query exceeded the ${limit} ms statement timeout`)); }, limit); });
   const read = source.fetch(table, { columns: [column], where: [{ col: column, op: 'gte', value: from }, { col: column, op: 'lt', value: to }], limit: cap, signal: ctl.signal });
   const rows = await Promise.race([read, late]).finally(() => clearTimeout(timer));
-  return rows.length >= cap || rows.some((r) => { const v = r[column]; if (typeof v !== 'string') return false; const day = localDay(v, 'UTC'); return day !== undefined && day !== v.slice(0, 10); });
+  return rows.length >= cap || rows.some((r) => { const v = r[column]; if (typeof v !== 'string' || v === '') return false; /* one that cannot be read is told apart in code too */ return storedDay(v, 'UTC', false) !== v.slice(0, 10); });
 }
 
 export async function compile(ont: Ontology, sq: SemanticQuery, source: DataSource, linker: Linker, keep: string[] = [], /** the zone whose days a condition on a date column means */ zone: string = 'UTC'): Promise<ExecutionPlan> {
@@ -91,12 +91,13 @@ export async function compile(ont: Ontology, sq: SemanticQuery, source: DataSour
     const j = linkOf(f); if (j) return { col: `${j.to}.${j.on[0]!.right}`, op: f.op === 'linked' ? 'present' : 'empty', values: [] };
     const col = `${dim(f.dimension).entity}.${dim(f.dimension).column}`; const op = f.op as Exclude<FilterOp, 'any' | 'linked' | 'unlinked'>;
     const days = Array.isArray(f.value) ? f.value : [f.value];
-    if (op !== 'empty' && op !== 'present' && dim(f.dimension).type === 'date' && days.every(isDay)) return { col, op: 'day', cmp: op, values: days, zone: dayZone };
+    if (op !== 'empty' && op !== 'present' && dim(f.dimension).type === 'date' && days.every(isDay)) return { col, op: 'day', cmp: op, values: days, zone: dayZone, ...(dim(f.dimension).format === 'epoch_ms' ? { epoch: true } : {}) };
     return { col, op, values: op === 'empty' || op === 'present' ? [] : stored(f.dimension, Array.isArray(f.value) ? f.value : [f.value]) };
   };
   const dayZone = sq.time?.zone ?? zone;
   /** what the source can leave out before the days are compared in code: two days of margin, for any zone or offset */
   const pushDays = (d: string, cmp: string, days: string[]): void => {
+    if (!days.length) return;   // an empty list matches nothing: the test in code says so
     const sorted = [...days].sort(); const bound = (day: string, n: number): string | number => (dim(d).format === 'epoch_ms' ? toMs(addDaysIso(day, n)) : addDaysIso(day, n));
     if (['eq', 'in', 'gt', 'gte'].includes(cmp)) push(d, { op: 'gte', value: bound(sorted[0]!, cmp === 'gt' ? -1 : -2) });
     if (['eq', 'in', 'lt', 'lte'].includes(cmp)) push(d, { op: 'lt', value: bound(sorted[sorted.length - 1]!, cmp === 'lt' ? 2 : 3) });
@@ -121,7 +122,7 @@ export async function compile(ont: Ontology, sq: SemanticQuery, source: DataSour
     // another zone than UTC: ask for two days more on each side and keep the rows whose day in that zone is in the range
     const from = inCode ? addDaysIso(sq.time.from, -2) : sq.time.from; const to = inCode ? addDaysIso(exclusiveEnd(sq.time), 2) : exclusiveEnd(sq.time);
     if (!loose.has(dim(timeDim).entity)) { push(timeDim, { op: 'gte', value: fmt === 'epoch_ms' ? toMs(from) : from }); push(timeDim, { op: 'lt', value: fmt === 'epoch_ms' ? toMs(to) : to }); }
-    if (inCode) tests.push({ col: `${dim(timeDim).entity}.${dim(timeDim).column}`, op: 'days', values: [sq.time.from, sq.time.to], zone });
+    if (inCode) tests.push({ col: `${dim(timeDim).entity}.${dim(timeDim).column}`, op: 'days', values: [sq.time.from, sq.time.to], zone, ...(fmt === 'epoch_ms' ? { epoch: true } : {}) });
   }
 
   // steps

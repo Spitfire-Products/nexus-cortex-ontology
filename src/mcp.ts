@@ -17,6 +17,33 @@ const fail = (e: unknown) => ({ isError: true, content: [{ type: 'text' as const
 const filterSchema = z.object({ dimension: z.string().optional(), op: z.enum(['eq', 'in', 'gt', 'gte', 'lt', 'lte', 'neq', 'empty', 'present', 'any', 'linked', 'unlinked']), value: z.unknown().optional(), /** 0.2.3: the join of `linked` / `unlinked` */ join: z.string().optional(), note: z.string().optional() }).strict();
 const timeSchema = z.object({ from: z.string(), to: z.string(), kind: z.string().default('explicit'), label: z.string().default('explicit range'), dimension: z.string().optional(), zone: z.string().optional() }).strict();
 
+/**
+ * 0.2.5: a tool takes the arguments its listed schema names and no others, for EVERY tool. The SDK parses the arguments with a schema that DROPS what it does not
+ * know (a `filters` beside `semantic_query` gave the unfiltered figure), so the raw arguments are compared with the tool's own list before its handler runs, and
+ * `tools/list` says `additionalProperties: false`. One place for both, whatever the SDK does with the schema.
+ */
+function ownArgumentsOnly(server: McpServer): void {
+  /** tool name -> the argument names of its schema, taken from the registration itself */
+  const takes = new Map<string, string[]>();
+  const register = server.registerTool.bind(server) as unknown as (name: string, config: { inputSchema?: Record<string, unknown> }, cb: unknown) => unknown;
+  server.registerTool = ((name: string, config: { inputSchema?: Record<string, unknown> }, cb: unknown) => { takes.set(name, Object.keys(config.inputSchema ?? {})); return register(name, config, cb); }) as unknown as McpServer['registerTool'];
+  type Result = { tools?: Array<{ inputSchema: Record<string, unknown> }> };
+  type Request = { method?: string; params?: { name?: string; arguments?: Record<string, unknown> } };
+  type Handler = (request: Request, extra: unknown) => unknown;
+  const low = server.server as unknown as { setRequestHandler(schema: unknown, handler: Handler): void };
+  const set = low.setRequestHandler.bind(low);
+  low.setRequestHandler = (schema: unknown, handler: Handler): void => set(schema, async (request, extra) => {
+    if (request.method === 'tools/call') {
+      const name = String(request.params?.name); const own = takes.get(name);
+      const stray = own ? Object.keys(request.params?.arguments ?? {}).filter((k) => !own.includes(k)) : [];
+      if (stray.length) return { isError: true, content: [{ type: 'text', text: `Unknown argument${stray.length > 1 ? 's' : ''} for ${name}: ${stray.map((k) => JSON.stringify(k)).join(', ')}. This tool takes: ${own!.join(', ') || 'no arguments'}. Nothing was run.${name === 'data_sql' ? ' filters, time, groupBy and the other parts of a query go INSIDE semantic_query.' : ''}` }] };
+    }
+    const result = await handler(request, extra);
+    if (request.method !== 'tools/list') return result;
+    return { ...(result as Result), tools: (result as Result).tools!.map((t) => ({ ...t, inputSchema: { ...t.inputSchema, additionalProperties: false } })) };
+  });
+}
+
 export interface OntologyMcpOptions {
   /** Leave the three configuration tools (data_connect / data_approve / data_remove) out. Default: true when ONTOLOGY_READONLY is 1, checked when the server is created. */
   readOnly?: boolean; env?: NodeJS.ProcessEnv;
@@ -36,6 +63,7 @@ function noSource(readOnly: boolean): Answer {
 export function createOntologyMCP(cfg?: OntologyConfig, open?: (name?: string) => Promise<OntologyEngine>, opts: OntologyMcpOptions = {}): McpServer {
   const env = opts.env ?? process.env; const readOnly = opts.readOnly ?? isReadOnly(env);
   const server = new McpServer({ name: 'nexus-ontology', version: VERSION });
+  ownArgumentsOnly(server);   // before the first registerTool: that is when the SDK sets its handlers
   const live = (): OntologyConfig => cfg ?? loadConfig(undefined, env);
   const cache = new Map<string, Promise<OntologyEngine>>();
   const stamp = (f?: string): string => { if (!f) return ''; try { return String(fs.statSync(f).mtimeMs); } catch { return 'gone'; } };
@@ -58,12 +86,10 @@ export function createOntologyMCP(cfg?: OntologyConfig, open?: (name?: string) =
     description: 'Get a NUMBER or table from the user\'s own database by asking in plain language ("how many orders for the west region", "total amount by region last month"): use it for any question about their figures, instead of guessing or writing SQL. Read-only, answered through the semantic layer. Returns status ok|ambiguous|unanswerable|refused, rows, units, the exact queries run (explain), the definitions used and how "last quarter"/ranges were read: quote the figure together with that query/explain so the user can check it. Ambiguity returns clarifications; answer them via `choices` {mention: interpretationId}. When the result carries unreviewed: true, its definitions were drafted automatically and nobody approved them yet: tell the user the figures are provisional. WHAT TO SAY ABOUT TRUST: `trust` (status ok) is the LOWEST level among the definitions used: certified (a person certified them), reviewed, or draft. If it is "draft" (see `draftDefinitions`), say the figure rests on definitions nobody has reviewed; if it is "certified" you may say so. CITE: `sources` ({tables, columns, joins, definitions:[{kind,id,trust}], ontologyRevision, ontologyHash}) is the citation: give it with any number you quote ("from tables …, definition …, revision N"). A QUESTION IS ONLY ANSWERED IN FULL: when a word was not used, a named value does not exist or a negation cannot be honoured, the status is unanswerable, `droppedWords` names the words and there is NO figure: rephrase with the definitions and values the summary lists, or tell the user what is missing. Set allowPartial only when the user asks for the figure without those words, and say which words were left out. WHEN THE DEFINITIONS LACK A WORD: if the answer is unanswerable (no metric matched, `droppedWords`) or ambiguous only because a synonym, a spelling of a value or a definition is missing, do not guess or work around it: call data_propose with the exact change and tell the user a person must review it. You cannot certify a definition or accept a proposal: those are the user\'s acts (nexus-ontology certify / review, or cortex ontology certify / review). If no database is connected the result says so: offer data_detect, then data_connect.',
     inputSchema: { question: z.string().min(3), source: z.string().optional(), choices: z.record(z.string(), z.string()).optional(), allowPartial: z.boolean().optional().describe('Default false. true = answer even though some words of the question were not used (the answer is then marked partial and lists them in `ignored`).') },
   }, async ({ question, source, choices, allowPartial }) => { try { if (noSources()) return json(noSource(readOnly)); return json(await (await get(source)!).ask(question, { ...(choices ? { choices } : {}), ...(allowPartial ? { allowPartial: true } : {}) })); } catch (e) { return fail(e); } });
-  const sql = server.registerTool('data_sql', {
+  server.registerTool('data_sql', {
     description: 'Run a structured query when you already know the exact metric and dimension names (from data_describe): a SemanticQuery in JSON, NOT SQL: {metric, filters:[{dimension,op,value}], groupBy:[dimension], time:{from,to}, orderBy, limit}. eq/in/neq/gt/gte/lt/lte take dimension and value; empty/present take a dimension only; linked/unlinked take {op, join} only; {op:"any", value:[filters]} = at least one holds. Validated against the ontology; read-only. For a plain-language question use data_query.',
     inputSchema: { semantic_query: z.object({ metric: z.string(), filters: z.array(filterSchema).optional(), groupBy: z.array(z.string()).optional(), time: timeSchema.optional(), orderBy: z.enum(['value_desc', 'value_asc', 'group']).optional(), limit: z.number().int().optional(), keyed: z.array(z.string()).optional(), exists: z.object({ join: z.string(), metric: z.string(), filters: z.array(filterSchema).optional() }).strict().optional() }).strict(), source: z.string().optional() },
   }, async ({ semantic_query, source }) => { try { if (noSources()) return json(noSource(readOnly)); return json(await (await get(source)!).run(semantic_query as import('./types.js').SemanticQuery)); } catch (e) { return fail(e); } });
-  // the tool's own arguments too (a `filters` beside semantic_query, a misspelled `source`). Tightened after registering: SDKs before 1.23 take a plain shape only
-  const args = sql.inputSchema as unknown as { strict?: () => unknown } | undefined; if (args?.strict) sql.inputSchema = args.strict() as NonNullable<typeof sql.inputSchema>;
   server.registerTool('data_proposals', {
     description: 'List the changes to the definitions that are waiting for a person to review (or, with status, accepted / rejected / all): id, kind, target, the exact change, the reason and evidence. Read-only. Call it before data_propose so you do not propose what is already waiting; a proposal that was rejected is not raised again. You cannot accept or reject: that is the user\'s act (nexus-ontology review <source> <id> --accept | --reject; from the harness: cortex ontology review …).',
     inputSchema: { source: z.string().optional(), status: z.enum(['pending', 'accepted', 'rejected', 'all']).optional() },

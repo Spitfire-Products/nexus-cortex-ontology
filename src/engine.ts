@@ -7,10 +7,11 @@ import { Linker } from './linker.js';
 import { resolve, type Resolution } from './resolver.js';
 import { RulePlanner, validateSemanticQuery, type Planner } from './planner.js';
 import { PlanRefusal, allSteps, compile, validatePlan } from './compiler.js';
-import { defaultZone, isUtc, isZone } from './time.js';
+import { defaultZone, isUtc, isZone, storedDay } from './time.js';
 import { execute } from './executor.js';
 import { metricText } from './ontology.js';
 import { unreviewedWarning } from './util.js';
+import { maxRows, timeoutMs } from './ontology.js';
 import { appendJsonl, canonicalJson, ontologyHash, ontologyRevision, resultHashOf, sha256, sourcesOfLog, sourcesOfPlan } from './lineage.js';
 import { defaultTrust, lowestTrust, trustOf } from './trust.js';
 
@@ -124,7 +125,11 @@ export class OntologyEngine {
     const read = (): Resolution => resolve(question, this.ontology, this.linker, { now: this.now(), zone: this.zone, defaultTrust: this.fallbackTrust, ...(opts.choices ? { choices: opts.choices } : {}) });
     // 0.2.2: "with X" / "no X" depend on what the column holds: ask the source for the columns the question named (once each), then read the question again
     this.linker.forget(true);
-    let r = read(); for (let i = 0; i < 3 && r.need?.length; i++) { await this.linker.classify(this.guarded, r.need); r = read(); }
+    let r = read(); for (let i = 0; i < 3 && (r.need?.length || r.probe?.length); i++) {
+      if (r.need?.length) await this.linker.classify(this.guarded, r.need);
+      if (r.probe?.length) { this.guarded.purpose = 'values'; try { await this.linker.probe(this.guarded, r.probe); } finally { this.guarded.purpose = 'answer'; } }
+      r = read();
+    }
     const base = { ...empty(), question, interpretation: r.interpretation, definitionsUsed: r.definitions };
     if (r.status === 'refused') return this.record(question, { ...base, status: 'refused', reason: r.reason ?? 'refused', summary: `Refused: ${r.interpretation[0] ?? 'this question cannot be run'}` }, before, cx);
     if (r.status === 'ambiguous') return this.record(question, { ...base, status: 'ambiguous', reason: r.reason ?? 'ambiguous', clarifications: r.clarifications, summary: r.clarifications.map((c) => `${c.question} ${c.interpretations.map((i) => `[${i.id}] ${i.label}`).join(' | ')}`).join(' ') }, before, cx);
@@ -153,6 +158,31 @@ export class OntologyEngine {
     return this.finish(null, sq, r, before, { kind: 'query' });
   }
 
+  /**
+   * 0.2.5: a row whose stored date cannot be read is in no period and on no day. That is never silent: for every date column the query uses for time, the column
+   * is read and the non-empty values that are not a date are counted into a warning.
+   */
+  private async unreadableDates(sq: SemanticQuery): Promise<string[]> {
+    const ont = this.ontology; const used = new Set<string>();
+    const conditions = (list: SemanticFilter[] = []): void => { for (const f of list) if (f.op === 'any') conditions(f.value as SemanticFilter[]); else if (!['empty', 'present', 'linked', 'unlinked'].includes(f.op)) used.add(f.dimension); };
+    for (const q of [{ metric: sq.metric, filters: sq.filters }, ...(sq.exists ? [sq.exists] : [])]) { conditions(q.filters); conditions((ont.metrics[q.metric]!.where ?? []) as SemanticFilter[]); }
+    const m = ont.metrics[sq.metric]!; if (sq.time) used.add(sq.time.dimension && m.timeCandidates?.includes(sq.time.dimension) ? sq.time.dimension : m.time!);
+    const notes: string[] = [];
+    for (const id of used) {
+      const d = ont.dimensions[id]; if (d?.type !== 'date') continue;
+      const table = ont.entities[d.entity]!.table; const cap = maxRows(ont); const ctl = new AbortController(); let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const late = new Promise<never>((_, rej) => { timer = setTimeout(() => { ctl.abort(); rej(new Error(`no answer within ${timeoutMs(ont)} ms`)); }, timeoutMs(ont)); });
+        const rows = await Promise.race([this.guarded.fetch(table, { columns: [d.column], limit: cap + 1, signal: ctl.signal }), late]);
+        const bad = rows.slice(0, cap).filter((r) => { const v = r[d.column]; return v !== null && v !== undefined && v !== '' && storedDay(v, 'UTC', d.format === 'epoch_ms') === undefined; }).length;
+        if (bad) notes.push(`UNREADABLE DATES: ${bad} row(s) of ${table}.${d.column} hold a value that is not a readable date (${d.format === 'epoch_ms' ? 'a number of milliseconds' : 'YYYY-MM-DD, or an ISO 8601 date-time'}); no period and no day matches them (a "not on that day" condition counts them).`);
+        if (rows.length > cap) notes.push(`Only the first ${cap} rows of ${table}.${d.column} were checked for unreadable dates.`);
+      } catch (e) { notes.push(`${table}.${d.column} could not be checked for unreadable dates (${(e as Error).message}); rows with one are in no period and on no day.`); }
+      finally { clearTimeout(timer); }
+    }
+    return notes;
+  }
+
   private async finish(question: string | null, sq: SemanticQuery, r: Resolution, before: number, cx: { choices?: Record<string, string>; allowPartial?: boolean; kind?: 'ask' | 'query' } = {}): Promise<Answer> {
     const ont = this.ontology; const m = ont.metrics[sq.metric]!;
     const base: Answer = { ...empty(), status: 'ok', ...(question ? { question } : {}), interpretation: r.interpretation, definitionsUsed: [...r.definitions], semanticQuery: sq, summary: '' };
@@ -166,6 +196,7 @@ export class OntologyEngine {
       }
       const bad = validatePlan(ont, plan); if (bad.length) return this.record(question, { ...base, status: 'refused', reason: 'plan_rejected', summary: `Plan rejected: ${bad.join('; ')}` }, before, cx);
       const res = await execute(ont, plan, this.guarded, this.linker); base.warnings = [...res.warnings, ...this.linker.problems];
+      this.guarded.purpose = 'values'; try { base.warnings.push(...(await this.unreadableDates(sq))); } finally { this.guarded.purpose = 'answer'; }
       // a count of 0 for a thing NAMED by its code, that is there but outside the definition's own conditions, would read as "there is none"
       if (r.codes?.length && m.where?.length && !sq.groupBy?.length && m.agg === 'count' && !res.groups[0]?.value) {
         const open: Ontology = { ...ont, metrics: { ...ont.metrics, [sq.metric]: { ...m, where: [] } } };

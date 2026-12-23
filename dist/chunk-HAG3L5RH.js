@@ -5,7 +5,7 @@ import {
   needWritable,
   resolveSource,
   withLock
-} from "./chunk-3I33BKIS.js";
+} from "./chunk-CWTRKMYI.js";
 import {
   OntologyError,
   appendJsonl,
@@ -15,7 +15,7 @@ import {
   sha256,
   siblingPath,
   validateOntology
-} from "./chunk-XCEDYUUU.js";
+} from "./chunk-PHNSI3PQ.js";
 
 // src/proposals.ts
 import fs from "node:fs";
@@ -294,4 +294,4 @@ export {
   formatProposals,
   formatReview
 };
-//# sourceMappingURL=chunk-A365UOKV.js.map
+//# sourceMappingURL=chunk-HAG3L5RH.js.map

@@ -26,6 +26,8 @@ interface DimIndex { strip: string[]; byKey: Map<string, Cluster[]>; clusters: C
 
 export class Linker {
   private idx = new Map<string, DimIndex>(); private kinds = new Map<string, ColumnKind>(); readonly problems: string[] = [];
+  /** 0.2.5: word -> the text dimensions WITHOUT a value list whose column holds it (empty = asked, none does) */
+  private held = new Map<string, string[]>();
   constructor(private readonly ont: Ontology) {
     for (const [id, d] of Object.entries(ont.dimensions)) if (d.values) this.idx.set(id, this.seed(id, d.values.canonical ?? {}, d.values.normalize?.strip ?? []));
   }
@@ -69,10 +71,25 @@ export class Linker {
   lookupCode(dim: string, code: string): Cluster[] {
     const want = codeKey(code); return want ? this.clusters(dim).filter((c) => [c.label, ...c.raws].some((r) => codeKey(r) === want)) : [];
   }
+  /** the dimensions without a value list that hold this word; undefined = not asked yet */
+  holders(word: string): string[] | undefined { return this.held.get(word); }
+  /** ask every such column for the word, as written and capitalised: one short query per column */
+  async probe(source: DataSource, words: string[]): Promise<void> {
+    for (const w of words) {
+      if (this.held.has(w)) continue;
+      const found: string[] = []; const spellings = [...new Set([w, w.toUpperCase(), w.charAt(0).toUpperCase() + w.slice(1)])];
+      for (const [id, d] of Object.entries(this.ont.dimensions)) {
+        if (d.type !== 'string' || d.bands || this.idx.has(id)) continue;
+        try { if ((await source.fetch(this.ont.entities[d.entity]!.table, { columns: [d.column], where: [{ col: d.column, op: 'in', value: spellings }], limit: 1 })).length) found.push(id); }
+        catch (e) { const why = (e as Error).message; const note = `value check skipped for ${id}: ${why}`; if (!why.startsWith('refused:') && !this.problems.includes(note)) this.problems.push(note); }   // (an excluded column is never looked into)
+      }
+      this.held.set(w, found);
+    }
+  }
   /** what the column behind a dimension holds, once asked (`classify`) */
   columnKind(dim: string): ColumnKind | undefined { return this.kinds.get(dim); }
   /** forget what was read about the columns (a refresh; a column that held no value at all is asked again every time) */
-  forget(emptyOnly = false): void { for (const [id, k] of [...this.kinds]) if (!emptyOnly || k.kind === 'unreadable' || (k.kind === 'other' && !k.hasValues)) this.kinds.delete(id); }
+  forget(emptyOnly = false): void { if (!emptyOnly) this.held.clear(); for (const [id, k] of [...this.kinds]) if (!emptyOnly || k.kind === 'unreadable' || (k.kind === 'other' && !k.hasValues)) this.kinds.delete(id); }
   /**
    * 0.2.2: decide what a column IS from what the source holds (stored values, declared type), what the file says and, last, its name. From the DATA alone it is yes/no
    * only when both members of one pair are stored, or the single stored value is a whole word (yes, no, true, false) or a 0 / 1 in a boolean or integer column. A

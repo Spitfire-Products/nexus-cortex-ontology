@@ -5,7 +5,7 @@ import path3 from "node:path";
 
 // src/util.ts
 var STOP = /* @__PURE__ */ new Set(["the", "a", "an", "of", "in", "on", "at", "for", "to", "and", "or", "with", "was", "were", "is", "are", "be", "by", "per", "what", "which", "how", "much", "many", "show", "me", "give", "tell", "total", "sum", "all", "that", "those", "these", "this", "than", "from", "it", "our", "we", "did", "do", "does", "any", "have", "has", "had", "there"]);
-var FILLER = /* @__PURE__ */ new Set(["done", "made", "did", "do", "does", "have", "has", "had", "there", "any", "all", "please", "show", "give", "list", "tell", "ever", "so", "far", "now", "currently", "can", "could", "would", "you", "we", "i", "there", "been", "being", "get", "got", "find", "need", "want", "know", "let", "overall", "altogether", "will", "am", "as", "its", "their", "them", "they", "us", "my", "also", "exist", "exists", "existing", "hello", "hi", "thanks", "thank", "make", "makes", "making"]);
+var FILLER = /* @__PURE__ */ new Set(["done", "made", "did", "do", "does", "have", "has", "had", "there", "any", "all", "please", "show", "give", "list", "tell", "ever", "so", "far", "now", "currently", "can", "could", "would", "you", "we", "i", "there", "been", "being", "get", "got", "find", "need", "want", "know", "let", "altogether", "will", "am", "as", "its", "their", "them", "they", "us", "my", "also", "exist", "exists", "hello", "hi", "thanks", "thank", "make", "makes", "making"]);
 function preprocess(q) {
   return q.toLowerCase().replace(/(\d),(?=\d{3}\b)/g, "$1").replace(/(\d)\s*(?:"|”|″|''|inches|inch)(?![a-z])/g, "$1 in ").replace(/(\d)\s*(?:millimeters?|millimetres?)\b/g, "$1 mm ").replace(/\b(inches|inch)\b/g, "in").replace(/>=/g, " at least ").replace(/<=/g, " at most ").replace(/>/g, " over ").replace(/</g, " under ");
 }
@@ -523,6 +523,8 @@ var Linker = class {
   idx = /* @__PURE__ */ new Map();
   kinds = /* @__PURE__ */ new Map();
   problems = [];
+  /** 0.2.5: word -> the text dimensions WITHOUT a value list whose column holds it (empty = asked, none does) */
+  held = /* @__PURE__ */ new Map();
   seed(dim, canon2, strip) {
     const ix = { strip, byKey: /* @__PURE__ */ new Map(), clusters: [], sampled: false };
     for (const [label, aliases] of Object.entries(canon2)) {
@@ -597,12 +599,36 @@ var Linker = class {
     const want = codeKey(code);
     return want ? this.clusters(dim).filter((c) => [c.label, ...c.raws].some((r) => codeKey(r) === want)) : [];
   }
+  /** the dimensions without a value list that hold this word; undefined = not asked yet */
+  holders(word2) {
+    return this.held.get(word2);
+  }
+  /** ask every such column for the word, as written and capitalised: one short query per column */
+  async probe(source, words) {
+    for (const w of words) {
+      if (this.held.has(w)) continue;
+      const found = [];
+      const spellings = [.../* @__PURE__ */ new Set([w, w.toUpperCase(), w.charAt(0).toUpperCase() + w.slice(1)])];
+      for (const [id, d] of Object.entries(this.ont.dimensions)) {
+        if (d.type !== "string" || d.bands || this.idx.has(id)) continue;
+        try {
+          if ((await source.fetch(this.ont.entities[d.entity].table, { columns: [d.column], where: [{ col: d.column, op: "in", value: spellings }], limit: 1 })).length) found.push(id);
+        } catch (e) {
+          const why = e.message;
+          const note = `value check skipped for ${id}: ${why}`;
+          if (!why.startsWith("refused:") && !this.problems.includes(note)) this.problems.push(note);
+        }
+      }
+      this.held.set(w, found);
+    }
+  }
   /** what the column behind a dimension holds, once asked (`classify`) */
   columnKind(dim) {
     return this.kinds.get(dim);
   }
   /** forget what was read about the columns (a refresh; a column that held no value at all is asked again every time) */
   forget(emptyOnly = false) {
+    if (!emptyOnly) this.held.clear();
     for (const [id, k] of [...this.kinds]) if (!emptyOnly || k.kind === "unreadable" || k.kind === "other" && !k.hasValues) this.kinds.delete(id);
   }
   /**
@@ -896,16 +922,19 @@ function wallClock(at, zone) {
   const p = Object.fromEntries(f.formatToParts(at).map((x) => [x.type, x.value]));
   return new Date(Date.UTC(Number(p["year"]), Number(p["month"]) - 1, Number(p["day"]), Number(p["hour"]), Number(p["minute"]), Number(p["second"])));
 }
+function storedDay(v, zone, epoch) {
+  if (!epoch) return typeof v === "number" ? void 0 : localDay(v, zone);
+  return typeof v === "number" || typeof v === "bigint" || typeof v === "string" && /^-?\d+$/.test(v) ? localDay(Number(v), zone) : void 0;
+}
 function localDay(v, zone) {
   if (v === null || v === void 0 || v === "") return void 0;
-  if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
+  if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v)) return isDay(v) ? v : void 0;
   const ms = typeof v === "number" ? v : v instanceof Date ? v.getTime() : instantOf(String(v));
-  return Number.isNaN(ms) ? void 0 : isoDate(wallClock(new Date(ms), zone));
+  return Math.abs(ms) <= 864e13 ? isoDate(wallClock(new Date(ms), zone)) : void 0;
 }
 function instantOf(v) {
   const iso2 = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)\s*(?:z|utc|gmt|([+-]\d{2})(?::?(\d{2}))?)?$/i.exec(v.trim());
-  if (iso2) return Date.parse(`${iso2[1]}T${iso2[2]}${iso2[3] ? `${iso2[3]}:${iso2[4] ?? "00"}` : "Z"}`);
-  return Date.parse(/(z|[+-]\d{2}:?\d{2})$/i.test(v) ? v : `${v.replace(" ", "T")}Z`);
+  return iso2 && isDay(iso2[1]) ? Date.parse(`${iso2[1]}T${iso2[2]}${iso2[3] ? `${iso2[3]}:${iso2[4] ?? "00"}` : "Z"}`) : NaN;
 }
 function isDay(v) {
   if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
@@ -1003,6 +1032,158 @@ function nearest(ont, linker, words, base) {
   if (close.size) return [`Closest definitions: ${[...close].join(", ")}.`];
   const dims = [...new Set(Object.entries(ont.dimensions).filter(([, d]) => d.entity === base).map(([id]) => dimLabel(ont, id)))];
   return dims.length ? [`Definitions on ${humanize(base)}: ${dims.slice(0, 12).join(", ")}${dims.length > 12 ? ", \u2026" : ""}.`] : [];
+}
+
+// src/grammar.ts
+var set = (words) => new Set(words.split(" "));
+var CLASSES = {
+  art: set("a an the"),
+  det: set("those these this all any its their our my"),
+  struct: set("of in on at for to and or with by per from than what which how much many that as"),
+  copula: set("is are was were be am"),
+  aux: set("do does did have has had can could would will been being"),
+  pron: set("it we you i they them us me there"),
+  participle: set("done made got"),
+  verb: set("get find need want know let exist exists make makes making show give tell list"),
+  adverb: set("now currently ever so far also altogether"),
+  polite: set("please hello hi thanks thank"),
+  operator: set("total sum")
+};
+var classOf = (w) => Object.keys(CLASSES).find((c) => CLASSES[c].has(w)) ?? "adverb";
+var PREP = set("in on at for from by with of to");
+var BREAK = set("and or in on at for by from with of than per that which who where please during since between before after until excluding except without");
+var COPULAS = set("is are was were");
+var PEOPLE = set("we you they i");
+var REQUEST = set("show give tell let get find list");
+var CHAIN = set("do does did have has had was were been be being am is are got we you they i it there now currently ever so far also not yet");
+var AUXILIARY = set("do does did have has had was were been be being am got");
+function readGrammar(c) {
+  const { s, toks } = c;
+  const out = { content: /* @__PURE__ */ new Set(), grammar: /* @__PURE__ */ new Set(), said: [], probe: [] };
+  const word2 = (k) => toks[k]?.t ?? "";
+  const candidate = (k) => {
+    const t = toks[k];
+    return !!t && (STOP.has(t.t) || FILLER.has(t.t));
+  };
+  const match = (phrase) => {
+    const words = phrase.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+    const found = [];
+    if (words.length) {
+      for (let k = 0; k + words.length <= toks.length; k++) if (words.every((w, i) => word2(k + i) === w)) found.push([k, k + words.length - 1]);
+    }
+    return found;
+  };
+  const owned = /* @__PURE__ */ new Set();
+  for (const p of c.phrases) for (const [a, b] of match(p)) for (let k = a; k <= b; k++) owned.add(k);
+  const cueSpans = c.cues.flatMap(match).filter(([a]) => !["by", "per", "each", "every"].includes(word2(a - 1)));
+  const toNoun = (k) => {
+    for (let j = k; j < k + 3 && j < toks.length; j++) {
+      if (c.noun(j)) return true;
+      if (candidate(j) || NEGATORS.has(word2(j))) return false;
+    }
+    return false;
+  };
+  const relative = (k) => {
+    let j = k - 1;
+    while (j >= 0 && CHAIN.has(word2(j))) j--;
+    return ["that", "which", "who"].includes(word2(j));
+  };
+  const mainParticiple = (k) => {
+    let aux = false;
+    for (let j = k - 1; j >= 0 && !c.noun(j) && (CHAIN.has(word2(j)) || !candidate(j)); j--) {
+      if (["that", "which", "who", "not"].includes(word2(j)) || !aux && (word2(j) === "is" || word2(j) === "are")) return false;
+      if (AUXILIARY.has(word2(j))) aux = true;
+    }
+    return aux && !relative(k);
+  };
+  for (const [k, t] of toks.entries()) {
+    if (!candidate(k) || !c.free(t)) continue;
+    const w = t.t;
+    const cls = classOf(w);
+    const prev = word2(k - 1);
+    const next = toks[k + 1];
+    const grammar = () => {
+      out.grammar.add(t.start);
+    };
+    if (owned.has(k)) {
+      grammar();
+      continue;
+    }
+    const end = !next;
+    const punct = !!next && /[,.;:?!()]/.test(s.slice(t.end, next.start));
+    const final = end || punct || BREAK.has(next.t) || next.start === c.timeStart;
+    const directAfterOpener = prev === "many" && word2(k - 2) === "how" || prev === "of" && (word2(k - 2) === "number" || word2(k - 2) === "count");
+    const inSlot = (() => {
+      let j = k - 1;
+      while (j >= 0 && candidate(j) && word2(j) !== "many" && word2(j) !== "of") j--;
+      return word2(j) === "many" && word2(j - 1) === "how" || word2(j) === "of" && ["number", "count", "many"].includes(word2(j - 1));
+    })();
+    const conjunction = w === "and" || w === "or";
+    const note = () => {
+      grammar();
+      if (cls === "participle" || end || inSlot && !["how", "many", "much"].includes(w) || w === "there" && relative(k)) out.said.push(w);
+    };
+    const cue = cueSpans.find(([, b]) => b === k - 1 || b === k - 2 && prev === "is");
+    const introduced = !!cue && ["with", "of", "in", "for", "whose", "having"].includes(word2(cue[0] - 1));
+    const idiom = w === "there" && (COPULAS.has(prev) && !relative(k) || COPULAS.has(word2(k + 1))) || (PEOPLE.has(w) || w === "it" && !c.isValue(w)) && ["do", "does", "did", "can", "could", "would", "will", "have", "has"].includes(prev) && !!next || PEOPLE.has(w) && !introduced && ["have", "has", "had", "do", "did", "need", "want", "are", "were", "can", "could", "would", "will", "got", "get", "know"].includes(word2(k + 1)) || cls === "aux" && PEOPLE.has(word2(k + 1)) || (cls === "aux" || cls === "verb" || cls === "participle") && PEOPLE.has(prev) && ["do", "does", "did", "can", "could", "would", "will"].includes(word2(k - 2)) && !relative(k) || (w === "me" || w === "us" && !(next && c.noun(k + 1))) && REQUEST.has(prev) || w === "how" && (word2(k + 1) === "many" || word2(k + 1) === "much") || (w === "many" || w === "much") && prev === "how" || w === "of" && (prev === "number" || prev === "count") && !!next || REQUEST.has(w) && (k === 0 || prev === "please" || prev === "you") && !!next || w === "please" && (k === 0 || REQUEST.has(word2(k + 1))) || (w === "hello" || w === "hi") && k === 0 && !!next && !c.noun(k + 1) || (w === "total" || w === "all") && prev === "in" && (end || punct);
+    const value = c.isValue(w);
+    if (idiom) {
+      note();
+      if (value) out.said.push(w);
+      continue;
+    }
+    const structural = cls === "art" || cls === "struct" || cls === "copula" || cls === "aux";
+    const afterCue = !!cue && (conjunction ? end || punct : ["participle", "verb", "det", "operator"].includes(cls) || introduced);
+    let n = k - 1;
+    while (["been", "being", "be", "yet", "even", "ever"].includes(word2(n))) n--;
+    const negated = NEGATORS.has(word2(n));
+    const describes = !["aux", "copula", "art", "det", "struct", "pron"].includes(cls);
+    if (value) {
+      const beforeNoun = !!next && c.noun(k + 1) && (cls === "struct" ? k === 0 || REQUEST.has(prev) || ["me", "the", "all", "our", "their", "my", "these", "those"].includes(prev) : cls === "art" && w !== "the" && (next.t.endsWith("s") || ["the", "all", "our", "their", "my", "these", "those"].includes(prev)));
+      const content = !structural || beforeNoun || directAfterOpener && toNoun(k + 1) || afterCue && (final || toNoun(k + 1)) || negated && final || (conjunction ? end || punct || PREP.has(prev) || COPULAS.has(prev) : final && (end || punct || PREP.has(prev) || COPULAS.has(prev) || !candidate(k + 1) || !c.isValue(next.t)));
+      if (content) out.content.add(t.start);
+      else note();
+      continue;
+    }
+    const predicate = (prev === "is" || prev === "are" || ["was", "were", "been", "got", "get", "being"].includes(prev) && relative(k)) && w !== "there";
+    const idiomEnd = prev === "in" && (w === "total" || w === "all") || (prev === "for" || prev === "to") && (w === "me" || w === "us");
+    const modifies = predicate && !end && PREP.has(next.t) && (cls === "adverb" || w === "all");
+    const slot = cls !== "operator" && directAfterOpener && !!next && c.noun(k + 1) && !((cls === "art" || cls === "det") && prev === "of") || afterCue && (final || toNoun(k + 1)) || negated && (final || describes && toNoun(k + 1)) || predicate && final && !modifies || final && PREP.has(prev) && !idiomEnd && !modifies || cls === "participle" && !mainParticiple(k) && toNoun(k + 1) || cls === "adverb" && !!next && c.noun(k + 1) && inSlot;
+    if (slot) {
+      out.content.add(t.start);
+      continue;
+    }
+    let ok;
+    switch (cls) {
+      case "participle":
+        ok = mainParticiple(k) && (end || punct || next.t !== "and" && next.t !== "or" && BREAK.has(next.t) || next.start === c.timeStart || CLASSES.adverb.has(next.t) || ["yet", "today", "yesterday"].includes(next.t) || w === "got" && ["any", "a", "an", "the", "all"].includes(next.t));
+        break;
+      case "verb":
+        ok = w === "exist" || w === "exists" ? c.noun(k - 1) || ["that", "there", "which", "currently", "still", "ever"].includes(prev) : PEOPLE.has(prev) || prev === "me" || prev === "us" || CLASSES.aux.has(prev) || prev === "to" || prev === "please" || k === 0 || w.startsWith("mak") && word2(k + 1) === "up";
+        break;
+      case "art":
+      case "det":
+      case "struct":
+      case "copula":
+        ok = !(end && ["was", "were", "been", "got"].includes(prev));
+        break;
+      case "polite":
+        ok = k === 0 || end || REQUEST.has(word2(k + 1)) || word2(k + 1) === "you" || REQUEST.has(prev) || prev === "thank";
+        break;
+      default:
+        ok = true;
+    }
+    if (!ok) {
+      out.content.add(t.start);
+      continue;
+    }
+    note();
+    if (modifies) out.said.push(w);
+    if (cls === "participle" || cls === "verb" || cls === "adverb" || cls === "polite" || cls === "pron" && w !== "there" || end && w !== "there") out.probe.push(w);
+  }
+  out.said = [...new Set(out.said)];
+  out.probe = [...new Set(out.probe)];
+  return out;
 }
 
 // src/resolver.ts
@@ -1170,23 +1351,40 @@ function resolve(question, ont, linker, opts) {
       }
     }
   }
+  const everyValueDim = Object.keys(ont.dimensions).filter((id) => linker.has(id) && ont.dimensions[id].type !== "date");
+  const holds = (d, w) => linker.lookup(d, w).length > 0 || stem(w) !== w && linker.lookup(d, w.slice(0, -1)).length > 0;
+  const words = readGrammar({
+    s,
+    toks: allToks,
+    free: (t) => free(t.start, t.end),
+    noun: (k) => !!entityAt(k),
+    isValue: (w) => everyValueDim.some((d) => holds(d, w)) || !!linker.holders(w)?.length,
+    cues: Object.keys(ont.dimensions).filter((id) => ont.dimensions[id].type === "string").flatMap((id) => dimWords(ont, id)),
+    phrases: [...phrasesOfOntology, ...Object.values(ont.metrics).flatMap((m) => m.label ? [m.label] : []), ...Object.keys(ont.dimensions).flatMap((id) => dimWords(ont, id)), ...Object.entries(ont.entities).flatMap(([id, e]) => [humanize(id), ...e.synonyms ?? []])],
+    ...timeSpan ? { timeStart: timeSpan[0] } : {}
+  });
+  const unasked = words.probe.filter((w) => !linker.holders(w));
+  if (unasked.length) out.probe = unasked;
+  const stopped = (t) => STOP.has(t.t) && !words.content.has(t.start);
+  const filled = (t) => FILLER.has(t.t) && !words.content.has(t.start);
+  const skips = (t) => !words.content.has(t.start) && skippable(t.t);
   const toks0 = tokOffsets(view());
   const stems = toks0.map((t) => STOP.has(t.t) ? "" : stem(t.t));
   const negs0 = negationsIn(s, toks0);
   const contracted = [...negs0].filter(([a, b]) => toks0[b].t === "t" && a !== b).map(([, b]) => b);
   const inGroup = /* @__PURE__ */ new Set();
   {
-    const words = [.../* @__PURE__ */ new Set([...Object.keys(ont.dimensions).flatMap((id) => ont.dimensions[id].type === "date" ? [] : groupWords(ont, id)), ...Object.entries(ont.entities).flatMap(([id, e]) => [humanize(id), ...e.synonyms ?? []].map((x) => x.toLowerCase()))])].sort((a, b) => b.length - a.length);
+    const words2 = [.../* @__PURE__ */ new Set([...Object.keys(ont.dimensions).flatMap((id) => ont.dimensions[id].type === "date" ? [] : groupWords(ont, id)), ...Object.entries(ont.entities).flatMap(([id, e]) => [humanize(id), ...e.synonyms ?? []].map((x) => x.toLowerCase()))])].sort((a, b) => b.length - a.length);
     const mark = (a, b) => {
       toks0.forEach((t, i) => {
         if (t.start >= a && t.start < b) inGroup.add(i);
       });
     };
-    if (words.length) for (const m of view().matchAll(new RegExp(`(?<![a-z0-9])(?:${BY})\\s+(?:(?:the|a|an)\\s+)?(${words.map(escRe).join("|")})(?![a-z0-9])`, "g"))) {
+    if (words2.length) for (const m of view().matchAll(new RegExp(`(?<![a-z0-9])(?:${BY})\\s+(?:(?:the|a|an)\\s+)?(${words2.map(escRe).join("|")})(?![a-z0-9])`, "g"))) {
       let end = m.index + m[0].length;
       mark(end - m[1].length, end);
       for (; ; ) {
-        const next = new RegExp(`^\\s*(?:(?:,\\s*)?and\\s+|,\\s*)(${words.map(escRe).join("|")})(?![a-z0-9])`).exec(view().slice(end));
+        const next = new RegExp(`^\\s*(?:(?:,\\s*)?and\\s+|,\\s*)(${words2.map(escRe).join("|")})(?![a-z0-9])`).exec(view().slice(end));
         if (!next) break;
         end += next[0].length;
         mark(end - next[1].length, end);
@@ -1380,7 +1578,7 @@ function resolve(question, ont, linker, opts) {
   const lose = (a, b) => {
     const inCode = codes.filter((c) => c.start >= a && c.end <= b);
     for (const c of inCode) loose.push({ start: c.start, word: c.text });
-    for (const t of allToks) if (t.start >= a && t.end <= b && !STOP.has(t.t) && !inCode.some((c) => t.start >= c.start && t.end <= c.end)) loose.push({ start: t.start, word: t.t });
+    for (const t of allToks) if (t.start >= a && t.end <= b && !stopped(t) && !inCode.some((c) => t.start >= c.start && t.end <= c.end)) loose.push({ start: t.start, word: t.t });
     consume(a, b);
   };
   const problem = (kind, message, a, b) => {
@@ -1614,10 +1812,10 @@ function resolve(question, ont, linker, opts) {
     mentions.push(m);
     return m;
   };
-  const addPartial = (part, text, words, start, end, cueStart) => {
+  const addPartial = (part, text, words2, start, end, cueStart) => {
     const d = part[0].d;
     const labels = [...new Set(part.map((h) => h.cl.label))];
-    const note = `"${text}" -> ${d} in [${labels.slice(0, 6).join(", ")}${labels.length > 6 ? ", \u2026" : ""}] (${labels.length} value${labels.length === 1 ? "" : "s"} containing ${words > 1 ? "all of these words" : "this word"}, not an exact match)`;
+    const note = `"${text}" -> ${d} in [${labels.slice(0, 6).join(", ")}${labels.length > 6 ? ", \u2026" : ""}] (${labels.length} value${labels.length === 1 ? "" : "s"} containing ${words2 > 1 ? "all of these words" : "this word"}, not an exact match)`;
     out.interpretation.push(note);
     const def = { id: `${d}~${text}`, kind: "value", definition: `${d} values containing "${text}": ${labels.slice(0, 8).join(", ")}` };
     out.definitions.push(def);
@@ -1668,8 +1866,9 @@ function resolve(question, ont, linker, opts) {
   const entityWordsAll = new Set(Object.keys(ont.entities).flatMap((e) => entityWordsOf(ont, e)));
   const dimWordsAll = new Set(Object.keys(ont.dimensions).flatMap((id) => contentTokens(dimWords(ont, id).join(" "))));
   const gap = /^[\s\-/,&()'’.]*$/;
-  const wordOfValue = (t) => !STOP.has(t.t) && !FILLER.has(t.t) && !NEGATORS.has(t.t) && !entityWordsAll.has(stem(t.t)) && !dimWordsAll.has(stem(t.t));
-  const plausible = (run) => !!run[0] && wordOfValue(run[0]) && run.some((t) => wordOfValue(t) && !NOT_VALUE.has(t.t));
+  const wordOfValue = (t) => !stopped(t) && !filled(t) && !NEGATORS.has(t.t) && !entityWordsAll.has(stem(t.t)) && !dimWordsAll.has(stem(t.t));
+  const nonValue = (t) => NOT_VALUE.has(t.t) && !words.content.has(t.start);
+  const plausible = (run) => !!run[0] && wordOfValue(run[0]) && run.some((t) => wordOfValue(t) && !nonValue(t));
   const inner = /* @__PURE__ */ new Set(["and", "of"]);
   if (linkedAll.length) for (const cue of cues) for (const m of s.matchAll(new RegExp(`(?<![a-z0-9])${escRe(cue.phrase)}(?![a-z0-9])`, "g"))) {
     const cStart = m.index;
@@ -1681,14 +1880,14 @@ function resolve(question, ont, linker, opts) {
     let ai = allToks.findIndex((t) => t.start >= cEnd + lead);
     if (ai >= 0 && (allToks[ai].t === "a" || allToks[ai].t === "an")) {
       const nx = allToks[ai + 1];
-      if (nx && !STOP.has(nx.t) && free(nx.start, nx.end)) ai++;
+      if (nx && !stopped(nx) && free(nx.start, nx.end)) ai++;
     }
     const after = [];
     if (ai >= 0) for (let k = ai; k < allToks.length && after.length < 6; k++) {
       const t = allToks[k];
       const prev = after[after.length - 1];
       if (!free(t.start, t.end) || NEGATORS.has(t.t) || !gap.test(s.slice(prev ? prev.end : k === ai ? t.start : cEnd, t.start))) break;
-      if (STOP.has(t.t) && !inner.has(t.t) && !(!prev && t.t.length === 1)) break;
+      if (stopped(t) && !inner.has(t.t) && !(!prev && t.t.length === 1)) break;
       after.push(t);
     }
     const back = [];
@@ -1697,11 +1896,11 @@ function resolve(question, ont, linker, opts) {
       if (t.end > cStart) continue;
       const next = back[0];
       if (!free(t.start, t.end) || NEGATORS.has(t.t) || !gap.test(s.slice(t.end, next ? next.start : cStart))) break;
-      if (STOP.has(t.t) && !inner.has(t.t)) break;
+      if (stopped(t) && !inner.has(t.t)) break;
       back.unshift(t);
     }
     const text = (ws) => ws.map((w) => w.t).join(" ");
-    const ends = (ws) => !STOP.has(ws[ws.length - 1].t) || ws.length === 1;
+    const ends = (ws) => !stopped(ws[ws.length - 1]) || ws.length === 1;
     const wins = [];
     for (let n = after.length; n >= 1; n--) {
       const w = after.slice(0, n);
@@ -1709,7 +1908,7 @@ function resolve(question, ont, linker, opts) {
     }
     for (let n = back.length; n >= 1; n--) {
       const w = back.slice(back.length - n);
-      if (!STOP.has(w[0].t)) wins.push({ toks: w, from: w[0].start, to: cEnd, side: "before" });
+      if (!stopped(w[0])) wins.push({ toks: w, from: w[0].start, to: cEnd, side: "before" });
     }
     if (!wins.length) continue;
     const take = (w) => {
@@ -1753,7 +1952,7 @@ function resolve(question, ont, linker, opts) {
         break;
       }
       if (!done) for (const w of wins) {
-        if (exactWordAt.has(w.toks[0].start) || w.toks.every((t) => STOP.has(t.t) || FILLER.has(t.t) || entityWordsAll.has(stem(t.t)) || dimWordsAll.has(stem(t.t)))) continue;
+        if (exactWordAt.has(w.toks[0].start) || w.toks.every((t) => stopped(t) || filled(t) || entityWordsAll.has(stem(t.t)) || dimWordsAll.has(stem(t.t)))) continue;
         const part = byTrust(prefer(partialHits(here, text(w.toks)), (h) => h.d), text(w.toks));
         if (!part.length || new Set(part.map((h) => h.d)).size !== 1) continue;
         take(w);
@@ -1780,14 +1979,14 @@ function resolve(question, ont, linker, opts) {
     if (!run) continue;
     let value;
     if (run === after) {
-      const stop = run.findIndex((t, i) => i > 0 && STOP.has(t.t));
+      const stop = run.findIndex((t, i) => i > 0 && stopped(t));
       value = stop < 0 ? run : run.slice(0, stop);
     } else {
       let i = run.length - 1;
       while (i > 0 && wordOfValue(run[i - 1])) i--;
       value = run.slice(i);
     }
-    if (!value.some((t) => !NOT_VALUE.has(t.t))) continue;
+    if (!value.some((t) => !nonValue(t))) continue;
     const known = exactHits(linkedAll, text(value));
     if (!here.length) {
       if (known.some((h) => dims.includes(h.d))) problem("value", `"${text(value)}" is a value of ${known[0].d}, which metric ${metricId} does not reach`, run === after ? cStart : value[0].start, run === after ? value[value.length - 1].end : cEnd);
@@ -1806,7 +2005,8 @@ function resolve(question, ont, linker, opts) {
     for (let n = 4; n >= 1; n--) for (let i = 0; i + n <= toks.length; i++) {
       if (taken.slice(i, i + n).some(Boolean)) continue;
       const win = toks.slice(i, i + n);
-      if (win.every((w) => STOP.has(w.t))) continue;
+      if (n === 1 && words.grammar.has(win[0].start)) continue;
+      if (win.every(stopped) && !(n > 1 && words.content.has(win[n - 1].start) && exactHits(valueDims, win.map((w) => w.t).join(" ")).length)) continue;
       if (win.every((w) => NEGATORS.has(w.t) || w.t === "t")) continue;
       if (win.some((w, k) => k > 0 && /\S/.test(s.slice(win[k - 1].end, w.start).replace(/[\s\-/,]/g, "")))) continue;
       const text = win.map((w) => w.t).join(" ");
@@ -1837,10 +2037,10 @@ function resolve(question, ont, linker, opts) {
   const columnSpans = [];
   {
     const open = (t) => free(t.start, t.end) || mentions.some((m) => !m.negated && t.start >= m.start && t.end <= m.end);
-    const seq = (at, words) => {
+    const seq = (at, words2) => {
       let k = at;
       let end = -1;
-      for (const w of words) {
+      for (const w of words2) {
         while (allToks[k] && end >= 0 && ["a", "an", "the"].includes(allToks[k].t)) k++;
         const t = allToks[k];
         if (!t || !open(t) || stem(t.t) !== w) return -1;
@@ -1875,7 +2075,7 @@ function resolve(question, ont, linker, opts) {
       }
       const nounHere = (t) => nouns.find((n) => t.start >= n.start && t.end <= n.end)?.entity;
       const inValue = (t) => mentions.some((x) => t.start >= x.start && t.end <= x.end);
-      const words = new Set(dimWords(ont, m.dim).flatMap((w) => tokenize(w)));
+      const words2 = new Set(dimWords(ont, m.dim).flatMap((w) => tokenize(w)));
       let described = false;
       for (const t of allToks.filter((x) => x.start >= m.end)) {
         const noun = nounHere(t);
@@ -1884,7 +2084,7 @@ function resolve(question, ont, linker, opts) {
           described = true;
           break;
         }
-        if (!(inValue(t) || words.has(t.t) || ["and", "or", "nor", "not", "the", "a", "an"].includes(t.t))) break;
+        if (!(inValue(t) || words2.has(t.t) || ["and", "or", "nor", "not", "the", "a", "an"].includes(t.t))) break;
       }
       if (!described) {
         const listed = (t) => mentions.some((x) => x.dim === m.dim && t.start >= x.start && t.end <= x.end);
@@ -1894,7 +2094,7 @@ function resolve(question, ont, linker, opts) {
             if (noun === E) return true;
             break;
           }
-          if (!(listed(t) || words.has(t.t) || ["that", "which", "are", "is", "with", "whose", "having", "the", "a", "an", "not", "and", "or", "currently", "now", "still", "also"].includes(t.t))) break;
+          if (!(listed(t) || words2.has(t.t) || ["that", "which", "are", "is", "with", "whose", "having", "the", "a", "an", "not", "and", "or", "currently", "now", "still", "also"].includes(t.t))) break;
         }
       }
       return /(^|_)code$/i.test(d.column) && /(?<![a-z0-9])(?:in|from|at|of|for)\s+(?:(?:the|a|an)\s+)?$/.test(s.slice(0, m.start));
@@ -1935,8 +2135,8 @@ function resolve(question, ont, linker, opts) {
       const own = noun.dims.filter((d) => dimOf(d).entity === metric.base);
       const pool = prefer(own.length ? own : noun.dims, (x) => x);
       const columns = [...new Set(pool.map(where))];
-      const words = s.slice(start, noun.end);
-      const dim = columns.length === 1 ? pool[0] : pool.find((d) => d === choices[words]);
+      const words2 = s.slice(start, noun.end);
+      const dim = columns.length === 1 ? pool[0] : pool.find((d) => d === choices[words2]);
       const kinds = (dim ? [dim] : pool).map((d) => ({ d, k: linker.columnKind(d) }));
       const unread2 = kinds.filter((x) => !x.k);
       if (unread2.length) {
@@ -1946,7 +2146,7 @@ function resolve(question, ont, linker, opts) {
       const yesno = kinds.every((x) => x.k.kind === "yesno");
       if (!positive && !absent && !yesno) return "no";
       if (!dim) {
-        out.clarifications.push({ kind: "dimension", mention: words, question: `"${said}" could be about more than one column. Which one?`, interpretations: pool.map((d) => ({ id: d, label: d })) });
+        out.clarifications.push({ kind: "dimension", mention: words2, question: `"${said}" could be about more than one column. Which one?`, interpretations: pool.map((d) => ({ id: d, label: d })) });
         return "done";
       }
       const k = linker.columnKind(dim);
@@ -2037,7 +2237,7 @@ function resolve(question, ont, linker, opts) {
           break;
         }
         if (t.t === "have" || t.t === "has") had = true;
-        if (NEGATORS.has(t.t) || !free(t.start, t.end) || !skippable(t.t)) break;
+        if (NEGATORS.has(t.t) || !free(t.start, t.end) || !skips(t)) break;
       }
       if (handled) {
         consume(first.start, last.end);
@@ -2106,7 +2306,7 @@ function resolve(question, ont, linker, opts) {
     ...phraseAtom ? [{ start: phraseAtom.start, end: phraseAtom.end, dim: phraseAtom.filter.dimension, negated: false, filters: [phraseAtom.filter] }] : []
   ].sort((a, b) => a.start - b.start);
   const nounStart = new Set(nouns.map((n) => n.start));
-  const joined = (a, b) => allToks.every((t) => t.start < a || t.end > b || nounStart.has(t.start) || free(t.start, t.end) && (STOP.has(t.t) || FILLER.has(t.t) || ["either", "also", "both", "and", "having", "are"].includes(t.t)));
+  const joined = (a, b) => allToks.every((t) => t.start < a || t.end > b || nounStart.has(t.start) || free(t.start, t.end) && (stopped(t) || filled(t) || ["either", "also", "both", "and", "having", "are"].includes(t.t)));
   const sides = (t, others2 = []) => {
     const all = [...atoms.map((x, i) => ({ start: x.start, end: x.end, i })), ...others2.map((x) => ({ ...x, i: -1 }))];
     const l = all.filter((x) => x.end <= t.start).sort((a, b) => b.end - a.end)[0];
@@ -2145,7 +2345,7 @@ function resolve(question, ont, linker, opts) {
       out.interpretation.push(`"or" -> at least one of these holds: ${members.map((x) => `${x.filters[0].dimension || x.filters[0].join} ${x.filters[0].op}`).join(" | ")}`);
     }
   }
-  for (const t of allToks) if ((t.t === "and" || t.t === "both") && free(t.start, t.end)) {
+  for (const t of allToks) if ((t.t === "and" || t.t === "both") && free(t.start, t.end) && !words.content.has(t.start)) {
     const spans = [...groupSpans.map(([a, b]) => ({ start: a, end: b })), ...metricToks.map((x2) => ({ start: x2.start, end: x2.end })), ...time && timeSpan ? [{ start: timeSpan[0], end: timeSpan[1] }] : []];
     if (t.t === "both") {
       if (allToks.some((x2) => x2.t === "and" && x2.start > t.end && sides(x2, spans).l !== void 0 && sides(x2, spans).r !== void 0)) honoured.push([t.start, t.end]);
@@ -2201,7 +2401,7 @@ function resolve(question, ont, linker, opts) {
     for (const c of codes) cover(c.start, c.end);
     for (const [a, b] of dayless) cover(a, b);
     for (const cue of cues) for (const m of s.matchAll(new RegExp(`(?<![a-z0-9])${escRe(cue.phrase)}(?![a-z0-9])`, "g"))) {
-      const next = allToks.find((t) => t.start >= m.index + cue.phrase.length && !(STOP.has(t.t) || FILLER.has(t.t) || NEGATORS.has(t.t) || t.t === "either"));
+      const next = allToks.find((t) => t.start >= m.index + cue.phrase.length && !(stopped(t) || filled(t) || NEGATORS.has(t.t) || t.t === "either"));
       if (next && mentions.some((x) => x.start === next.start && cue.dims.includes(x.dim))) cover(m.index, m.index + cue.phrase.length);
     }
     const syn = new Set([...metric.synonyms, ...metric.label ? [metric.label] : []].flatMap((x) => tokenize(x.toLowerCase())));
@@ -2215,7 +2415,7 @@ function resolve(question, ont, linker, opts) {
       while (k >= 0 && allToks[k]) {
         const t = allToks[k];
         if (atoms.some((x) => x.start === t.start || x.mention?.start === t.start)) return true;
-        if (!(STOP.has(t.t) || FILLER.has(t.t) || nounStart.has(t.start) || ["the", "ones", "those", "these", "having"].includes(t.t))) return false;
+        if (!(stopped(t) || filled(t) || nounStart.has(t.start) || ["the", "ones", "those", "these", "having"].includes(t.t))) return false;
         k++;
       }
       return false;
@@ -2228,7 +2428,7 @@ function resolve(question, ont, linker, opts) {
       const w = op.word;
       const prev = allToks[allToks.findIndex((t) => t.start === op.start) - 1]?.t;
       const next = allToks[allToks.findIndex((t) => t.end === op.end) + 1];
-      const ok = w === "total" || w === "sum" ? metric.agg === "sum" || metric.agg === "count" || metric.agg === "count_distinct" : w === "average" || w === "mean" ? metric.agg === "avg" : w === "only" || w === "just" ? !exists && prev !== "not" && !!next && !/^\d/.test(next.t) && startsCondition(op.end) : w === "within" ? !!next && startsCondition(op.end) : op.tokens.every((t) => syn.has(t.t)) && near(op.start);
+      const ok = op.tokens.some((t) => words.content.has(t.start)) ? false : w === "total" || w === "sum" ? metric.agg === "sum" || metric.agg === "count" || metric.agg === "count_distinct" : w === "average" || w === "mean" ? metric.agg === "avg" : w === "only" || w === "just" ? !exists && prev !== "not" && !!next && !/^\d/.test(next.t) && startsCondition(op.end) : w === "within" ? !!next && startsCondition(op.end) : op.tokens.every((t) => syn.has(t.t)) && near(op.start);
       if (ok) {
         for (const t of op.tokens) consume(t.start, t.end);
         continue;
@@ -2253,13 +2453,22 @@ function resolve(question, ont, linker, opts) {
     const n = allToks[j];
     if (n && (mentions.some((m) => m.start === n.start || m.cueStart === n.start) || columnAt.includes(n.start) || cons.some((c) => c.start <= n.start && c.end > n.start))) consume(t.start, t.end);
   }
-  const left = [...tokOffsets(view()).filter((t) => !STOP.has(t.t) && !FILLER.has(t.t) && !usedWords.has(stem(t.t)) && !usedRoots.has(verbRoot(t.t))).map((t) => ({ start: t.start, word: t.t })), ...loose].sort((a, b) => a.start - b.start);
+  for (const t of allToks) if (words.content.has(t.start) && free(t.start, t.end) && !usedWords.has(stem(t.t))) {
+    const unlisted = linker.holders(t.t);
+    const elsewhere = everyValueDim.filter((d) => holds(d, t.t));
+    const own = valueDims.filter((d) => dimOf(d).entity === metric.base);
+    const known = own.length ? `; known values: ${own.map((d) => `${dimLabel(ont, d)}: ${listValues([d])}`).join("; ")}` : "";
+    problems.push({ kind: "value", message: unlisted?.length ? `"${original(t.t)}" is a value of ${unlisted.join(", ")}, whose values the definitions do not list, so it cannot be applied (give that dimension "values": {"sample": true})` : !elsewhere.length ? `no such value: "${original(t.t)}" (no definition or value for it)${known}` : elsewhere.some((d) => valueDims.includes(d)) ? `"${original(t.t)}" is a value of ${elsewhere.join(", ")} that could not be applied at this place${known}` : `"${original(t.t)}" is a value of ${elsewhere.join(", ")}, which metric ${metricId} does not reach${known}` });
+  }
+  const left = [...tokOffsets(view()).filter((t) => !stopped(t) && !filled(t) && !usedWords.has(stem(t.t)) && !usedRoots.has(verbRoot(t.t))).map((t) => ({ start: t.start, word: t.t })), ...loose].sort((a, b) => a.start - b.start);
   out.ignored = [...new Set(left.map((x) => x.word))];
   if (out.ignored.length) {
     out.interpretation.push(`ignored words (not part of any definition): ${out.ignored.join(", ")}`);
     if (problems.length) out.problems = problems;
     out.suggestions = nearest(ont, linker, out.ignored, metric.base);
   }
+  const read = words.said.filter((w) => !out.ignored.includes(w));
+  if (read.length) out.interpretation.push(`${read.map((w) => `"${w}"`).join(", ")} read as grammar, not as a condition`);
   if (codeDimsUsed.length) out.codes = codeDimsUsed;
   out.query = { metric: metricId, ...filters.length ? { filters } : {}, ...groupBy.length ? { groupBy } : {}, ...keyed.length ? { keyed } : {}, ...time ? { time } : {} };
   if (exists) {
@@ -2275,8 +2484,8 @@ function resolve(question, ont, linker, opts) {
     out.interpretation.push(`the counted thing is ${humanize(P)}: those with at least one matching ${humanize(metric.base)}`);
   }
   if (subjectProblem) {
-    const words = subject ? allToks.filter((t) => t.start >= subject.start && t.end <= subject.end).map((t) => t.t) : [];
-    out.ignored = [.../* @__PURE__ */ new Set([...out.ignored, ...words])];
+    const words2 = subject ? allToks.filter((t) => t.start >= subject.start && t.end <= subject.end).map((t) => t.t) : [];
+    out.ignored = [.../* @__PURE__ */ new Set([...out.ignored, ...words2])];
     out.problems = [...out.problems ?? problems, { kind: "subject", message: subjectProblem }];
     out.suggestions = out.suggestions ?? [];
   }
@@ -2470,9 +2679,8 @@ async function textDaysDiffer(source, table, column, from, to, cap, limit) {
   const rows = await Promise.race([read, late]).finally(() => clearTimeout(timer));
   return rows.length >= cap || rows.some((r) => {
     const v = r[column];
-    if (typeof v !== "string") return false;
-    const day = localDay(v, "UTC");
-    return day !== void 0 && day !== v.slice(0, 10);
+    if (typeof v !== "string" || v === "") return false;
+    return storedDay(v, "UTC", false) !== v.slice(0, 10);
   });
 }
 async function compile(ont, sq, source, linker, keep = [], zone = "UTC") {
@@ -2580,11 +2788,12 @@ async function compile(ont, sq, source, linker, keep = [], zone = "UTC") {
     const col = `${dim(f.dimension).entity}.${dim(f.dimension).column}`;
     const op = f.op;
     const days = Array.isArray(f.value) ? f.value : [f.value];
-    if (op !== "empty" && op !== "present" && dim(f.dimension).type === "date" && days.every(isDay)) return { col, op: "day", cmp: op, values: days, zone: dayZone };
+    if (op !== "empty" && op !== "present" && dim(f.dimension).type === "date" && days.every(isDay)) return { col, op: "day", cmp: op, values: days, zone: dayZone, ...dim(f.dimension).format === "epoch_ms" ? { epoch: true } : {} };
     return { col, op, values: op === "empty" || op === "present" ? [] : stored(f.dimension, Array.isArray(f.value) ? f.value : [f.value]) };
   };
   const dayZone = sq.time?.zone ?? zone;
   const pushDays = (d, cmp2, days) => {
+    if (!days.length) return;
     const sorted = [...days].sort();
     const bound = (day, n) => dim(d).format === "epoch_ms" ? toMs(addDaysIso(day, n)) : addDaysIso(day, n);
     if (["eq", "in", "gt", "gte"].includes(cmp2)) push(d, { op: "gte", value: bound(sorted[0], cmp2 === "gt" ? -1 : -2) });
@@ -2627,7 +2836,7 @@ async function compile(ont, sq, source, linker, keep = [], zone = "UTC") {
       push(timeDim, { op: "gte", value: fmt === "epoch_ms" ? toMs(from) : from });
       push(timeDim, { op: "lt", value: fmt === "epoch_ms" ? toMs(to) : to });
     }
-    if (inCode) tests.push({ col: `${dim(timeDim).entity}.${dim(timeDim).column}`, op: "days", values: [sq.time.from, sq.time.to], zone: zone2 });
+    if (inCode) tests.push({ col: `${dim(timeDim).entity}.${dim(timeDim).column}`, op: "days", values: [sq.time.from, sq.time.to], zone: zone2, ...fmt === "epoch_ms" ? { epoch: true } : {} });
   }
   const cap = maxRows(ont) + 1;
   const steps = [];
@@ -2831,7 +3040,7 @@ function passes(row, t) {
   if (t.op === "empty") return blank(v);
   if (t.op === "present") return !blank(v);
   if (t.op === "day") {
-    const day = blank(v) ? void 0 : localDay(v, t.zone);
+    const day = blank(v) ? void 0 : storedDay(v, t.zone, !!t.epoch);
     if (day === void 0) return t.cmp === "neq";
     const d = t.values[0];
     const listed = t.values.includes(day);
@@ -2840,7 +3049,7 @@ function passes(row, t) {
   if (t.op === "neq") return blank(v) || !t.values.some((x2) => same(x2, v));
   if (blank(v)) return false;
   if (t.op === "days") {
-    const day = localDay(v, t.zone);
+    const day = storedDay(v, t.zone, !!t.epoch);
     return day !== void 0 && day >= t.values[0] && day <= t.values[1];
   }
   if (t.op === "eq" || t.op === "in") return t.values.some((x2) => same(x2, v));
@@ -3151,8 +3360,16 @@ var OntologyEngine = class {
     const read = () => resolve(question, this.ontology, this.linker, { now: this.now(), zone: this.zone, defaultTrust: this.fallbackTrust, ...opts.choices ? { choices: opts.choices } : {} });
     this.linker.forget(true);
     let r = read();
-    for (let i = 0; i < 3 && r.need?.length; i++) {
-      await this.linker.classify(this.guarded, r.need);
+    for (let i = 0; i < 3 && (r.need?.length || r.probe?.length); i++) {
+      if (r.need?.length) await this.linker.classify(this.guarded, r.need);
+      if (r.probe?.length) {
+        this.guarded.purpose = "values";
+        try {
+          await this.linker.probe(this.guarded, r.probe);
+        } finally {
+          this.guarded.purpose = "answer";
+        }
+      }
       r = read();
     }
     const base = { ...empty(), question, interpretation: r.interpretation, definitionsUsed: r.definitions };
@@ -3191,6 +3408,53 @@ var OntologyEngine = class {
     const r = { status: "resolved", clarifications: [], missing: [], interpretation: dated ? [`conditions on a date column compare calendar days in time zone ${sq.time?.zone ?? this.zone}`] : [], definitions: defs, ignored: [], query: sq };
     return this.finish(null, sq, r, before, { kind: "query" });
   }
+  /**
+   * 0.2.5: a row whose stored date cannot be read is in no period and on no day. That is never silent: for every date column the query uses for time, the column
+   * is read and the non-empty values that are not a date are counted into a warning.
+   */
+  async unreadableDates(sq) {
+    const ont = this.ontology;
+    const used = /* @__PURE__ */ new Set();
+    const conditions = (list = []) => {
+      for (const f of list) if (f.op === "any") conditions(f.value);
+      else if (!["empty", "present", "linked", "unlinked"].includes(f.op)) used.add(f.dimension);
+    };
+    for (const q of [{ metric: sq.metric, filters: sq.filters }, ...sq.exists ? [sq.exists] : []]) {
+      conditions(q.filters);
+      conditions(ont.metrics[q.metric].where ?? []);
+    }
+    const m = ont.metrics[sq.metric];
+    if (sq.time) used.add(sq.time.dimension && m.timeCandidates?.includes(sq.time.dimension) ? sq.time.dimension : m.time);
+    const notes = [];
+    for (const id of used) {
+      const d = ont.dimensions[id];
+      if (d?.type !== "date") continue;
+      const table = ont.entities[d.entity].table;
+      const cap = maxRows(ont);
+      const ctl = new AbortController();
+      let timer;
+      try {
+        const late = new Promise((_, rej) => {
+          timer = setTimeout(() => {
+            ctl.abort();
+            rej(new Error(`no answer within ${timeoutMs(ont)} ms`));
+          }, timeoutMs(ont));
+        });
+        const rows = await Promise.race([this.guarded.fetch(table, { columns: [d.column], limit: cap + 1, signal: ctl.signal }), late]);
+        const bad = rows.slice(0, cap).filter((r) => {
+          const v = r[d.column];
+          return v !== null && v !== void 0 && v !== "" && storedDay(v, "UTC", d.format === "epoch_ms") === void 0;
+        }).length;
+        if (bad) notes.push(`UNREADABLE DATES: ${bad} row(s) of ${table}.${d.column} hold a value that is not a readable date (${d.format === "epoch_ms" ? "a number of milliseconds" : "YYYY-MM-DD, or an ISO 8601 date-time"}); no period and no day matches them (a "not on that day" condition counts them).`);
+        if (rows.length > cap) notes.push(`Only the first ${cap} rows of ${table}.${d.column} were checked for unreadable dates.`);
+      } catch (e) {
+        notes.push(`${table}.${d.column} could not be checked for unreadable dates (${e.message}); rows with one are in no period and on no day.`);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    return notes;
+  }
   async finish(question, sq, r, before, cx = {}) {
     const ont = this.ontology;
     const m = ont.metrics[sq.metric];
@@ -3209,6 +3473,12 @@ var OntologyEngine = class {
       if (bad.length) return this.record(question, { ...base, status: "refused", reason: "plan_rejected", summary: `Plan rejected: ${bad.join("; ")}` }, before, cx);
       const res = await execute(ont, plan, this.guarded, this.linker);
       base.warnings = [...res.warnings, ...this.linker.problems];
+      this.guarded.purpose = "values";
+      try {
+        base.warnings.push(...await this.unreadableDates(sq));
+      } finally {
+        this.guarded.purpose = "answer";
+      }
       if (r.codes?.length && m.where?.length && !sq.groupBy?.length && m.agg === "count" && !res.groups[0]?.value) {
         const open = { ...ont, metrics: { ...ont.metrics, [sq.metric]: { ...m, where: [] } } };
         const found = await execute(open, await compile(open, sq, this.guarded, this.linker, [], this.zone), this.guarded, this.linker);
@@ -3851,7 +4121,7 @@ async function openEngine(name, cfg = loadConfig(), o = {}) {
   const id = name ?? pickSource(cfg, o.cwd).name;
   const entry = id ? cfg.sources[id] : void 0;
   if (!id || !entry) throw new Error(`unknown data source "${name ?? ""}"; configured: ${Object.keys(cfg.sources).join(", ") || "(none)"}${Object.keys(cfg.sources).length ? "" : " \u2014 connect one with: nexus-ontology connect --sqlite <file> | --stdb <database>"}`);
-  const stale = typeof entry.reviewed === "boolean" && entry.ontology ? await (await import("./setup-EGH4KJLJ.js")).refreshStaleDraft(id, entry, { env: o.env ?? process.env, ...o.cwd ? { cwd: o.cwd } : {} }) : {};
+  const stale = typeof entry.reviewed === "boolean" && entry.ontology ? await (await import("./setup-JABYC43M.js")).refreshStaleDraft(id, entry, { env: o.env ?? process.env, ...o.cwd ? { cwd: o.cwd } : {} }) : {};
   const src = await openSource(entry.source);
   const ontology = o.ontology ?? (entry.ontology ? loadOntology(entry.ontology) : src.ontology);
   if (!ontology) throw new Error(`source "${id}" needs an "ontology" file`);
@@ -3932,4 +4202,4 @@ export {
   plannerFromConfig,
   openEngine
 };
-//# sourceMappingURL=chunk-XCEDYUUU.js.map
+//# sourceMappingURL=chunk-PHNSI3PQ.js.map

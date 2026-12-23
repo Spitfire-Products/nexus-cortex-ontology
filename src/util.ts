@@ -5,8 +5,12 @@ import type { Row, WhereClause } from './types.js';
 
 export const STOP = new Set(['the', 'a', 'an', 'of', 'in', 'on', 'at', 'for', 'to', 'and', 'or', 'with', 'was', 'were', 'is', 'are', 'be', 'by', 'per', 'what', 'which', 'how', 'much', 'many', 'show', 'me', 'give', 'tell', 'total', 'sum', 'all', 'that', 'those', 'these', 'this', 'than', 'from', 'it', 'our', 'we', 'did', 'do', 'does', 'any', 'have', 'has', 'had', 'there']);
 
-/** Plain filler words that are neither a filter nor part of a definition: never reported as "ignored" (0.1.2: `[ok, partial — not used: done]` on "how many bends were done" had no filter to lose). */
-export const FILLER = new Set(['done', 'made', 'did', 'do', 'does', 'have', 'has', 'had', 'there', 'any', 'all', 'please', 'show', 'give', 'list', 'tell', 'ever', 'so', 'far', 'now', 'currently', 'can', 'could', 'would', 'you', 'we', 'i', 'there', 'been', 'being', 'get', 'got', 'find', 'need', 'want', 'know', 'let', 'overall', 'altogether', 'will', 'am', 'as', 'its', 'their', 'them', 'they', 'us', 'my', 'also', 'exist', 'exists', 'existing', 'hello', 'hi', 'thanks', 'thank', 'make', 'makes', 'making']);
+/**
+ * Words that can be plain grammar, neither a filter nor part of a definition (0.1.2: `[ok, partial — not used: done]` on "how many bends were done" had no filter
+ * to lose). 0.2.5: none of them, nor any of STOP, is skipped on sight any more: `grammar.ts` decides where one is grammar. "existing" and "overall" left the
+ * list: they only ever described WHICH rows were meant.
+ */
+export const FILLER = new Set(['done', 'made', 'did', 'do', 'does', 'have', 'has', 'had', 'there', 'any', 'all', 'please', 'show', 'give', 'list', 'tell', 'ever', 'so', 'far', 'now', 'currently', 'can', 'could', 'would', 'you', 'we', 'i', 'there', 'been', 'being', 'get', 'got', 'find', 'need', 'want', 'know', 'let', 'altogether', 'will', 'am', 'as', 'its', 'their', 'them', 'they', 'us', 'my', 'also', 'exist', 'exists', 'hello', 'hi', 'thanks', 'thank', 'make', 'makes', 'making']);
 
 /** "2\"" -> "2 in", "inches" -> "in", thousands separators out. Lower-cased. */
 export function preprocess(q: string): string {

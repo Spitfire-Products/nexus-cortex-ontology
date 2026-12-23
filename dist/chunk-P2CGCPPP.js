@@ -2,7 +2,7 @@ import {
   PROPOSAL_KINDS,
   listProposals,
   propose
-} from "./chunk-A365UOKV.js";
+} from "./chunk-HAG3L5RH.js";
 import {
   SetupError,
   approveDraft,
@@ -14,15 +14,15 @@ import {
   formatRemove,
   isReadOnly,
   removeSource
-} from "./chunk-3I33BKIS.js";
+} from "./chunk-CWTRKMYI.js";
 import {
   VERSION
-} from "./chunk-54WDB5FT.js";
+} from "./chunk-BP33D4KJ.js";
 import {
   loadConfig,
   openEngine,
   pickSource
-} from "./chunk-XCEDYUUU.js";
+} from "./chunk-PHNSI3PQ.js";
 
 // src/mcp.ts
 import fs from "node:fs";
@@ -39,6 +39,27 @@ var filterSchema = z.object({
   note: z.string().optional()
 }).strict();
 var timeSchema = z.object({ from: z.string(), to: z.string(), kind: z.string().default("explicit"), label: z.string().default("explicit range"), dimension: z.string().optional(), zone: z.string().optional() }).strict();
+function ownArgumentsOnly(server) {
+  const takes = /* @__PURE__ */ new Map();
+  const register = server.registerTool.bind(server);
+  server.registerTool = ((name, config, cb) => {
+    takes.set(name, Object.keys(config.inputSchema ?? {}));
+    return register(name, config, cb);
+  });
+  const low = server.server;
+  const set = low.setRequestHandler.bind(low);
+  low.setRequestHandler = (schema, handler) => set(schema, async (request, extra) => {
+    if (request.method === "tools/call") {
+      const name = String(request.params?.name);
+      const own = takes.get(name);
+      const stray = own ? Object.keys(request.params?.arguments ?? {}).filter((k) => !own.includes(k)) : [];
+      if (stray.length) return { isError: true, content: [{ type: "text", text: `Unknown argument${stray.length > 1 ? "s" : ""} for ${name}: ${stray.map((k) => JSON.stringify(k)).join(", ")}. This tool takes: ${own.join(", ") || "no arguments"}. Nothing was run.${name === "data_sql" ? " filters, time, groupBy and the other parts of a query go INSIDE semantic_query." : ""}` }] };
+    }
+    const result = await handler(request, extra);
+    if (request.method !== "tools/list") return result;
+    return { ...result, tools: result.tools.map((t) => ({ ...t, inputSchema: { ...t.inputSchema, additionalProperties: false } })) };
+  });
+}
 function noSource(readOnly) {
   return {
     status: "unanswerable",
@@ -58,6 +79,7 @@ function createOntologyMCP(cfg, open, opts = {}) {
   const env = opts.env ?? process.env;
   const readOnly = opts.readOnly ?? isReadOnly(env);
   const server = new McpServer({ name: "nexus-ontology", version: VERSION });
+  ownArgumentsOnly(server);
   const live = () => cfg ?? loadConfig(void 0, env);
   const cache = /* @__PURE__ */ new Map();
   const stamp = (f) => {
@@ -112,7 +134,7 @@ function createOntologyMCP(cfg, open, opts = {}) {
       return fail(e);
     }
   });
-  const sql = server.registerTool("data_sql", {
+  server.registerTool("data_sql", {
     description: 'Run a structured query when you already know the exact metric and dimension names (from data_describe): a SemanticQuery in JSON, NOT SQL: {metric, filters:[{dimension,op,value}], groupBy:[dimension], time:{from,to}, orderBy, limit}. eq/in/neq/gt/gte/lt/lte take dimension and value; empty/present take a dimension only; linked/unlinked take {op, join} only; {op:"any", value:[filters]} = at least one holds. Validated against the ontology; read-only. For a plain-language question use data_query.',
     inputSchema: { semantic_query: z.object({ metric: z.string(), filters: z.array(filterSchema).optional(), groupBy: z.array(z.string()).optional(), time: timeSchema.optional(), orderBy: z.enum(["value_desc", "value_asc", "group"]).optional(), limit: z.number().int().optional(), keyed: z.array(z.string()).optional(), exists: z.object({ join: z.string(), metric: z.string(), filters: z.array(filterSchema).optional() }).strict().optional() }).strict(), source: z.string().optional() }
   }, async ({ semantic_query, source }) => {
@@ -123,8 +145,6 @@ function createOntologyMCP(cfg, open, opts = {}) {
       return fail(e);
     }
   });
-  const args = sql.inputSchema;
-  if (args?.strict) sql.inputSchema = args.strict();
   server.registerTool("data_proposals", {
     description: "List the changes to the definitions that are waiting for a person to review (or, with status, accepted / rejected / all): id, kind, target, the exact change, the reason and evidence. Read-only. Call it before data_propose so you do not propose what is already waiting; a proposal that was rejected is not raised again. You cannot accept or reject: that is the user's act (nexus-ontology review <source> <id> --accept | --reject; from the harness: cortex ontology review \u2026).",
     inputSchema: { source: z.string().optional(), status: z.enum(["pending", "accepted", "rejected", "all"]).optional() }
@@ -215,4 +235,4 @@ function createOntologyMCP(cfg, open, opts = {}) {
 export {
   createOntologyMCP
 };
-//# sourceMappingURL=chunk-YS5E2H6Z.js.map
+//# sourceMappingURL=chunk-P2CGCPPP.js.map

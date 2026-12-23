@@ -2,6 +2,20 @@
 
 Releases before 0.2.0 were described in the git log of the monorepo and in the harness's changelogs; this file starts with 0.2.0.
 
+## 0.2.5
+
+**Behaviour changes: some `ok` figures are different, and some questions that were `ok` are now refused.** Ontology files and configs of 0.1.x / 0.2.x load unchanged.
+
+- **Correction to 0.2.4.** Its notes said that a stray argument beside `semantic_query` is refused by the MCP server. It was not: with the MCP SDK as installed, `filters`, `time`, `groupBy` or a misspelling written beside `semantic_query` was dropped and the answer came back `ok` without it (the unfiltered total). 0.2.5 refuses it, on EVERY tool: the server compares the arguments with the tool's own list before anything runs, names the unknown ones, and `tools/list` says `additionalProperties: false`.
+- **A small word is grammar only where that can be told.** 0.2.4 and earlier skipped a fixed list of words wherever they stood: "how many done sites" answered the total of ALL sites, "with status done" was read as "status is not empty", and "how many employees in IT" answered everybody. Now:
+  - a word a column holds is applied like any value ("IT", "US", "IN", "OR", "A", "to do", "done"), except where it can only be structure ("in Sales", "do we have", "show me", "are there", "in total");
+  - a word no column holds is skipped only as a participle or auxiliary at the end after "was / were / have been / did" ("how many bends were done"), as politeness, a pronoun or a sentence word; before the counted noun, after a dimension's name, after "that are / which were / are", or negated, it is `unknown_value` with the known values;
+  - a column that lists no values is asked for the word before the word is skipped (one short query per such column; visible in the audit statements). If it holds it, the question is refused: give that dimension `"values": {"sample": true}`;
+  - "existing" and "overall" are no longer filler: they say which rows are meant, so they are refused unless they are values;
+  - where a word was read as grammar although it could have been meant as a condition, `interpretation` says so.
+- **Unreadable dates are said.** A date is `YYYY-MM-DD` (a day that exists) or an ISO 8601 date-time; in an `epoch_ms` column, a number. Rows with anything else are in no period and on no day, and every answer that uses that column for time now carries an `UNREADABLE DATES` warning with the count (also with `--json`). Other forms ("12/05/2026", "Dec 5 2026") are no longer read in some time zones and not in others: they are read in none, and a day that does not exist is not a day. The check reads the whole column (up to the row cap) for each such answer.
+- **`in []` on a date column** matches nothing, as on every other column (0.2.4: `source_error` "Invalid time value"; `neq []` still keeps every row).
+
 ## 0.2.4
 
 **Behaviour changes: some `ok` figures are different, and some questions that were `ok` are now refused.** Ontology files and configs of 0.1.x / 0.2.x load unchanged.

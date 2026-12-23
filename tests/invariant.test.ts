@@ -14,6 +14,8 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { OntologyEngine, type EngineOptions } from '../src/engine.js';
+import { connectSource } from '../src/setup.js';
+import { FILLER, STOP } from '../src/util.js';
 import { createOntologyMCP } from '../src/mcp.js';
 import { loadOntology } from '../src/ontology.js';
 import { SqliteSource, loadSqlite, sqliteAvailable } from '../src/sqlite.js';
@@ -656,6 +658,193 @@ describe.runIf(sqlite)('invariants over one column name on two tables', () => {
     }
     report('one column name on two tables', t, broken, wrong);
     expect(broken.slice(0, 20)).toEqual([]);
+    expect(wrong.slice(0, 20), `${wrong.length} wrong "ok" answers`).toEqual([]);
+  }, 200_000);
+});
+
+// ───────────────────────── 0.2.5: every grammar word as a value; stray MCP arguments; empty lists and unreadable dates ─────────────────────────
+/** every word the engine may skip as grammar, read from the engine's own lists, plus the two that left them in 0.2.5 */
+const WORDS = [...new Set([...STOP, ...FILLER, 'existing', 'overall'])];
+type Where = 'counted' | 'linked' | 'nowhere';
+
+/** a database where `w` is a value of the counted table's column, only of the linked table's, or of none */
+async function buildWord(n: number, w: string, at: Where): Promise<{ file: string; ont: string; db: Db }> {
+  const { DatabaseSync } = await loadSqlite() as unknown as { DatabaseSync: new (p: string, o?: { readOnly?: boolean }) => Db };
+  const file = path.join(dir, `w${n}.sqlite`); const d = new DatabaseSync(file);
+  d.exec('CREATE TABLE depots (id INTEGER PRIMARY KEY, mode TEXT); CREATE TABLE parcels (id INTEGER PRIMARY KEY, depot_id INTEGER, status TEXT, kind TEXT, colour TEXT);');
+  const dep = d.prepare('INSERT INTO depots VALUES (?,?)'); ['public', 'staff', at === 'linked' ? w : 'public'].forEach((m, i) => dep.run(i + 1, m));
+  const par = d.prepare('INSERT INTO parcels VALUES (?,?,?,?,?)');
+  d.exec('BEGIN');
+  for (let i = 1; i <= 24; i++) par.run(i, i % 11 === 0 ? null : 1 + (i % 3), i % 7 === 0 ? null : at === 'counted' && i % 4 === 1 ? w : i % 2 ? 'open' : 'closed', i % 3 ? 'crate' : 'drum', i % 5 < 2 ? 'red' : 'blue');
+  d.exec('COMMIT'); d.close();
+  const values = { values: { sample: true } };
+  const o = {
+    version: 1, name: 'parcels (invented)',
+    entities: { depot: { table: 'depots', primaryKey: 'id', synonyms: ['depot', 'depots'] }, parcel: { table: 'parcels', primaryKey: 'id', synonyms: ['parcel', 'parcels'] } },
+    joins: { parcel_to_depot: { from: 'parcel', to: 'depot', on: [{ left: 'depot_id', right: 'id' }], cardinality: 'many_to_one' } },
+    dimensions: {
+      'depot.mode': { entity: 'depot', column: 'mode', type: 'string', synonyms: ['depot mode'], ...values },
+      'parcel.status': { entity: 'parcel', column: 'status', type: 'string', synonyms: ['status'], ...values },
+      'parcel.kind': { entity: 'parcel', column: 'kind', type: 'string', synonyms: ['type'], ...values },
+      'parcel.colour': { entity: 'parcel', column: 'colour', type: 'string', synonyms: ['colour'], ...values },
+    },
+    metrics: { parcel_count: { base: 'parcel', agg: 'count', synonyms: ['parcels', 'number of parcels'] } },
+  };
+  const ont = path.join(dir, `w${n}.json`); fs.writeFileSync(ont, JSON.stringify(o));
+  return { file, ont, db: new DatabaseSync(file, { readOnly: true }) };
+}
+
+describe.runIf(sqlite)('invariants over every word of FILLER and STOP', () => {
+  it('a word that is a value is applied or refused, never dropped; skipped as grammar only where said', async () => {
+    const t: Tally = new Map(); const broken: string[] = []; const wrong: string[] = []; let n = 0;
+    const only = process.env['INVARIANT_WORDS']?.split(',');
+    for (const w of WORDS) for (const at of ['counted', 'linked', 'nowhere'] as Where[]) {
+      if (only && !only.includes(w)) continue;
+      const { file, ont, db } = await buildWord(++n, w, at);
+      const source = await SqliteSource.open(file); const engine = new OntologyEngine({ ontology: loadOntology(ont), source, timezone: 'UTC' } as EngineOptions);
+      const num = (where: string): number => Number((db.prepare(`SELECT count(*) AS n FROM parcels p LEFT JOIN depots d ON d.id = p.depot_id WHERE ${where}`).all()[0] as { n: number }).n);
+      const col = at === 'linked' ? 'd.mode' : 'p.status'; const lit = `'${w}'`;
+      const is = `${col} = ${lit}`; const not = `(${col} IS NULL OR ${col} <> ${lit})`; const RED = "p.colour = 'red'";
+      /** position, question, the other conditions of the question, negated */
+      const qs: Array<[string, string, string, boolean]> = [
+        ['adjective', `how many ${w} parcels`, '1=1', false], ['adjective', `number of ${w} parcels`, '1=1', false],
+        ['after-cue', `how many parcels with status ${w}`, '1=1', false], ['after-cue', `how many parcels of type ${w}`, '1=1', false], ['after-cue', `parcels named ${w}`, '1=1', false],
+        ['predicate', `how many parcels that are ${w}`, '1=1', false], ['predicate', `parcels which were ${w}`, '1=1', false], ['predicate', `how many parcels are ${w}`, '1=1', false],
+        ['final-after-aux', `how many parcels were ${w}`, '1=1', false], ['final-after-aux', `how many parcels have been ${w}`, '1=1', false],
+        ['negated', `how many parcels not ${w}`, '1=1', true], ['negated', `how many parcels that are not ${w}`, '1=1', true],
+        ['second-condition', `how many ${w} parcels of colour red`, RED, false], ['second-condition', `how many red parcels with status ${w}`, RED, false], ['second-condition', `how many red parcels were ${w}`, RED, false], ['second-condition', `how many parcels that are ${w} with colour red`, RED, false],
+      ];
+      // plain grammar around the same word: it must not become a condition
+      const plainQs = ['how many parcels', 'how many parcels are there', 'number of parcels', 'how many parcels do we have', 'show me the number of parcels', 'how many of the parcels do we have in total'];
+      for (const [position, q, other, negated] of qs) {
+        const template = `w-${position}${at === 'nowhere' ? '-novalue' : at === 'linked' ? '-linked' : ''}`; const atq = `[${template}] "${q}"`;
+        let a: Answer;
+        try { a = await engine.ask(q); } catch (e) { broken.push(`throw ${atq}: ${(e as Error).message}`); tally(t, template, 'refused'); continue; }
+        if (a.status !== 'ok') { tally(t, template, 'refused'); if (a.rows.length || !(a.reason || a.status === 'ambiguous')) broken.push(`refusal without a reason ${atq}`); continue; }
+        const got = Number(Object.values(a.rows[0] ?? {})[0]);
+        const applied = JSON.stringify(a.semanticQuery?.filters ?? []).includes(JSON.stringify(w));
+        const said = a.interpretation.some((l) => l.includes(`"${w}"`) && l.includes('grammar'));
+        // "are there" / "were there" is the existential idiom even where a column holds "there": the total, and the answer must say how the word was read
+        const existential = w === 'there' && /\bparcels (are|were) there$/.test(q);
+        const right = at === 'nowhere' || existential ? !applied && said && got === num(other) : applied && got === num(`(${negated ? not : is}) AND (${other})`);
+        tally(t, template, right ? 'right' : 'wrong');
+        if (!right) wrong.push(`${atq} -> ${got}${applied ? ' applied' : ''}${said ? ' said' : ''}; value: ${num(`(${negated ? not : is}) AND (${other})`)} all: ${num(other)} | ${a.summary.slice(0, 120)}`);
+      }
+      for (const q of plainQs) {
+        const template = `w-plain${at === 'nowhere' ? '-novalue' : ''}`;
+        const a = await engine.ask(q);
+        if (a.status !== 'ok') { tally(t, template, 'refused'); continue; }
+        const right = Number(Object.values(a.rows[0] ?? {})[0]) === num('1=1') && !a.semanticQuery?.filters?.length;
+        tally(t, template, right ? 'right' : 'wrong'); if (!right) wrong.push(`[${template} ${at}] value "${w}": "${q}" -> ${a.summary.slice(0, 120)}`);
+      }
+      source.close(); db.close(); fs.rmSync(file); fs.rmSync(ont);
+    }
+    report('grammar words as values', t, broken, wrong);
+    if (process.env['INVARIANT_SHOW']) process.stdout.write(wrong.join('\n') + '\n');
+    if (process.env['INVARIANT_DUMP_WORDS']) fs.writeFileSync(process.env['INVARIANT_DUMP_WORDS'], JSON.stringify({ broken, wrong }, null, 1));
+    expect(broken.slice(0, 20)).toEqual([]);
+    expect(wrong.slice(0, 20), `${wrong.length} wrong "ok" answers`).toEqual([]);
+  }, 200_000);
+});
+
+describe.runIf(sqlite)('invariants over the arguments of every MCP tool', () => {
+  it('a stray argument at the top level is never dropped: an error that names it, and nothing runs', async () => {
+    const t: Tally = new Map(); const broken: string[] = [];
+    const home = fs.mkdtempSync(path.join(dir, 'home-')); const env = { HOME: home, ONTOLOGY_NO_DEMO: '1', ONTOLOGY_NO_AUDIT: '1' } as NodeJS.ProcessEnv;
+    const { file } = await buildWord(90_001, 'open', 'counted');
+    await connectSource({ kind: 'sqlite', path: file, env, cwd: home, name: 'strays' });
+    const other = path.join(dir, 'other.sqlite'); fs.copyFileSync(file, other);
+    const server = createOntologyMCP(undefined, undefined, { env, readOnly: false }); const client = new Client({ name: 't', version: '0' });
+    const [a, b] = InMemoryTransport.createLinkedPair(); await Promise.all([server.connect(a), client.connect(b)]);
+    const tools = (await client.listTools()).tools;
+    /** the real arguments of each tool: without the stray one, each call is a good one */
+    const real: Record<string, Record<string, unknown>> = {
+      data_describe: { source: 'strays' }, data_query: { question: 'how many parcels', source: 'strays' }, data_sql: { semantic_query: { metric: 'parcel_count' }, source: 'strays' },
+      data_proposals: { source: 'strays' }, data_detect: { dir: fs.mkdtempSync(path.join(dir, 'look-')) }, data_propose: { kind: 'add_synonym', target: 'metric:parcel_count', change: { synonym: 'packets' }, reason: 'a word the user used', source: 'strays' },
+      data_connect: { kind: 'sqlite', path: other, name: 'again', dry_run: true }, data_approve: { name: 'strays' }, data_remove: { name: 'strays' },
+    };
+    const strays: Array<[string, unknown]> = [['filters', [{ dimension: 'parcel.status', op: 'eq', value: 'open' }]], ['filter', { dimension: 'parcel.status', op: 'eq', value: 'open' }], ['filtres', []], ['time', { from: '2026-12-01', to: '2026-12-02' }], ['groupBy', ['parcel.colour']], ['timezone', 'UTC'], ['zzz_unrelated', 1], ['sources', 'strays'], ['semantic_querry', {}], ['Question', 'x']];
+    expect(tools.map((x) => x.name).sort()).toEqual(Object.keys(real).sort());
+    for (const tool of tools) if ((tool.inputSchema as { additionalProperties?: unknown }).additionalProperties !== false) broken.push(`tools/list: ${tool.name} does not say additionalProperties: false`);
+    // the destructive tool last, so that the others have their source
+    for (const name of Object.keys(real)) for (const [key, value] of strays) {
+      const res = await client.callTool({ name, arguments: { ...real[name], [key]: value } }).catch((e: Error) => ({ isError: true, content: [{ type: 'text', text: e.message }] }));
+      const text = (res.content as Array<{ text: string }>)[0]!.text;
+      const okStatus = !res.isError; tally(t, `m-${name}`, okStatus ? 'wrong' : 'refused');
+      if (okStatus) broken.push(`mcp ${name} drops "${key}": ${text.slice(0, 100)}`); else if (!text.includes(key)) broken.push(`mcp ${name} does not name "${key}": ${text.slice(0, 160)}`);
+    }
+    // the good calls still answer, and no stray call did anything (the source is still there for data_remove)
+    for (const name of Object.keys(real)) {
+      if (name === 'data_propose') continue;
+      const res = await client.callTool({ name, arguments: real[name]! });
+      if (res.isError) broken.push(`mcp ${name} refuses its good call: ${(res.content as Array<{ text: string }>)[0]!.text.slice(0, 160)}`);
+    }
+    await client.close();
+    report('MCP tool arguments', t, broken, []);
+    expect(broken.slice(0, 20)).toEqual([]);
+  }, 200_000);
+});
+
+describe.runIf(sqlite)('invariants over empty lists and stored dates nobody can read', () => {
+  const unreadable = ['unknown', '12/05/2026', 'Dec 5 2026', '2026-02-30', '2026-13-01', '2026-12', 'n/a'];
+  const readable = ['2026-12-01', '2026-12-05', '2026-12-05T10:00:00Z', '2026-12-21 08:30:00', '2026-11-30T12:00:00+00', '2025-06-06'];
+  async function buildBad(n: number, bad: boolean): Promise<{ file: string; ont: string; db: Db; badCount: number }> {
+    const r = rng(n); const pick = <T>(xs: T[]): T => xs[Math.floor(r() * xs.length)]!;
+    const { DatabaseSync } = await loadSqlite() as unknown as { DatabaseSync: new (p: string, o?: { readOnly?: boolean }) => Db };
+    const file = path.join(dir, `bad${n}.sqlite`); const w = new DatabaseSync(file);
+    w.exec('CREATE TABLE depots (id INTEGER PRIMARY KEY, mode TEXT, opened TEXT); CREATE TABLE parcels (id INTEGER PRIMARY KEY, depot_id INTEGER, colour TEXT, weight INTEGER, sealed INTEGER, packed_on TEXT, scanned_ms INTEGER);');
+    w.prepare('INSERT INTO depots VALUES (?,?,?)').run(1, 'public', '2026-12-01');
+    const par = w.prepare('INSERT INTO parcels VALUES (?,?,?,?,?,?,?)'); let badCount = 0;
+    for (let i = 1; i <= 80; i++) { const isBad = bad && r() < 0.3; if (isBad) badCount++; const value = isBad ? pick(unreadable) : r() < 0.08 ? (r() < 0.5 ? null : '') : pick(readable); par.run(i, 1, pick(['red', 'blue']), 1 + Math.floor(r() * 5), i % 2, value, Date.parse('2026-12-05T12:00:00Z')); }
+    w.close();
+    const o = {
+      version: 1, name: 'dated parcels (invented)',
+      entities: { depot: { table: 'depots', primaryKey: 'id', synonyms: ['depot', 'depots'] }, parcel: { table: 'parcels', primaryKey: 'id', synonyms: ['parcel', 'parcels'] } },
+      joins: { parcel_to_depot: { from: 'parcel', to: 'depot', on: [{ left: 'depot_id', right: 'id' }], cardinality: 'many_to_one' } },
+      dimensions: {
+        'depot.mode': { entity: 'depot', column: 'mode', type: 'string', synonyms: ['mode'], values: { sample: true } }, 'depot.opened': { entity: 'depot', column: 'opened', type: 'date', synonyms: ['opened'] },
+        'parcel.colour': { entity: 'parcel', column: 'colour', type: 'string', synonyms: ['colour'], values: { sample: true } }, 'parcel.weight': { entity: 'parcel', column: 'weight', type: 'number', synonyms: ['weight'] },
+        'parcel.sealed': { entity: 'parcel', column: 'sealed', type: 'number', synonyms: ['sealed'] }, 'parcel.packed_on': { entity: 'parcel', column: 'packed_on', type: 'date', synonyms: ['packed on'] },
+        'parcel.scanned_ms': { entity: 'parcel', column: 'scanned_ms', type: 'date', format: 'epoch_ms', synonyms: ['scanned ms'] },
+      },
+      metrics: { parcel_count: { base: 'parcel', agg: 'count', synonyms: ['parcels', 'number of parcels'], time: 'parcel.packed_on' } },
+    };
+    const ont = path.join(dir, `bad${n}.json`); fs.writeFileSync(ont, JSON.stringify(o));
+    return { file, ont, db: new DatabaseSync(file, { readOnly: true }), badCount };
+  }
+  it('`in []` matches nothing on every column kind; dates that cannot be read are left out and the answer says how many', async () => {
+    const t: Tally = new Map(); const broken: string[] = []; const wrong: string[] = [];
+    for (const [i, seed] of SEEDS.entries()) {
+      const bad = i % 4 !== 3; const zone = i % 2 ? 'Asia/Tokyo' : 'UTC';
+      const { file, ont, db, badCount } = await buildBad(seed + 2000, bad);
+      const source = await SqliteSource.open(file); const engine = new OntologyEngine({ ontology: loadOntology(ont), source, now: new Date('2026-12-23T04:00:00Z'), timezone: zone } as EngineOptions);
+      // the truth: the readable values only, as days of the zone
+      const rows = db.prepare('SELECT packed_on AS v FROM parcels').all() as Array<{ v: string | null }>;
+      const dayOf = (v: string | null): string | undefined => (v === null || !readable.includes(v) ? undefined : v.length === 10 ? v : new Date(Date.parse(`${v.slice(0, 10)}T${v.slice(11, 19)}Z`) + (zone === 'UTC' ? 0 : 9 * 3_600_000)).toISOString().slice(0, 10));
+      const count = (f: (day: string) => boolean): number => rows.filter((x) => { const d = dayOf(x.v); return d !== undefined && f(d); }).length;
+      const noteOf = (a: Answer): string => a.warnings.filter((x) => x.includes('packed_on') && /readable date/.test(x)).join(' ');
+      const check = (template: string, at: string, a: Answer, truth: number, dated: boolean): void => {
+        const got = Number(Object.values(a.rows[0] ?? {})[0]); const note = noteOf(a);
+        const right = a.status === 'ok' && got === truth && (dated && badCount ? note.includes(`${badCount} `) : !note);
+        tally(t, template, a.status !== 'ok' ? 'refused' : right ? 'right' : 'wrong');
+        if (!right) wrong.push(`seed ${seed} ${zone} [${template}] ${at} -> ${a.status}/${a.reason ?? ''} ${got} truth ${truth}; bad ${badCount}; note "${note.slice(0, 80)}" | ${a.summary.slice(0, 120)}`);
+      };
+      for (const dimension of ['parcel.packed_on', 'parcel.scanned_ms', 'depot.opened', 'parcel.colour', 'parcel.weight', 'parcel.sealed', 'depot.mode']) {
+        const run = async (filters: unknown[], truth: number, template: string): Promise<void> => check(template, JSON.stringify(filters), await engine.run({ metric: 'parcel_count', filters } as never), truth, dimension === 'parcel.packed_on');
+        await run([{ dimension, op: 'in', value: [] }], 0, 'in-empty');
+        await run([{ op: 'any', value: [{ dimension, op: 'in', value: [] }, { dimension: 'parcel.colour', op: 'eq', value: 'red' }] }], Number((db.prepare("SELECT count(*) AS n FROM parcels WHERE colour = 'red'").all()[0] as { n: number }).n), 'in-empty-any');
+      }
+      for (const [from, to] of [['2026-12-01', '2026-12-31'], ['2026-12-05', '2026-12-05'], ['2025-01-01', '2026-12-31']] as const) {
+        check('dated-period', `${from}..${to}`, await engine.run({ metric: 'parcel_count', time: { from, to } } as never), count((d) => d >= from && d <= to), true);
+        check('dated-filter', `${from}..${to}`, await engine.run({ metric: 'parcel_count', filters: [{ dimension: 'parcel.packed_on', op: 'gte', value: from }, { dimension: 'parcel.packed_on', op: 'lte', value: to }] } as never), count((d) => d >= from && d <= to), true);
+      }
+      check('dated-question', 'this month', await engine.ask('how many parcels this month'), count((d) => d.startsWith('2026-12')), true);
+      check('dated-question', 'this year', await engine.ask('how many parcels in 2026'), count((d) => d.startsWith('2026')), true);
+      check('undated-question', 'all', await engine.ask('how many parcels'), rows.length, false);
+      source.close(); db.close();
+    }
+    report('empty lists and unreadable dates', t, broken, wrong);
+    if (process.env['INVARIANT_SHOW']) process.stdout.write(wrong.slice(0, 30).join('\n') + '\n');
     expect(wrong.slice(0, 20), `${wrong.length} wrong "ok" answers`).toEqual([]);
   }, 200_000);
 });

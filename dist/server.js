@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 import {
   createOntologyMCP
-} from "./chunk-YS5E2H6Z.js";
-import "./chunk-A365UOKV.js";
-import "./chunk-3I33BKIS.js";
-import "./chunk-54WDB5FT.js";
-import "./chunk-XCEDYUUU.js";
+} from "./chunk-P2CGCPPP.js";
+import "./chunk-HAG3L5RH.js";
+import "./chunk-CWTRKMYI.js";
+import "./chunk-BP33D4KJ.js";
+import "./chunk-PHNSI3PQ.js";
 
 // src/server.ts
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
