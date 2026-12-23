@@ -10,7 +10,7 @@ export const STOP = new Set(['the', 'a', 'an', 'of', 'in', 'on', 'at', 'for', 't
  * to lose). 0.2.5: none of them, nor any of STOP, is skipped on sight any more: `grammar.ts` decides where one is grammar. "existing" and "overall" left the
  * list: they only ever described WHICH rows were meant.
  */
-export const FILLER = new Set(['done', 'made', 'did', 'do', 'does', 'have', 'has', 'had', 'there', 'any', 'all', 'please', 'show', 'give', 'list', 'tell', 'ever', 'so', 'far', 'now', 'currently', 'can', 'could', 'would', 'you', 'we', 'i', 'there', 'been', 'being', 'get', 'got', 'find', 'need', 'want', 'know', 'let', 'altogether', 'will', 'am', 'as', 'its', 'their', 'them', 'they', 'us', 'my', 'also', 'exist', 'exists', 'hello', 'hi', 'thanks', 'thank', 'make', 'makes', 'making']);
+export const FILLER = new Set(['done', 'made', 'did', 'do', 'does', 'have', 'has', 'had', 'there', 'any', 'all', 'please', 'show', 'give', 'list', 'tell', 'ever', 'so', 'far', 'now', 'currently', 'can', 'could', 'would', 'you', 'we', 'i', 'there', 'been', 'being', 'get', 'got', 'find', 'need', 'want', 'know', 'let', 'altogether', 'will', 'am', 'as', 'its', 'their', 'them', 'they', 'us', 'my', 'also', 'exist', 'exists', 'hello', 'hi', 'thanks', 'thank', 'make', 'makes', 'making', 'solely', 'exclusively', 'alone']);
 
 /** "2\"" -> "2 in", "inches" -> "in", thousands separators out. Lower-cased. */
 export function preprocess(q: string): string {

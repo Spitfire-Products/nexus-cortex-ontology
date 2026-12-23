@@ -11,14 +11,14 @@ import {
   replay,
   runEval,
   uncertify
-} from "./chunk-BMVDOMD2.js";
+} from "./chunk-3WHN2C7O.js";
 import {
   acceptAll,
   formatProposals,
   formatReview,
   listProposals,
   reviewProposal
-} from "./chunk-HAG3L5RH.js";
+} from "./chunk-KQBVN7XC.js";
 import {
   SetupError,
   approveDraft,
@@ -32,17 +32,17 @@ import {
   isReadOnly,
   listSources,
   removeSource
-} from "./chunk-CWTRKMYI.js";
+} from "./chunk-W6CF72CF.js";
 import {
   VERSION
-} from "./chunk-BP33D4KJ.js";
+} from "./chunk-KCI225BR.js";
 import {
   StdbHttpSource,
   formatValue,
   loadConfig,
   openEngine,
   unreviewedWarning
-} from "./chunk-PHNSI3PQ.js";
+} from "./chunk-C7D6N4R7.js";
 
 // src/cli.ts
 import fs from "node:fs";
@@ -70,7 +70,8 @@ Trust, proposals and lineage (0.2.0; a person's acts, none of them is an agent t
 
 Ask:
   ask <question>                nexus-ontology ask "total amount by region last month"
-      options: --source <name>, --choose <mention>=<id> (answer an "ambiguous" result), --json,
+      options: --source <name>, --choose <mention>=<id> (answer an "ambiguous" result: it prints
+               the whole command per reading; split at the first "=", the id may hold "=" itself), --json,
                --allow-partial (answer even though words of the question were not used; off by default: such a question is unanswerable)
                --timezone <zone> (IANA, e.g. Europe/Paris: the zone "today", "this week" and "last month" are read in; default:
                "timezone" in the config, else the TZ variable, else the system zone)
@@ -107,6 +108,11 @@ var usage = () => {
   console.error("(nexus-ontology --help shows every command with an example)\nusage: nexus-ontology describe | ask <question> | query <semantic.json> | eval <golden.json> | live-smoke   [--source NAME] [--config FILE] [--choose mention=id] [--allow-partial] [--json]\n       nexus-ontology certify <source> <kind>.<id> [--by name] | uncertify <source> <kind>.<id> | proposals <source> [--status pending|accepted|rejected|all] | review <source> <id> --accept|--reject [--note text] [--by name] | review <source> --accept-all --kind <kind> | learn <source> [--min-count 2] [--dry-run] | replay <source> <line|id|last> [--logged]   [--json]\n       nexus-ontology detect [dir] | connect --sqlite <file> | --stdb <database> [--host url] [--tables a,b] [--name x] [--project] [--dry-run] | approve <name> | remove <name> [--delete-draft] | sources   [--json]\nwith no config the built-in SYNTHETIC tube-shop demo is used (unless ONTOLOGY_NO_DEMO=1).");
   return process.exit(2);
 };
+var shell = (s) => `'${s.replace(/'/g, "'\\''")}'`;
+function chooseCommand(question, mention, id) {
+  const kept = ["--source", "--config", "--timezone"].flatMap((n) => flag(n) !== void 0 ? [n, shell(flag(n))] : []);
+  return ["nexus-ontology ask", shell(question), ...kept, ...has("--allow-partial") ? ["--allow-partial"] : [], ...flags("--choose").filter((c) => !c.startsWith(`${mention}=`)).flatMap((c) => ["--choose", shell(c)]), "--choose", shell(`${mention}=${id}`)].join(" ");
+}
 function show(a) {
   const L = [`[${a.status}${a.partial ? `${a.status === "ok" ? ", partial" : ""}${a.ignored?.length ? ` \u2014 not used: ${a.ignored.join(", ")}` : ""}` : ""}] ${a.summary}`];
   if (a.trust) L.push(`trust: ${a.trust}${a.draftDefinitions?.length ? ` (draft: ${a.draftDefinitions.join(", ")})` : ""}`);
@@ -119,7 +125,7 @@ function show(a) {
       return typeof v === "number" && !Number.isInteger(v) ? formatValue(v) : String(v ?? "");
     }).join("	")));
   }
-  if (a.clarifications?.length) for (const c of a.clarifications) L.push("", `? ${c.question}`, ...c.interpretations.map((i) => `   [${i.id}] ${i.label}${i.definition ? "  = " + i.definition : ""}`), `   re-ask with --choose "${c.mention}=<id>"`);
+  if (a.clarifications?.length) for (const c of a.clarifications) L.push("", `? ${c.question}`, ...c.interpretations.map((i) => `   [${i.id}] ${i.label}${i.definition ? "  = " + i.definition : ""}`), "   re-ask with one of:", ...c.interpretations.map((i) => `     ${chooseCommand(a.question ?? "", c.mention, i.id)}`));
   if (a.missing?.length) L.push("", "missing: " + a.missing.join(", "));
   if (a.interpretedTime) L.push("", `time: ${a.interpretedTime.label ?? a.interpretedTime.kind} -> ${a.interpretedTime.from}..${a.interpretedTime.to}`);
   if (a.interpretation.length) L.push("", "interpretation:", ...a.interpretation.map((x) => "  - " + x));
@@ -256,8 +262,8 @@ try {
     const id = flag("--source") ?? cfg.default ?? Object.keys(cfg.sources)[0];
     const entry = id ? cfg.sources[id] : void 0;
     if (!id || !entry) throw new Error("no data source configured for introspect");
-    const { introspect, schemaFromSource } = await import("./introspect-MTISESGO.js");
-    const { openSource } = await import("./config-DIIRA6U4.js");
+    const { introspect, schemaFromSource } = await import("./introspect-SEWPHTUU.js");
+    const { openSource } = await import("./config-BUSURVR2.js");
     const { ontology, report } = introspect(await schemaFromSource((await openSource(entry.source)).source), { name: flag("--name") ?? flag("--source") ?? "draft" });
     const out = flag("--out");
     if (out) fs.writeFileSync(out, JSON.stringify(ontology, null, 2) + "\n");
@@ -290,7 +296,7 @@ REVIEW NOTES:
         const q = positional.join(" ");
         if (!q) usage();
         const choices = Object.fromEntries(flags("--choose").map((c) => {
-          const i = c.lastIndexOf("=");
+          const i = c.indexOf("=");
           return [c.slice(0, i), c.slice(i + 1)];
         }));
         const a = await engine.ask(q, { choices, ...has("--allow-partial") ? { allowPartial: true } : {} });

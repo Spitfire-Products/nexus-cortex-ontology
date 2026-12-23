@@ -1,5 +1,5 @@
 // src/version.ts
-var VERSION = "0.2.5";
+var VERSION = "0.2.6";
 var DRAFTER_VERSION = "0.2.1";
 
 // src/introspect.ts
@@ -232,4 +232,4 @@ export {
   introspect,
   schemaFromSource
 };
-//# sourceMappingURL=chunk-BP33D4KJ.js.map
+//# sourceMappingURL=chunk-KCI225BR.js.map

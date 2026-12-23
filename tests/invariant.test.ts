@@ -848,3 +848,1153 @@ describe.runIf(sqlite)('invariants over empty lists and stored dates nobody can 
     expect(wrong.slice(0, 20), `${wrong.length} wrong "ok" answers`).toEqual([]);
   }, 200_000);
 });
+
+// ───────────────────────── 0.2.6: list words as NAMES as well as values, multi-word values, codes before time phrases; one figure only for one reading ─────────────────────────
+/** yes/no column names, other column names and synonyms that are (or look like) words of the grammar lists */
+const FLAGS_1 = ['done', 'made', 'now', 'need', 'will', 'us', 'so', 'new'];
+const FLAGS_2 = ['all', 'any', 'total', 'open', 'me', 'as', 'to', 'in'];
+const TEXTS = ['me', 'to', 'in', 'all', 'any', 'total', 'as', 'so'];
+const SYNS = ['us', 'made', 'now', 'done', 'will', 'new', 'need', 'open'];
+const CODES = ['IN', 'IT', 'ME', 'OR', 'AT', 'BY', 'TO', 'US', 'DE'];
+const PHRASES = ['to do', 'on hold', 'as is', 'all clear'];
+/** adverbs and determiners that may close a sentence as grammar; participles and verbs that may be the sentence's own verb */
+const CLOSERS = new Set(['now', 'currently', 'ever', 'so', 'far', 'also', 'altogether', 'all', 'any', 'total']);
+const LEAD_WORDS = new Set(['in', 'for', 'from', 'on', 'of']);
+const VERBS = new Set(['done', 'made', 'got', 'need', 'get', 'find', 'want', 'know', 'show', 'give', 'list']);
+type Verdict = 'right' | 'wrong' | 'ambiguous' | 'refused';
+type Grid = Map<string, Record<Verdict | 'asked', number>>;
+const mark = (g: Grid, template: string, v: Verdict): void => { const row = g.get(template) ?? { asked: 0, right: 0, wrong: 0, ambiguous: 0, refused: 0 }; g.set(template, row); row.asked++; row[v]++; };
+function gridReport(title: string, g: Grid, broken: string[], wrong: string[]): void {
+  const line = (n: string, x: Record<Verdict | 'asked', number>): string => `${n.padEnd(24)} ${String(x.asked).padStart(5)} ${String(x.right).padStart(8)} ${String(x.wrong).padStart(8)} ${String(x.ambiguous).padStart(9)} ${String(x.refused).padStart(8)}`;
+  const sum = [...g.values()].reduce((s, x) => ({ asked: s.asked + x.asked, right: s.right + x.right, wrong: s.wrong + x.wrong, ambiguous: s.ambiguous + x.ambiguous, refused: s.refused + x.refused }), { asked: 0, right: 0, wrong: 0, ambiguous: 0, refused: 0 });
+  process.stdout.write(`\n== ${title}\n${'template'.padEnd(24)} asked ok-right ok-WRONG ambiguous  refused\n${[...g.entries()].map(([k, x]) => line(k, x)).join('\n')}\n${line('TOTAL', sum)}\nbroken invariants: ${broken.length}\n`);
+  if (process.env['INVARIANT_SHOW']) process.stdout.write([...broken.slice(0, 20), ...wrong.slice(0, 60)].join('\n') + '\n');
+}
+type Figure = number | Array<[unknown, number]>;
+const figureOf = (a: Answer): Figure => (a.columns.length === 2 ? a.rows.map((x) => [x[a.columns[0]!.name], Number(x[a.columns[1]!.name])] as [unknown, number]) : Number(Object.values(a.rows[0] ?? {})[0] ?? 0));
+const sameFigure = (x: Figure, y: Figure): boolean => (Array.isArray(x) || Array.isArray(y) ? Array.isArray(x) && Array.isArray(y) && rowsKey(x) === rowsKey(y) : Math.abs(x - y) < 1e-6);
+/** `ok` is right only when there is exactly ONE reading and the figure is its figure (null = a reading that gives no figure) */
+function verdictOf(a: Answer, readings: Array<Figure | null>): Verdict {
+  if (a.status === 'ambiguous') return 'ambiguous';
+  if (a.status !== 'ok') return 'refused';
+  return readings.length === 1 && readings[0] !== null && sameFigure(figureOf(a), readings[0]!) ? 'right' : 'wrong';
+}
+
+interface Lists { file: string; ont: string; db: Db; f1: string; f2: string; text: string; syn: string; state: string[] }
+async function buildLists(seed: number, i: number): Promise<Lists> {
+  const r = rng(seed + 7000); const pick = <T>(xs: T[]): T => xs[Math.floor(r() * xs.length)]!;
+  const { DatabaseSync } = await loadSqlite() as unknown as { DatabaseSync: new (p: string, o?: { readOnly?: boolean }) => Db };
+  const file = path.join(dir, `l${seed}.sqlite`); const w = new DatabaseSync(file);
+  const f1 = FLAGS_1[i % 8]!; const f2 = FLAGS_2[i % 8]!;
+  let text = TEXTS[(i + 3) % 8]!; if (text === f1 || text === f2) text = TEXTS[(i + 4) % 8]!;
+  let syn = SYNS[(i + 5) % 8]!; if (syn === f1 || syn === f2 || syn === text) syn = SYNS[(i + 6) % 8]!;
+  const state = [...new Set(['open', 'held', 'done', 'made', 'now', ...PHRASES, f1, f2, text, syn, 'do'])].filter((x) => !['in', 'me', 'to'].includes(x));
+  w.exec(`CREATE TABLE sites (id INTEGER PRIMARY KEY, mode TEXT); CREATE TABLE events (id INTEGER PRIMARY KEY, site_id INTEGER, state TEXT, country TEXT, "${f1}" TEXT, "${f2}" INTEGER, "${text}" TEXT, tag TEXT, amount INTEGER, created_at TEXT);`);
+  const site = w.prepare('INSERT INTO sites VALUES (?,?)'); ['public', 'staff', 'public'].forEach((m, k) => site.run(k + 1, m));
+  const ev = w.prepare('INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?,?)');
+  const days = ['2026-11-03', '2026-11-30', '2026-12-01', '2026-12-17', '2026-12-21', '2026-12-22'];
+  w.exec('BEGIN');
+  for (let k = 1; k <= 260; k++) ev.run(k, 1 + (k % 3), k % 13 === 0 ? null : pick(state), k % 17 === 0 ? null : pick(CODES), pick(['yes', 'no']), pick([0, 1]), pick(['x1', 'x2']), pick(['alpha', 'beta']), 1 + Math.floor(r() * 50), pick(days));
+  w.exec('COMMIT'); w.close();
+  const values = { values: { sample: true } };
+  const o = {
+    version: 1, name: 'events (invented)',
+    entities: { site: { table: 'sites', primaryKey: 'id', synonyms: ['site', 'sites'] }, event: { table: 'events', primaryKey: 'id', synonyms: ['event', 'events'] } },
+    joins: { event_to_site: { from: 'event', to: 'site', on: [{ left: 'site_id', right: 'id' }], cardinality: 'many_to_one' } },
+    dimensions: {
+      'site.mode': { entity: 'site', column: 'mode', type: 'string', synonyms: ['mode'], ...values },
+      'event.state': { entity: 'event', column: 'state', type: 'string', synonyms: ['state'], ...values },
+      'event.country': { entity: 'event', column: 'country', type: 'string', synonyms: ['country'], ...values },
+      [`event.${f1}`]: { entity: 'event', column: f1, type: 'string', synonyms: [f1], ...values },
+      [`event.${f2}`]: { entity: 'event', column: f2, type: 'number', synonyms: [f2] },
+      [`event.${text}`]: { entity: 'event', column: text, type: 'string', synonyms: [text], ...values },
+      'event.tag': { entity: 'event', column: 'tag', type: 'string', synonyms: ['tag', syn], ...values },
+      'event.amount': { entity: 'event', column: 'amount', type: 'number', synonyms: ['amount'] },
+      'event.created_at': { entity: 'event', column: 'created_at', type: 'date', synonyms: ['created at'] },
+    },
+    metrics: {
+      event_count: { base: 'event', agg: 'count', synonyms: ['events', 'number of events'], time: 'event.created_at' },
+      amount_total: { base: 'event', agg: 'sum', expr: 'event.amount', synonyms: ['total amount', 'amount of events'], time: 'event.created_at' },
+    },
+  };
+  const ont = path.join(dir, `l${seed}.json`); fs.writeFileSync(ont, JSON.stringify(o));
+  return { file, ont, db: new DatabaseSync(file, { readOnly: true }), f1, f2, text, syn, state };
+}
+
+/** every question of one seed with every READING the generator knows for it */
+function listQuestions(b: Lists): Array<{ template: string; q: string; readings: Array<Figure | null> }> {
+  const out: Array<{ template: string; q: string; readings: Array<Figure | null> }> = [];
+  const num = (w: string, agg = 'count(*)'): number => Number((b.db.prepare(`SELECT ${agg} AS n FROM events WHERE ${w}`).all()[0] as { n: number | null }).n ?? 0);
+  const by = (w: string): Array<[unknown, number]> => (b.db.prepare(`SELECT country AS l, count(*) AS n FROM events WHERE ${w} GROUP BY country`).all() as Array<{ l: unknown; n: number }>).map((x) => [x.l, x.n]);
+  const yesterday = "created_at = '2026-12-21'"; const today = "created_at = '2026-12-22'"; const lastMonth = "created_at BETWEEN '2026-11-01' AND '2026-11-30'"; const week = "created_at BETWEEN '2026-12-16' AND '2026-12-22'"; const month = "created_at BETWEEN '2026-12-01' AND '2026-12-31'";
+  const ofState = (w: string): string[] => (b.state.includes(w) ? [`coalesce(state,'') = '${w}'`] : []);
+  const ofCountry = (w: string): string[] => (CODES.includes(w.toUpperCase()) ? [`coalesce(country,'') = '${w.toUpperCase()}'`] : []);
+  const flag = (w: string): string[] => (w === b.f1 ? [`"${b.f1}" = 'yes'`] : w === b.f2 ? [`"${b.f2}" = 1`] : []);
+  /** a name that is no condition by itself */
+  const named = (w: string): boolean => (STOP.has(w) || FILLER.has(w)) && (w === b.text || w === b.syn);
+  const words = [...new Set([b.f1, b.f2, b.text, b.syn, 'done', 'made', 'now', 'all', 'any', 'total', ...PHRASES, ...CODES.map((c) => c.toLowerCase())])];
+  for (const w of words) {
+    const values = [...ofState(w), ...ofCountry(w)]; const flags = flag(w); const conds = [...values, ...flags];
+    /** the readings of a word at a position where a condition can stand: one per column that holds it, one per yes/no column named so, one more when it is also the name of another column, one more where it may be grammar */
+    const read = (other: string, grammar: boolean, figure: (where: string) => Figure = (x) => num(x), neg = false): Array<Figure | null> => [
+      ...conds.map((c) => figure(`(${neg ? `NOT (${c})` : c}) AND (${other})`)),
+      ...(values.length && named(w) ? [null] : []),
+      ...(grammar ? [figure(other)] : []),
+    ];
+    const add = (template: string, q: string, readings: Array<Figure | null>): void => { out.push({ template, q, readings }); };
+    add('n-before', `how many ${w} events`, read('1=1', w === 'total'));
+    add('n-after', `how many events ${w}`, read('1=1', CLOSERS.has(w)));
+    add('n-thatare', `how many events that are ${w}`, read('1=1', false));
+    add('n-are', `how many events are ${w}`, read('1=1', false));
+    add('n-were', `how many events were ${w}`, read('1=1', w === 'total'));
+    add('n-not', `how many events not ${w}`, read('1=1', false, (x) => num(x), true));
+    add('n-have-we', `how many events have we ${w}`, read('1=1', VERBS.has(w) || CLOSERS.has(w)));
+    // ("alpha <synonym of tag>" is the form "value + the column's name": left to the cue reader when the synonym is no list word)
+    if (w !== b.syn || STOP.has(w) || FILLER.has(w)) add('n-trailing', `how many events with tag alpha ${w}`, read("tag = 'alpha'", CLOSERS.has(w)));
+    add('n-before-yesterday', `how many ${w} events yesterday`, read(yesterday, w === 'total'));
+    add('n-after-this-month', `how many events ${w} this month`, LEAD_WORDS.has(w) ? [num(month)] : read(month, CLOSERS.has(w)));
+    add('n-by', `how many ${w} events by country`, read('1=1', w === 'total', by));
+    add('n-total-of', `total amount of ${w} events`, read('1=1', w === 'total' || w === 'all' || w === 'any', (x) => num(x, 'sum(amount)')));
+    // after its cue the word names that column's value and nothing else
+    add('n-cue-state', `how many events with state ${w}`, ofState(w).map((c) => num(c)));
+    add('n-cue-state-time', `how many events with state ${w} last month`, ofState(w).map((c) => num(`${c} AND ${lastMonth}`)));
+    add('n-cue-state-not', `how many events without state ${w}`, ofState(w).map((c) => num(`NOT (${c})`)));
+    if (CODES.includes(w.toUpperCase())) {
+      const c = `coalesce(country,'') = '${w.toUpperCase()}'`;
+      add('n-cue-country', `how many events with country ${w}`, [num(c)]);
+      add('n-code-today', `how many events in ${w} today`, read(today, false));
+      add('n-code-from-month', `how many events from ${w} last month`, read(lastMonth, false));
+      add('n-code-7-days', `how many events in ${w} in the last 7 days`, read(week, false));
+      add('n-code-yesterday', `how many events in ${w} yesterday`, read(yesterday, false));
+    }
+  }
+  const all = num('1=1');
+  const plain = (template: string, q: string, value: string): void => { out.push({ template, q, readings: [all, ...[...ofState(value), ...ofCountry(value), ...flag(value)].map((c) => num(c))] }); };
+  for (const q of ['how many events', 'number of events']) out.push({ template: 'n-plain', q, readings: [all] });
+  out.push({ template: 'n-plain', q: 'how many events do we have', readings: [all] });
+  out.push({ template: 'n-plain', q: 'show me how many events there are', readings: [all] });
+  plain('n-plain-idiom', 'how many events in total', 'total'); plain('n-plain-idiom', 'how many events all in all', 'all');
+  out.push({ template: 'n-plain', q: 'can you tell me how many events we got', readings: [all] });
+  return out;
+}
+
+describe.runIf(sqlite)('invariants over list words as names and values', () => {
+  it('a figure only for one reading, and it is that reading\'s figure', async () => {
+    const g: Grid = new Map(); const broken: string[] = []; const wrong: string[] = []; const dump: unknown[] = []; const suggested = { asked: 0, answered: 0 };
+    for (const [i, seed] of SEEDS.entries()) {
+      const b = await buildLists(seed, i);
+      const source = await SqliteSource.open(b.file); const engine = new OntologyEngine({ ontology: loadOntology(b.ont), source, now: new Date('2026-12-22T20:00:00Z'), timezone: 'UTC' } as EngineOptions);
+      for (const q of listQuestions(b)) {
+        const at = `seed ${seed} (flags ${b.f1}/${b.f2}, text ${b.text}, synonym ${b.syn}) [${q.template}] "${q.q}"`;
+        let a: Answer;
+        try { a = await engine.ask(q.q); } catch (e) { broken.push(`throw ${at}: ${(e as Error).message}`); mark(g, q.template, 'refused'); continue; }
+        const verdict = verdictOf(a, q.readings); mark(g, q.template, verdict); dump.push({ at, verdict, readings: q.readings.length, status: a.status, reason: a.reason, summary: a.summary.slice(0, 300), interpretation: a.interpretation });
+        if (verdict === 'wrong') wrong.push(`${at} -> ${JSON.stringify(figureOf(a)).slice(0, 80)} readings ${JSON.stringify(q.readings).slice(0, 80)} | ${a.interpretation.join(' ; ').slice(0, 150)}`);
+        if (a.status !== 'ok' && (a.rows.length || !(a.reason || a.status === 'ambiguous'))) broken.push(`refusal without a reason ${at}`);
+        if (a.status === 'ambiguous' && !a.clarifications?.every((c) => c.interpretations.length >= 2)) broken.push(`ambiguous without two readings ${at}`);
+        if (a.status === 'ambiguous' && a.clarifications?.[0]?.question.includes('more than one way')) for (const c of a.clarifications[0].interpretations) {
+          const next = /ask: (.+)$/.exec(c.label)?.[1]; if (!next || c.id.startsWith('metric:')) continue;
+          const again = await engine.ask(next);
+          const back = again.status === 'ambiguous' && again.clarifications?.some((x) => x.mention === a.clarifications![0]!.mention && x.question.includes('more than one way'));
+          const figure = again.status === 'ok' && q.readings.some((f) => f !== null && sameFigure(figureOf(again), f));
+          suggested.asked++; if (figure) suggested.answered++;
+          if (back || (again.status === 'ok' && !figure && !/by \S+$/.test(next))) broken.push(`suggested question of ${c.id} does not get its reading ${at}: "${next}" -> ${again.status} ${again.summary.slice(0, 120)}`);
+        }
+      }
+      source.close(); b.db.close(); fs.rmSync(b.file); fs.rmSync(b.ont);
+    }
+    gridReport('list words as names and values', g, broken, wrong);
+    process.stdout.write(`suggested questions asked: ${suggested.asked}, answered with a reading's figure: ${suggested.answered}\n`);
+    if (process.env['INVARIANT_DUMP_LISTS']) fs.writeFileSync(process.env['INVARIANT_DUMP_LISTS'], JSON.stringify(dump));
+    expect(broken.slice(0, 20)).toEqual([]);
+    expect(wrong.slice(0, 20), `${wrong.length} wrong "ok" answers`).toEqual([]);
+  }, 250_000);
+});
+
+/** the questions a validation pass found wrong, on small fixed databases; `null` = no figure can be right (two readings, or none); `answer` = the figure must be given */
+interface Fixed { db: string; q: string; where: string | null; agg?: string; by?: string; answer?: boolean }
+async function buildFixed(name: string): Promise<{ file: string; ont: string; db: Db; from: string }> {
+  const { DatabaseSync } = await loadSqlite() as unknown as { DatabaseSync: new (p: string, o?: { readOnly?: boolean }) => Db };
+  const file = path.join(dir, `fx-${name}.sqlite`); const w = new DatabaseSync(file);
+  const values = { values: { sample: true } };
+  const text = (entity: string, column: string, synonyms: string[] = [column.replace(/_/g, ' ')]): [string, unknown] => [`${entity}.${column}`, { entity, column, type: 'string', synonyms, ...values }];
+  const entity = (table: string, one: string): unknown => ({ table, primaryKey: 'id', synonyms: [one, `${one}s`] });
+  const count = (base: string): unknown => ({ label: `number of ${base}s`, base, agg: 'count', synonyms: [`${base}s`, `number of ${base}s`, `${base} count`] });
+  const insert = (table: string, rows: unknown[][]): void => { const p = w.prepare(`INSERT INTO ${table} VALUES (${rows[0]!.map(() => '?').join(',')})`); for (const x of rows) p.run(...x); };
+  const n = (len: number): number[] => Array.from({ length: len }, (_, k) => k + 1);
+  let o: Record<string, unknown>; let from = '';
+  w.exec('BEGIN');
+  if (name === 'both' || name === 'flag' || name === 'value') {
+    w.exec('CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT, status TEXT, done TEXT)');
+    insert('tasks', n(23).map((k) => [k, `T${k}`, name === 'flag' ? 'open' : ['done', 'open', 'open', 'done', 'held'][k % 5], name === 'value' ? 'x' : k % 3 === 0 ? 'yes' : 'no']));
+    o = { entities: { task: entity('tasks', 'task') }, joins: {}, dimensions: Object.fromEntries([text('task', 'title'), text('task', 'status'), ...(name === 'value' ? [] : [text('task', 'done')])]), metrics: { task_count: count('task') } }; from = 'FROM tasks';
+  } else if (name.startsWith('col-')) {
+    const word = name.slice(4);
+    w.exec(`CREATE TABLE parcels (id INTEGER PRIMARY KEY, code TEXT, "${word}" TEXT)`);
+    insert('parcels', n(16).map((k) => [k, [word, 'aa', 'bb'][k % 3], ['x', 'y'][k % 2]]));
+    o = { entities: { parcel: entity('parcels', 'parcel') }, joins: {}, dimensions: Object.fromEntries([text('parcel', 'code'), text('parcel', word)]), metrics: { parcel_count: count('parcel') } }; from = 'FROM parcels';
+  } else if (name === 'unit') {
+    w.exec('CREATE TABLE orders (id INTEGER PRIMARY KEY, status TEXT, show_date TEXT, made_in TEXT)');
+    insert('orders', n(30).map((k) => [k, ['made', 'show', 'list', 'need', 'open'][k % 5], '2026-12-01', ['US', 'IT'][k % 2]]));
+    o = { entities: { order: entity('orders', 'order') }, joins: {}, dimensions: Object.fromEntries([text('order', 'status'), text('order', 'made_in')]), metrics: { order_count: count('order') } }; from = 'FROM orders';
+  } else if (name === 'phrases') {
+    w.exec('CREATE TABLE tasks (id INTEGER PRIMARY KEY, status TEXT)');
+    const v = [...n(7).map(() => 'in progress'), ...n(5).map(() => 'on hold'), ...n(4).map(() => 'to do'), ...n(9).map(() => 'done'), ...n(3).map(() => 'all clear'), ...n(2).map(() => 'as is')];
+    insert('tasks', v.map((x, k) => [k + 1, x]));
+    o = { entities: { task: entity('tasks', 'task') }, joins: {}, dimensions: Object.fromEntries([text('task', 'status')]), metrics: { task_count: count('task') } }; from = 'FROM tasks';
+  } else if (name === 'events') {
+    w.exec('CREATE TABLE sites (id INTEGER PRIMARY KEY, title TEXT, status TEXT); CREATE TABLE events (id INTEGER PRIMARY KEY, site_id INTEGER, status TEXT, done TEXT, at TEXT)');
+    insert('sites', n(6).map((k) => [k, `S${k}`, ['live', 'live', 'shut', 'shut', 'live', null][k - 1]]));
+    insert('events', n(90).map((k) => [k, k % 11 === 0 ? null : 1 + (k % 6), ['done', 'open', 'held', null][k % 4], k % 3 === 0 ? 'yes' : 'no', ['2026-12-22', '2026-12-18', '2026-11-05'][k % 3]]));
+    o = { entities: { site: entity('sites', 'site'), event: entity('events', 'event') }, joins: { event_to_site: { from: 'event', to: 'site', on: [{ left: 'site_id', right: 'id' }], cardinality: 'many_to_one' } },
+      dimensions: { ...Object.fromEntries([text('site', 'title'), text('site', 'status'), text('event', 'status'), text('event', 'done')]), 'event.at': { entity: 'event', column: 'at', type: 'date', synonyms: ['at'] } },
+      metrics: { site_count: count('site'), event_count: { ...(count('event') as object), time: 'event.at' } } };
+    from = 'FROM events e LEFT JOIN sites s ON s.id = e.site_id';
+  } else if (name === 'shop') {
+    w.exec('CREATE TABLE customers (id INTEGER PRIMARY KEY, segment TEXT); CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, status TEXT, country TEXT, priority TEXT, amount INTEGER, created_at TEXT)');
+    insert('customers', ['IT', 'HR', 'new', 'old', 'HR'].map((x, k) => [k + 1, x]));
+    insert('orders', n(120).map((k) => [k, k % 9 === 0 ? null : 1 + (k % 5), ['done', 'open', 'new', 'made', 'to do', 'held', null][k % 7], ['IN', 'US', 'DE', ''][k % 4], ['now', 'later', 'all'][k % 3], 10 + (k % 8), ['2026-12-22', '2026-12-21', '2026-12-05', '2026-11-15'][k % 5 % 4]]));
+    o = { entities: { customer: entity('customers', 'customer'), order: entity('orders', 'order') }, joins: { order_to_customer: { from: 'order', to: 'customer', on: [{ left: 'customer_id', right: 'id' }], cardinality: 'many_to_one' } },
+      dimensions: { ...Object.fromEntries([text('customer', 'segment'), text('order', 'status'), text('order', 'country'), text('order', 'priority')]), 'order.amount': { entity: 'order', column: 'amount', type: 'number', synonyms: ['amount'] }, 'order.created_at': { entity: 'order', column: 'created_at', type: 'date', synonyms: ['created at'] } },
+      metrics: { customer_count: count('customer'), order_count: { ...(count('order') as object), time: 'order.created_at' }, amount_total: { base: 'order', agg: 'sum', expr: 'order.amount', synonyms: ['total amount', 'amount of orders'], time: 'order.created_at' } } };
+    from = 'FROM orders o LEFT JOIN customers c ON c.id = o.customer_id';
+  } else {
+    w.exec('CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT); CREATE TABLE documents (id INTEGER PRIMARY KEY, department_id INTEGER, status TEXT, approved_on TEXT)');
+    insert('departments', ['Sales', 'Finance', 'Quality'].map((x, k) => [k + 1, x]));
+    insert('documents', n(40).map((k) => [k, k % 7 === 0 ? null : 1 + (k % 3), ['draft', 'in force'][k % 2], ['2026-12-15', '2026-12-16', '2026-11-02', null][k % 4]]));
+    o = { entities: { department: entity('departments', 'department'), document: entity('documents', 'document') }, joins: { document_to_department: { from: 'document', to: 'department', on: [{ left: 'department_id', right: 'id' }], cardinality: 'many_to_one' } },
+      dimensions: { 'department.name': { entity: 'department', column: 'name', type: 'string', synonyms: ['department'], ...values }, ...Object.fromEntries([text('document', 'status')]), 'document.approved_on': { entity: 'document', column: 'approved_on', type: 'date', synonyms: ['approved on'] } },
+      metrics: { department_count: count('department'), document_count: { ...(count('document') as object), time: 'document.approved_on' } } };
+    from = 'FROM documents x LEFT JOIN departments p ON p.id = x.department_id';
+  }
+  w.exec('COMMIT'); w.close();
+  const ont = path.join(dir, `fx-${name}.json`); fs.writeFileSync(ont, JSON.stringify({ version: 1, name: `${name} (invented)`, ...o }));
+  return { file, ont, db: new DatabaseSync(file, { readOnly: true }), from };
+}
+
+function fixedQuestions(): Fixed[] {
+  const out: Fixed[] = [];
+  const add = (db: string, q: string, where: string | null, more: Partial<Fixed> = {}): void => { out.push({ db, q, where, ...more }); };
+  // a status value 'done' AND a yes/no column named done
+  for (const q of ['how many done tasks', 'how many tasks done', 'how many tasks are done', 'how many tasks that are done', 'how many tasks were done', 'how many tasks have been done', 'how many tasks not done']) add('both', q, null);
+  add('both', 'how many tasks with status done', "status = 'done'", { answer: true }); add('both', 'how many tasks', '1=1', { answer: true });
+  // only the yes/no column
+  for (const q of ['how many done tasks', 'how many tasks done', 'how many tasks are done', 'how many tasks that are done', 'how many tasks were done', 'how many tasks have been done']) add('flag', q, "done = 'yes'", { answer: true });
+  add('flag', 'how many tasks not done', "done = 'no'", { answer: true }); add('flag', 'how many done tasks by title', "done = 'yes'", { by: 'title' }); add('flag', 'how many tasks', '1=1', { answer: true });
+  // only the value
+  for (const q of ['how many done tasks', 'how many tasks done', 'how many tasks are done', 'how many tasks that are done', 'how many tasks were done', 'how many tasks have been done', 'how many tasks with status done']) add('value', q, "status = 'done'", { answer: true });
+  add('value', 'how many tasks not done', "status IS NULL OR status <> 'done'", { answer: true });
+  // a column NAMED by a list word that is a value of another column
+  for (const w of ['as', 'made', 'need', 'now', 'so', 'us', 'will', 'it', 'all', 'show']) {
+    for (const q of [`how many ${w} parcels`, `how many parcels that are ${w}`, `how many parcels were ${w}`]) add(`col-${w}`, q, null);
+    add(`col-${w}`, `how many parcels with code ${w}`, `code = '${w}'`, { answer: true }); add(`col-${w}`, 'how many parcels', '1=1', { answer: true });
+  }
+  // a unit-like suffix is no part of a text column's name
+  add('unit', 'how many made orders', "status = 'made'", { answer: true }); add('unit', 'how many orders that are made', "status = 'made'", { answer: true }); add('unit', 'how many need orders', "status = 'need'", { answer: true });
+  // several words are one value, before the noun as after it
+  for (const v of ['in progress', 'on hold', 'to do', 'all clear', 'as is']) {
+    add('phrases', `how many ${v} tasks`, `status = '${v}'`, { answer: true }); add('phrases', `how many tasks ${v}`, `status = '${v}'`, { answer: true }); add('phrases', `how many tasks with status ${v}`, `status = '${v}'`, { answer: true });
+    add('phrases', `number of ${v} tasks`, `status = '${v}'`, { answer: true }); add('phrases', `how many tasks not ${v}`, `status <> '${v}'`, { answer: true });
+  }
+  add('phrases', 'how many in progress and on hold tasks', "status IN ('in progress','on hold')"); add('phrases', 'how many to do or done tasks', "status IN ('to do','done')");
+  // a flag and a value of the same name on the counted table, and on a table the question does not count
+  for (const q of ['how many done events', 'how many events done', 'how many events that are done', 'how many events were done', 'how many events not done', 'how many done events today', 'how many done events in the last 7 days']) add('events', q, null);
+  for (const q of ['how many done sites', 'how many sites with status done', 'how many sites that are done', 'how many sites done', 'how many sites are done', 'how many sites were done', 'how many sites have been done', 'how many sites not done', 'how many sites without status done',
+    'how many sites with no status done', 'show me the done sites', 'how many done sites are there', 'number of done sites', 'how many done sites today', 'how many done sites by status', 'how many done live sites', 'how many live sites done']) add('events', q, null);
+  add('events', 'how many events with status done', "e.status = 'done'", { answer: true }); add('events', 'how many events', '1=1', { answer: true });
+  // codes before time phrases; multi-word values; the sentence's own words
+  const IN = "o.country = 'IN'"; const today = "o.created_at = '2026-12-22'"; const nov = "o.created_at BETWEEN '2026-11-01' AND '2026-11-30'"; const week = "o.created_at BETWEEN '2026-12-16' AND '2026-12-22'"; const dec = "o.created_at BETWEEN '2026-12-01' AND '2026-12-31'";
+  for (const p of ['from', 'in', 'for']) { add('shop', `how many orders ${p} IN last month`, `${IN} AND ${nov}`, { answer: true }); add('shop', `how many orders ${p} IN today`, `${IN} AND ${today}`, { answer: true }); }
+  add('shop', 'how many orders in IN this month', `${IN} AND ${dec}`, { answer: true }); add('shop', 'how many orders in IN in the last 7 days', `${IN} AND ${week}`, { answer: true }); add('shop', 'how many orders in IN yesterday', `${IN} AND o.created_at = '2026-12-21'`, { answer: true });
+  add('shop', 'how many orders with country IN last month', `${IN} AND ${nov}`, { answer: true }); add('shop', 'total amount in IN last month', `${IN} AND ${nov}`, { agg: 'sum(o.amount)', answer: true });
+  const todo = "o.status = 'to do'";
+  for (const q of ['how many to do orders', 'how many orders to do', 'how many orders that are to do', 'how many orders with status to do', 'number of to do orders', 'count of to do orders']) add('shop', q, todo, { answer: true });
+  add('shop', 'how many orders not to do', "o.status IS NULL OR o.status <> 'to do'"); add('shop', 'how many to do orders yesterday', `${todo} AND o.created_at = '2026-12-21'`, { answer: true }); add('shop', 'how many to do orders this month', `${todo} AND ${dec}`, { answer: true });
+  add('shop', 'how many to do orders by country', todo, { by: 'o.country', answer: true }); add('shop', 'total amount of to do orders', todo, { agg: 'sum(o.amount)', answer: true }); add('shop', 'how many to do orders in US', `${todo} AND o.country = 'US'`, { answer: true });
+  for (const q of ['how many orders all in all', 'how many orders not done now', 'how many orders have we made', 'how many done orders now']) add('shop', q, null);
+  add('shop', 'how many HR customers orders', "c.segment = 'HR'"); add('shop', 'how many old customers orders', "c.segment = 'old'"); add('shop', 'can you tell me how many orders we got', '1=1', { answer: true });
+  add('shop', 'how many orders do we have', '1=1', { answer: true }); add('shop', 'how many orders', '1=1', { answer: true });
+  // plain questions that were refused
+  add('documents', 'how many documents except those in Sales', "p.name IS NULL OR p.name <> 'Sales'", { answer: true }); add('documents', 'how many documents got approved last week', "x.approved_on BETWEEN '2026-12-14' AND '2026-12-20'", { answer: true });
+  return out;
+}
+
+describe.runIf(sqlite)('the questions a validation pass found wrong', () => {
+  it('each is answered with its figure, asked back, or refused; the clear ones are answered', async () => {
+    const g: Grid = new Map(); const broken: string[] = []; const wrong: string[] = []; const silent: string[] = [];
+    const questions = fixedQuestions();
+    for (const name of [...new Set(questions.map((x) => x.db))]) {
+      const b = await buildFixed(name);
+      const source = await SqliteSource.open(b.file); const engine = new OntologyEngine({ ontology: loadOntology(b.ont), source, now: new Date('2026-12-22T20:00:00Z'), timezone: 'UTC' } as EngineOptions);
+      for (const f of questions.filter((x) => x.db === name)) {
+        const agg = f.agg ?? 'count(*)';
+        const truth: Figure | null = f.where === null ? null : f.by ? (b.db.prepare(`SELECT ${f.by} AS l, ${agg} AS n ${b.from} WHERE ${f.where} GROUP BY ${f.by}`).all() as Array<{ l: unknown; n: number }>).map((x) => [x.l, x.n]) : Number((b.db.prepare(`SELECT ${agg} AS n ${b.from} WHERE ${f.where}`).all()[0] as { n: number }).n);
+        const at = `[${name}] "${f.q}"`;
+        let a: Answer;
+        try { a = await engine.ask(f.q); } catch (e) { broken.push(`throw ${at}: ${(e as Error).message}`); mark(g, `f-${name.replace(/^col-.*/, 'column')}`, 'refused'); continue; }
+        const verdict = verdictOf(a, [truth]); mark(g, `f-${name.replace(/^col-.*/, 'column')}`, verdict);
+        if (verdict === 'wrong') wrong.push(`${at} -> ${JSON.stringify(figureOf(a)).slice(0, 80)} truth ${JSON.stringify(truth).slice(0, 80)} | ${a.interpretation.join(' ; ').slice(0, 150)}`);
+        if (f.answer && verdict !== 'right') silent.push(`${at} -> ${a.status}/${a.reason ?? ''} ${a.summary.slice(0, 140)}`);
+      }
+      source.close(); b.db.close();
+    }
+    gridReport('validation-pass questions', g, broken, wrong);
+    if (process.env['INVARIANT_SHOW']) process.stdout.write('NOT ANSWERED\n' + silent.join('\n') + '\n');
+    expect(broken).toEqual([]);
+    expect(wrong, `${wrong.length} wrong "ok" answers`).toEqual([]);
+    expect(silent, `${silent.length} clear questions not answered`).toEqual([]);
+  }, 200_000);
+});
+
+// ───────────── 0.2.6: choices, suggested questions, capital codes, and the words one phrase can mean two things with ─────────────
+const CODE_LIST = ['AT', 'IN', 'ON', 'TO', 'OF', 'AS', 'IS', 'DO', 'BE', 'AM', 'NO', 'OR', 'BY', 'US', 'IT', 'DE', 'FR'];
+/** statuses that are also a column's name, a definition's label, or start with a negation */
+const STATES = ['open', 'held', 'new', 'done', 'to do', 'not done', 'no show', 'non conforming', 'on hold', 'made'];
+async function buildReadings(seed: number): Promise<{ file: string; ont: string; db: Db }> {
+  const r = rng(seed); const pick = <T>(xs: T[]): T => xs[Math.floor(r() * xs.length)]!;
+  const { DatabaseSync } = await loadSqlite() as unknown as { DatabaseSync: new (p: string, o?: { readOnly?: boolean }) => Db };
+  const file = path.join(dir, `r${seed}.sqlite`); const w = new DatabaseSync(file);
+  w.exec('CREATE TABLE orders (id INTEGER PRIMARY KEY, status TEXT, country TEXT, done TEXT, to_do TEXT, on_hold TEXT, stage TEXT)');
+  const ins = w.prepare('INSERT INTO orders VALUES (?,?,?,?,?,?,?)'); const yn = (p: number): string => (r() < p ? 'yes' : 'no');
+  w.exec('BEGIN');
+  for (let i = 1; i <= 400; i++) ins.run(i, i <= STATES.length ? STATES[i - 1]! : pick(STATES), i <= CODE_LIST.length ? CODE_LIST[i - 1]! : r() < 0.08 ? null : pick(CODE_LIST), yn(0.35), yn(0.2), yn(0.3), pick(['cut', 'weld', 'ship']));
+  w.exec('COMMIT'); w.close();
+  const col = (column: string) => ({ entity: 'order', column, type: 'string', synonyms: [column.replace(/_/g, ' ')], values: { sample: true } });
+  const ont = path.join(dir, `r${seed}.json`);
+  fs.writeFileSync(ont, JSON.stringify({ version: 1, name: 'readings (invented)', entities: { order: { table: 'orders', primaryKey: 'id', synonyms: ['order', 'orders'] } }, joins: {},
+    dimensions: Object.fromEntries(['status', 'country', 'done', 'to_do', 'on_hold', 'stage'].map((c) => [`order.${c}`, col(c)])),
+    metrics: { order_count: { label: 'number of orders', base: 'order', agg: 'count', synonyms: ['orders', 'number of orders'] },
+      made_count: { label: 'made jobs', base: 'order', agg: 'count', synonyms: ['made'], where: [{ dimension: 'order.stage', op: 'eq', value: 'weld' }] } } }));
+  return { file, ont, db: new DatabaseSync(file, { readOnly: true }) };
+}
+/** what a reading id means as SQL; `negated` = a negation stands before the word */
+function readingSql(id: string, negated: boolean): string {
+  if (id === 'grammar') return '1=1';
+  if (id.startsWith('metric:') || id === 'made_count') return "stage = 'weld'";
+  if (id === 'order_count') return "status = 'made'";   // (the metric was chosen; "made" then has one reading left, the status)
+  const m = /^(not:)?order\.([a-z_]+)=(.*)$/.exec(id); if (!m) return '0=1';
+  const column = m[2]!; const v = m[3]!; const no = !!m[1] || negated;
+  if ((v === 'yes' || v === 'no') && column !== 'status') return `${column} = '${no ? (v === 'yes' ? 'no' : 'yes') : v}'`;
+  return no ? `NOT coalesce(${column} = '${v}', 0)` : `${column} = '${v}'`;
+}
+interface R { template: string; q: string; /** the conditions a direct figure may answer (none: it must not answer directly) */ direct: string[]; /** the words that may be asked back: whether a negation stands before them */ parts?: Record<string, boolean>; /** the other conditions */ rest?: string }
+function readingQuestions(seed: number): R[] {
+  const r = rng(seed * 7); const out: R[] = []; const pickSome = <T>(xs: T[], n: number): T[] => [...xs].sort(() => r() - 0.5).slice(0, n);
+  const add = (template: string, q: string, direct: string[], parts: Record<string, boolean> = {}, rest = '1=1'): void => { out.push({ template, q, direct, parts, rest }); };
+  for (const cc of pickSome(CODE_LIST, 7)) {
+    const c = `country = '${cc}'`; const lc = cc.toLowerCase(); void lc;
+    add('r-code-after', `how many open ${cc} orders`, [`${c} AND status = 'open'`], {}, c);
+    add('r-code-after', `how many held ${cc} orders`, [`${c} AND status = 'held'`], {}, c);
+    add('r-code-before', `how many ${cc} orders that are held`, [`${c} AND status = 'held'`], {}, c);
+    add('r-code-alone', `how many ${cc} orders`, [c], {}, c);
+    add('r-code-cue', `how many open orders with country ${cc}`, [`${c} AND status = 'open'`], {}, `${c} AND status = 'open'`);
+    add('r-code-flag', `how many done ${cc} orders`, [], { done: false }, c);
+    add('r-code-end', `how many held orders in ${cc}`, [`${c} AND status = 'held'`], {}, c);
+  }
+  // a value of one column and the name of a yes/no column
+  for (const q of ['how many done orders', 'how many orders done', 'how many orders that are done']) add('r-flag-value', q, [], { done: false });
+  add('r-flag-value', 'how many orders not done', [], { done: true, 'not done': false });
+  add('r-flag-value', 'how many held done orders', [], { done: false }, "status = 'held'");
+  add('r-flag-value', 'how many weld done orders', [], { done: false }, "stage = 'weld'");
+  add('r-flag-value', 'how many orders with status done', ["status = 'done'"]);
+  add('r-flag-value', 'how many orders with done yes', ["done = 'yes'"]);
+  // a yes/no column named like a value of several words
+  for (const [v, column] of [['to do', 'to_do'], ['on hold', 'on_hold']] as const) {
+    add('r-multi-name', `how many ${v} orders`, [], { [v]: false }); add('r-multi-name', `how many orders ${v}`, [], { [v]: false });
+    add('r-multi-name', `how many orders not ${v}`, [], { [v]: true });
+    add('r-multi-name', `how many orders with status ${v}`, [`status = '${v}'`]);
+    add('r-multi-name', `how many orders with ${column.replace('_', ' ')} yes`, [`${column} = 'yes'`]);
+  }
+  // a definition whose label holds a value of another column
+  for (const q of ['how many made orders', 'how many orders made']) add('r-definition', q, [], { made: false });
+  add('r-definition', 'how many orders with status made', ["status = 'made'"]);
+  add('r-definition', 'how many orders with status made and done yes', ["status = 'made' AND done = 'yes'"]);
+  // values that start with a negation
+  for (const v of ['not done', 'no show', 'non conforming']) {
+    add('r-negative-value', `how many ${v} orders`, v === 'not done' ? [] : [`status = '${v}'`], { [v]: false });
+    add('r-negative-value', `how many orders ${v}`, v === 'not done' ? [] : [`status = '${v}'`], { [v]: false });
+    add('r-negative-value', `how many orders with status ${v}`, [`status = '${v}'`]);
+    add('r-negative-value', `how many orders without status ${v}`, [`NOT coalesce(status = '${v}', 0)`]);
+  }
+  // ordinary questions
+  for (const q of ['how many orders', 'orders in total', 'show me all orders', 'how many orders do we have', 'please give me the number of orders', 'can you tell me how many orders we got', 'how many orders are there']) add('r-plain', q, ['1=1']);
+  add('r-plain', 'how many open orders', ["status = 'open'"]); add('r-plain', 'how many open orders by country', []);
+  return out;
+}
+
+describe.runIf(sqlite)('invariants over choices and suggested questions', () => {
+  it('every choice and every suggested question gets its own reading or no figure', async () => {
+    const g: Grid = new Map(); const broken: string[] = []; const wrong: string[] = [];
+    const tally = { choices: 0, right: 0, ambiguous: 0, refused: 0, mismatch: 0, asks: 0, asked: 0 };
+    for (const seed of SEEDS.slice(0, 4)) {
+      const b = await buildReadings(seed);
+      const source = await SqliteSource.open(b.file); const engine = new OntologyEngine({ ontology: loadOntology(b.ont), source, now: new Date('2026-12-22T20:00:00Z'), timezone: 'UTC' } as EngineOptions);
+      const num = (where: string): number => Number((b.db.prepare(`SELECT count(*) AS n FROM orders WHERE ${where}`).all()[0] as { n: number }).n);
+      for (const q of readingQuestions(seed)) {
+        const at = `seed ${seed} [${q.template}] "${q.q}"`;
+        const a = await engine.ask(q.q);
+        const direct = q.q.endsWith('by country') ? null : q.direct.map(num);
+        const verdict = direct === null ? (a.status === 'ok' ? 'right' : a.status === 'ambiguous' ? 'ambiguous' : 'refused') : verdictOf(a, direct);
+        mark(g, q.template, verdict);
+        if (verdict === 'wrong') wrong.push(`${at} -> ${JSON.stringify(figureOf(a))} direct ${JSON.stringify(direct)} | ${a.interpretation.join(' ; ').slice(0, 150)}`);
+        // every choice of every ask-back
+        const walk = async (x: Answer, choices: Record<string, string>, where: string[], depth: number): Promise<void> => {
+          if (x.status !== 'ambiguous' || depth > 2) return;
+          const c = x.clarifications![0]!; const negated = q.parts?.[c.mention] ?? false;
+          for (const i of c.interpretations) {
+            const next = { ...choices, [c.mention]: i.id }; const conds = [...where, readingSql(i.id, negated)];
+            const truth = num(conds.map((w) => `(${w})`).join(' AND '));
+            const got = await engine.ask(q.q, { choices: next }); tally.choices++;
+            if (got.status === 'ok') { if (got.rows.length && sameFigure(figureOf(got), truth)) tally.right++; else wrong.push(`${at} choices ${JSON.stringify(next)} -> ${JSON.stringify(figureOf(got))} truth ${truth} | ${got.interpretation.join(' ; ').slice(0, 150)}`); }
+            else if (got.status === 'ambiguous') { tally.ambiguous++; if (got.clarifications![0]!.mention in next) broken.push(`choice ${i.id} is asked again ${at}`); else await walk(got, next, conds, depth + 1); }
+            else if (got.reason === 'internal_mismatch') { tally.mismatch++; if (process.env['INVARIANT_SHOW']) process.stdout.write(`mismatch ${at} ${JSON.stringify(next)}: ${got.summary.slice(0, 200)}\n`); } else { tally.refused++; if (process.env['INVARIANT_SHOW']) process.stdout.write(`refused choice ${at} ${JSON.stringify(next)}: ${got.summary.slice(0, 160)}\n`); }
+            // the question offered for this reading (one word asked back only: it is then the whole reading)
+            const ask = /; ask: (.+)$/.exec(i.label)?.[1];
+            if (ask && x.clarifications!.length === 1 && depth === 0) {
+              tally.asks++; const again = await engine.ask(ask);
+              const want = num(conds.map((w) => `(${w})`).join(' AND '));
+              if (again.status === 'ok' && /\bby \S+$/.test(ask)) tally.asked++;
+              else if (again.status === 'ok' && sameFigure(figureOf(again), want)) tally.asked++;
+              else broken.push(`suggested question of ${i.id} does not get its reading ${at}: "${ask}" -> ${again.status} ${JSON.stringify(figureOf(again))} truth ${want}`);
+            }
+          }
+        };
+        await walk(a, {}, [q.rest ?? '1=1'], 0);
+      }
+      source.close(); b.db.close(); fs.rmSync(b.file); fs.rmSync(b.ont);
+    }
+    gridReport('choices and suggested questions', g, broken, wrong);
+    process.stdout.write(`choices: ${tally.choices} given, ${tally.right} right, ${tally.ambiguous} asked further, ${tally.mismatch} internal_mismatch, ${tally.refused} refused; suggested questions: ${tally.asks} offered, ${tally.asked} get their reading\n`);
+    if (process.env['INVARIANT_SHOW']) process.stdout.write([...wrong.slice(0, 40), ...broken.slice(0, 40)].join('\n') + '\n');
+    expect(broken.slice(0, 20)).toEqual([]);
+    expect(wrong.slice(0, 20), `${wrong.length} wrong figures`).toEqual([]);
+  }, 250_000);
+});
+
+// ───────────── 0.2.6: the second validation pass before release, every wrong row as a fixed list (invented fixtures) ─────────────
+/** `where` = the SQL of the only figure that may come back (null: no figure); `choose` = the word and the reading picked; `answer` = the figure must be given */
+type Row6 = [db: string, q: string, where: string | null, choose?: [string, string] | null, answer?: boolean];
+const PASS2: Row6[] = [
+  ['flagno', 'how many done AT orders', "done = 'yes' AND country = 'AT'", null, true],
+  ['vals', 'how many done tasks', "done = 'yes'", ['done', 'task.done=yes'], true],
+  ['vals', 'how many tasks that are done', "status = 'done'", ['done', 'task.status=done'], true],
+  ['vals', 'how many open tasks', 'open = 1', ['open', 'task.open=yes'], true],
+  ['vals', 'how many tasks that are open', "status = 'open'", ['open', 'task.status=open'], true],
+  ['vals', 'how many tasks not open', "NOT coalesce(status = 'open', 0)", ['open', 'task.status=open'], true],
+  ['vals', 'how many done open tasks', null, ['done', 'task.done=yes']],
+  ['vals', 'how many done high priority tasks', "done = 'yes' AND priority = 'high'", ['done', 'task.done=yes'], true],
+  ['vals', 'how many tasks with open flag yes', null, ['open', 'task.status=open']],
+  ['vals', 'how many tasks that are not on hold or done', null, ['done', 'task.done=yes']],
+  ['vals', 'how many in progress and done tasks', "status = 'in progress' AND done = 'yes'", ['done', 'task.done=yes']],
+  ['mcols', 'how many to do tasks', null], ['mcols', 'how many tasks to do', null],
+  ['mcols', 'how many tasks with status to do', "status = 'to do'", null, true],
+  ['newopen', 'how many tickets that are open', "status = 'open'", ['open', 'ticket.status=open'], true],
+  ['newopen', 'how many tickets that are open', "kind = 'open'", ['open', 'ticket.kind=open'], true],
+  ['newopen', 'how many tickets not open', "NOT coalesce(status = 'open', 0)", ['open', 'ticket.status=open'], true],
+  ['newopen', 'how many tickets not open', "NOT coalesce(kind = 'open', 0)", ['open', 'ticket.kind=open'], true],
+  ['syn', 'how many done jobs', "completed = 'yes'", ['done', 'job.completed=yes'], true],
+  ['syn', 'how many jobs that are done', "status = 'done'", ['done', 'job.status=done'], true],
+  ['syn', 'how many jobs done', "completed = 'yes'", ['done', 'job.completed=yes'], true],
+  ['syn', 'how many jobs are done', "completed = 'yes'", ['done', 'job.completed=yes'], true],
+  ['syn', 'how many jobs were done', "completed = 'yes'", ['done', 'job.completed=yes'], true],
+  ['syn', 'how many jobs not done', "NOT coalesce(status = 'done', 0)", ['done', 'job.status=done'], true],
+  ['syn', 'how many made jobs', "completed = 'yes'", ['made', 'job.completed=yes'], true],
+  ['syn', 'how many jobs made', "completed = 'yes'", ['made', 'job.completed=yes'], true],
+  ['syn', 'how many cut jobs done', "completed = 'yes' AND stage = 'cut'", ['done', 'job.completed=yes'], true],
+  ['defs', 'how many made jobs', "status = 'made'", ['made', 'job.status=made']],
+  ['defs', 'how many jobs made', "status = 'made'", ['made', 'job.status=made']],
+  ['defs', 'how many jobs we made', "status = 'made'", ['made', 'job.status=made']],
+  // the definition whose label holds the word
+  ['defs', 'how many jobs with status made', "status = 'made'", null, true], ['defs', 'how many made jobs', "stage = 'weld'", null, true], ['defs', 'how many made jobs', "stage = 'weld'", ['made', 'metric:made_count'], true],
+  // capital codes that are also small words, after another condition
+  ...['AT', 'IN', 'ON', 'TO', 'OF', 'AS', 'IS', 'DO', 'BE', 'AM'].flatMap((cc): Row6[] => ['open', 'held'].map((s): Row6 => ['codes', `how many ${s} ${cc} orders`, `status = '${s}' AND country = '${cc}'`, null, true])),
+  // a value that starts with a negation is not taken without asking
+  ['vals', 'how many tasks not done', null],
+];
+const TABLE6: Record<string, string> = { flagno: 'orders', vals: 'tasks', mcols: 'tasks', newopen: 'tickets', syn: 'jobs', defs: 'jobs', codes: 'orders' };
+async function buildPass2(name: string): Promise<{ file: string; ont: string; db: Db }> {
+  const { DatabaseSync } = await loadSqlite() as unknown as { DatabaseSync: new (p: string, o?: { readOnly?: boolean }) => Db };
+  const file = path.join(dir, `p2-${name}.sqlite`); const w = new DatabaseSync(file); const table = TABLE6[name]!; const one = table.replace(/s$/, '');
+  const yn = (b: boolean): string => (b ? 'yes' : 'no'); const n = (len: number): number[] => Array.from({ length: len }, (_, k) => k + 1); const at = <T>(xs: T[], i: number): T => xs[i % xs.length]!;
+  let columns: string[]; let rows: unknown[][];
+  if (name === 'flagno') { columns = ['status', 'country', 'done']; rows = n(91).map((i) => [at(['open', 'held', 'new'], i), at(['NO', 'DE', 'US', 'IT', 'NO', 'DE', 'AT'], i), yn(i % 5 < 2)]); }
+  else if (name === 'vals') { columns = ['status', 'priority', 'done', 'open'];
+    const states = ([['done', 9], ['not done', 7], ['open', 6], ['new', 5], ['to do', 4], ['in progress', 11], ['on hold', 3], ['no show', 8], ['now', 2], ['all', 13], ['total', 12], ['made', 10], ['held', 14]] as Array<[string, number]>).flatMap(([v, k]) => Array<string>(k).fill(v));
+    rows = states.map((v, i) => [v, at(['high', 'low', 'now', 'new'], i), yn(i % 3 === 0), i % 4 === 1 ? 1 : 0]); }
+  else if (name === 'mcols') { columns = ['status', 'to_do', 'not_done', 'all_clear', 'on_hold']; rows = n(74).map((i) => [at(['to do', 'on hold', 'done', 'open', 'all clear'], i), yn(i % 7 === 0), yn(i % 6 === 0), yn(i % 4 === 0), yn(i % 9 === 0)]); }
+  else if (name === 'newopen') { columns = ['status', 'kind', 'new', 'open']; rows = n(67).map((i) => [at(['new', 'open', 'held', 'closed'], i), at(['bug', 'new', 'open'], i), ['xx', 'yy', 'bug'][i % 5 ? i % 3 : 0], yn(i % 7 === 0)]); }
+  else if (name === 'syn') { columns = ['status', 'stage', 'completed']; rows = n(57).map((i) => [at(['done', 'open', 'held', 'made'], i), at(['cut', 'weld', 'held'], i), yn([1, 2, 3].includes(i % 5) && i % 2 === 1)]); }
+  else if (name === 'defs') { columns = ['status', 'stage']; rows = n(83).map((i) => [at(['done', 'open', 'now', 'held', 'made'], i), i % 11 ? at(['ship', 'cut', 'weld', 'cut'], i) : 'ship']); }
+  else { columns = ['status', 'country']; rows = [];
+    ['AT', 'IN', 'ON', 'TO', 'BY', 'OF', 'AS', 'IS', 'IT', 'US', 'ME', 'NO', 'OR', 'AN', 'SO', 'DO', 'BE', 'AM', 'WE', 'DE'].forEach((cc, i) => { for (let k = 0; k < 2 + (i % 5); k++) rows.push([at(['open', 'held', 'new'], i + k), cc]); });
+    for (let k = 0; k < 30; k++) rows.push([at(['open', 'held', 'new'], k), 'FR']); }
+  w.exec(`CREATE TABLE ${table} (id INTEGER PRIMARY KEY, ${columns.map((c) => `"${c}" ${name === 'vals' && c === 'open' ? 'INTEGER' : 'TEXT'}`).join(', ')})`);
+  const put = w.prepare(`INSERT INTO ${table} VALUES (${['id', ...columns].map(() => '?').join(',')})`); w.exec('BEGIN'); rows.forEach((x, k) => put.run(k + 1, ...x)); w.exec('COMMIT'); w.close();
+  const synonyms: Record<string, string[]> = name === 'syn' ? { stage: ['stage', 'now'], completed: ['completed', 'done', 'made'] } : name === 'vals' ? { open: ['open', 'open flag'] } : {};
+  const dimensions = Object.fromEntries(columns.map((c) => [`${one}.${c}`, { entity: one, column: c, type: name === 'vals' && c === 'open' ? 'number' : 'string', synonyms: synonyms[c] ?? [c.replace(/_/g, ' ')], ...(name === 'vals' && c === 'open' ? {} : { values: { sample: true } }) }]));
+  const stage = (label: string, synonym: string, value: string): unknown => ({ label, base: 'job', agg: 'count', synonyms: [synonym], where: [{ dimension: 'job.stage', op: 'eq', value }] });
+  const metrics = { [`${one}_count`]: { label: `number of ${table}`, base: one, agg: 'count', synonyms: [`number of ${one}`, `${one} count`, `how many ${one}`] },
+    ...(name === 'defs' ? { done_count: stage('done', 'done', 'ship'), now_count: stage('now', 'now', 'cut'), made_count: stage('made jobs', 'made', 'weld') } : {}) };
+  const ont = path.join(dir, `p2-${name}.json`); fs.writeFileSync(ont, JSON.stringify({ version: 1, name: `${name} (invented)`, entities: { [one]: { table, primaryKey: 'id', synonyms: [one, table] } }, joins: {}, dimensions, metrics }));
+  return { file, ont, db: new DatabaseSync(file, { readOnly: true }) };
+}
+
+describe.runIf(sqlite)('the second validation pass before release', () => {
+  it('each question gets the figure of the reading asked for, or none', async () => {
+    const g: Grid = new Map(); const wrong: string[] = []; const silent: string[] = [];
+    for (const name of [...new Set(PASS2.map((x) => x[0]))]) {
+      const b = await buildPass2(name);
+      const source = await SqliteSource.open(b.file); const engine = new OntologyEngine({ ontology: loadOntology(b.ont), source, now: new Date('2026-12-22T20:00:00Z'), timezone: 'UTC' } as EngineOptions);
+      for (const [, q, where, choose, answer] of PASS2.filter((x) => x[0] === name)) {
+        const truth = where === null ? null : Number((b.db.prepare(`SELECT count(*) AS n FROM ${TABLE6[name]} WHERE ${where}`).all()[0] as { n: number }).n);
+        const a = await engine.ask(q, choose ? { choices: { [choose[0]]: choose[1] } } : {});
+        const at = `[${name}] "${q}"${choose ? ` + ${choose[1]}` : ''}`; const verdict = verdictOf(a, [truth]); mark(g, `p2-${name}`, verdict);
+        if (verdict === 'wrong') wrong.push(`${at} -> ${JSON.stringify(figureOf(a))} truth ${truth} | ${a.interpretation.join(' ; ').slice(0, 150)}`);
+        if (answer && verdict !== 'right') silent.push(`${at} -> ${a.status}/${a.reason ?? ''} ${a.summary.slice(0, 160)}`);
+      }
+      source.close(); b.db.close(); fs.rmSync(b.file); fs.rmSync(b.ont);
+    }
+    gridReport('second validation pass', g, [], wrong);
+    if (process.env['INVARIANT_SHOW']) process.stdout.write('NOT ANSWERED\n' + silent.join('\n') + '\n');
+    expect(wrong, `${wrong.length} wrong "ok" answers`).toEqual([]);
+    expect(silent, `${silent.length} clear questions not answered`).toEqual([]);
+  }, 200_000);
+});
+
+// ───────────── 0.2.6, third pass: lists after a negation, limiting words that are stored values, suggested questions (invented rows) ─────────────
+const EX = ['excluding', 'except', 'without', 'except for', 'other than'];
+const LIMITS = ['only', 'just', 'all', 'other', 'both'];
+const NOVEMBER = "o.created_at >= '2026-11-01' AND o.created_at < '2026-12-01'";
+async function buildNegated(seed: number): Promise<{ file: string; ont: string; db: Db }> {
+  const { DatabaseSync } = await loadSqlite() as unknown as { DatabaseSync: new (p: string, o?: { readOnly?: boolean }) => Db };
+  const file = path.join(dir, `neg-${seed}.sqlite`); const w = new DatabaseSync(file); const r = rng(seed * 131);
+  const pick = <T>(xs: T[]): T => xs[Math.floor(r() * xs.length)]!;
+  w.exec('CREATE TABLE customers (id INTEGER PRIMARY KEY, state TEXT)'); w.exec('CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, status TEXT, stage TEXT, depot TEXT, channel TEXT, priority TEXT, country TEXT, done TEXT, paid TEXT, amount INTEGER, qty INTEGER, created_at TEXT)');
+  w.exec('BEGIN');
+  for (let i = 1; i <= 40; i++) w.prepare('INSERT INTO customers VALUES (?,?)').run(i, pick(['OR', 'ME', 'IN', 'TX', 'CA']));
+  const put = w.prepare('INSERT INTO orders VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)');
+  for (let i = 1; i <= 800; i++) put.run(i, 1 + Math.floor(r() * 40), pick(['open', 'held', 'done', 'in progress', 'closed']), pick(['only', 'just', 'all', 'other', 'both', 'final', 'over']), pick(['north', 'south', 'east']), pick(['web', 'phone', 'walk in']), pick(['high', 'low', 'normal']),
+    pick(['AT', 'IN', 'NO', 'OR', 'IT', 'ME', 'US', 'DE']), pick(['yes', 'no']), pick(['yes', 'no', 'no']), 1 + Math.floor(r() * 300), 1 + Math.floor(r() * 8), `2026-${pick(['11', '12', '12'])}-${String(1 + Math.floor(r() * 22)).padStart(2, '0')}T15:00:00Z`);
+  w.exec('COMMIT'); w.close();
+  const col = (c: string): unknown => ({ entity: 'order', column: c, type: 'string', synonyms: [c], values: { sample: true } });
+  const dimensions = { ...Object.fromEntries(['status', 'stage', 'depot', 'channel', 'priority', 'country', 'done', 'paid'].map((c) => [`order.${c}`, col(c)])),
+    'order.amount': { entity: 'order', column: 'amount', type: 'number', synonyms: ['amount'] }, 'order.qty': { entity: 'order', column: 'qty', type: 'number', synonyms: ['qty'] },
+    'order.created_at': { entity: 'order', column: 'created_at', type: 'date', synonyms: ['created at'] }, 'customer.state': { entity: 'customer', column: 'state', type: 'string', synonyms: ['state'], values: { sample: true } } };
+  const ont = path.join(dir, `neg-${seed}.json`);
+  fs.writeFileSync(ont, JSON.stringify({ version: 1, name: 'orders (invented)', entities: { order: { table: 'orders', primaryKey: 'id', synonyms: ['order', 'orders'] }, customer: { table: 'customers', primaryKey: 'id', synonyms: ['customer', 'customers'] } },
+    joins: { 'order.customer': { from: 'order', to: 'customer', on: [{ left: 'customer_id', right: 'id' }] } }, dimensions, metrics: { order_count: { label: 'number of orders', base: 'order', agg: 'count', synonyms: ['orders', 'number of orders'], time: 'order.created_at' } } }));
+  return { file, ont, db: new DatabaseSync(file, { readOnly: true }) };
+}
+const FROM = 'FROM orders o LEFT JOIN customers c ON c.id = o.customer_id';
+const ITEM: Record<string, string> = { north: "o.depot='north'", south: "o.depot='south'", web: "o.channel='web'", high: "o.priority='high'", held: "o.status='held'", AT: "o.country='AT'", paid: "o.paid='yes'", final: "o.stage='final'" };
+const LISTS: string[][] = [['north', 'web'], ['high', 'web'], ['held', 'north'], ['paid', 'north'], ['web', 'paid'], ['north', 'south'], ['AT', 'web'], ['final', 'high'], ['high', 'web', 'north'], ['held', 'paid', 'web']];
+const neither = (xs: string[]): string => xs.map((x) => `NOT coalesce(${ITEM[x]},0)`).join(' AND ');
+const joinList = (xs: string[], c: string): string => (c === ',' ? xs.join(', ') : xs.length === 2 ? `${xs[0]} ${c} ${xs[1]}` : `${xs[0]}, ${xs[1]} ${c} ${xs[2]}`);
+/** a question and the SQL conditions of its ONE reading (`direct` empty = it has two, and no figure may come back unasked) */
+interface NQ { template: string; q: string; direct: string | null; by?: boolean; ids?: Record<string, string> }
+function negatedQuestions(seed: number): NQ[] {
+  const r = rng(seed * 7); const out: NQ[] = [];
+  const pick = <T>(xs: T[]): T => xs[Math.floor(r() * xs.length)]!;
+  for (const items of LISTS) for (const c of ['and', ',', 'or', 'nor']) {
+    const neg = pick(EX); const tail = pick(['', '', ' by depot', ' last month']);
+    const where = `${neither(items)}${tail === ' last month' ? ` AND ${NOVEMBER}` : ''}`;
+    out.push({ template: `${c === ',' ? 'comma' : c} list excluded`, q: `how many orders ${neg} ${joinList(items, c)}${tail}`, direct: where, ...(tail === ' by depot' ? { by: true } : {}) });
+  }
+  for (const items of LISTS) for (const c of ['and', ',', 'or', 'nor']) {
+    const neg = pick(['not', 'no']); const list = joinList(items, c);
+    const two = c === 'and' || c === ',';
+    out.push({ template: `plain ${neg} ${c === ',' ? 'comma' : c}`, q: `how many orders ${neg} ${list}`, direct: two ? null : neither(items),
+      ids: { 'scope:all': neither(items), 'scope:first': `${neither(items.slice(0, 1))} AND ${items.slice(1).map((x) => ITEM[x]).join(' AND ')}` } });
+  }
+  for (const items of LISTS) {
+    out.push({ template: 'negator repeated', q: `how many orders not ${items.join(' and not ')}`, direct: neither(items) });
+    out.push({ template: 'negator repeated', q: `how many orders that are not ${items.join(' and not ')}`, direct: neither(items) });
+  }
+  for (const [a, b] of [['AT', 'DE'], ['DE', 'AT'], ['AT', 'IT']]) out.push({ template: 'negator repeated', q: `how many orders not in ${a} and not in ${b}`, direct: `NOT coalesce(o.country='${a}',0) AND NOT coalesce(o.country='${b}',0)` });
+  return out;
+}
+
+describe.runIf(sqlite)('invariants over lists after a negation and limiting words', () => {
+  it('ok is the one reading; a choice keeps the negation; a suggested question is its reading', async () => {
+    const g: Grid = new Map(); const wrong: string[] = []; const broken: string[] = []; let asks = 0; let choicesRight = 0;
+    for (const seed of SEEDS.slice(0, 2)) {
+      const b = await buildNegated(seed);
+      const source = await SqliteSource.open(b.file); const engine = new OntologyEngine({ ontology: loadOntology(b.ont), source, now: new Date('2026-12-22T20:00:00Z'), timezone: 'UTC' } as EngineOptions);
+      const truth = (where: string, by?: boolean): Figure => (by
+        ? (b.db.prepare(`SELECT o.depot AS l, count(*) AS n ${FROM} WHERE ${where} GROUP BY 1`).all() as Array<{ l: unknown; n: number }>).map((x) => [x.l, Number(x.n)] as [unknown, number])
+        : Number((b.db.prepare(`SELECT count(*) AS n ${FROM} WHERE ${where}`).all()[0] as { n: number }).n));
+      /** every choice of an ask-back, and every question it suggests, gets its reading or no figure */
+      const walk = async (at: string, q: string, a: Answer, want: (mention: string, id: string) => string | undefined): Promise<void> => {
+        if (a.status !== 'ambiguous') return;
+        const c = a.clarifications![0]!;
+        for (const i of c.interpretations) {
+          const where = want(c.mention, i.id); if (where === undefined) continue;
+          const got = await engine.ask(q, { choices: { [c.mention]: i.id } });
+          if (got.status === 'ok') { if (sameFigure(figureOf(got), truth(where))) choicesRight++; else wrong.push(`${at} choice ${i.id} -> ${JSON.stringify(figureOf(got))} truth ${JSON.stringify(truth(where))}`); }
+          const ask = /; ask: (.+)$/.exec(i.label)?.[1];
+          if (ask) { asks++; const again = await engine.ask(ask); if (again.status !== 'ok' || !sameFigure(figureOf(again), truth(where))) broken.push(`${at}: the question suggested for ${i.id} "${ask}" -> ${again.status} ${JSON.stringify(figureOf(again))}, its reading is ${JSON.stringify(truth(where))}`); }
+        }
+      };
+      for (const q of negatedQuestions(seed)) {
+        const at = `seed ${seed} "${q.q}"`; const a = await engine.ask(q.q);
+        const verdict = verdictOf(a, [q.direct === null ? null : truth(q.direct, q.by)]); mark(g, q.template, verdict);
+        if (verdict === 'wrong') wrong.push(`${at} -> ${JSON.stringify(figureOf(a))} | ${a.interpretation.join(' ; ').slice(0, 160)}`);
+        await walk(at, q.q, a, (_m, id) => q.ids?.[id]);
+      }
+      // a choice for an item inside a list keeps the negation (the yes/no reading and the status reading of "done")
+      const done: Record<string, string> = { 'order.status=done': "NOT coalesce(o.status='done',0)", 'order.done=yes': "coalesce(o.done,'') = 'no'" };
+      for (const [neg, list, other] of [['excluding', 'held and done', 'held'], ['excluding', 'done and north', 'north'], ['except', 'web, done', 'web'], ['without', 'north or done', 'north'], ['other than', 'high and done', 'high']]) {
+        const q = `how many orders ${neg} ${list}`; const at = `seed ${seed} "${q}"`;
+        const a = await engine.ask(q); mark(g, 'choice inside a list', verdictOf(a, [null, null]));
+        for (const id of Object.keys(done)) {
+          const got = await engine.ask(q, { choices: { done: id } }); const want = truth(`NOT coalesce(${ITEM[other!]},0) AND ${done[id]}`);
+          mark(g, 'choice inside a list', got.status === 'ok' ? (sameFigure(figureOf(got), want) ? 'right' : 'wrong') : got.status === 'ambiguous' ? 'ambiguous' : 'refused');
+          if (got.status !== 'ok' || !sameFigure(figureOf(got), want)) wrong.push(`${at} choice ${id} -> ${got.status} ${JSON.stringify(figureOf(got))} truth ${JSON.stringify(want)} | ${got.summary.slice(0, 160)}`);
+        }
+        await walk(at, q, a, (_m, id) => (done[id] ? `NOT coalesce(${ITEM[other!]},0) AND ${done[id]}` : undefined));
+      }
+      // a limiting word that a column holds: two readings, in every position
+      for (const w of LIMITS) for (const [x, y] of [['north', ITEM['north']!], ['web', ITEM['web']!], ['open', "o.status='open'"]] as Array<[string, string]>) {
+        for (const q of [`how many ${w} ${x} orders`, `how many orders ${w} ${x}`, `how many ${x} orders ${w}`, `how many orders that are ${w} ${x}`]) {
+          const at = `seed ${seed} "${q}"`; const a = await engine.ask(q); const both = `o.stage='${w}' AND ${y}`;
+          // ("all" is the sentence's own in "all north orders" and at its end: the figure may then be the plain one, which the answer says)
+          const verdict = verdictOf(a, w === 'all' ? [truth(y)] : [truth(both), truth(y)]); mark(g, `limiting word ${w}`, verdict);
+          if (verdict === 'wrong') wrong.push(`${at} -> ${JSON.stringify(figureOf(a))} | ${a.interpretation.join(' ; ').slice(0, 160)}`);
+          if (w !== 'all') await walk(at, q, a, (m, id) => (m !== w ? undefined : id === 'grammar' ? y : id === `order.stage=${w}` ? both : undefined));
+        }
+        const cued = `how many ${x} orders with stage ${w}`; const c = await engine.ask(cued); const v = verdictOf(c, [truth(`o.stage='${w}' AND ${y}`)]); mark(g, 'limiting word, cued', v);
+        if (v === 'wrong') wrong.push(`seed ${seed} "${cued}" -> ${JSON.stringify(figureOf(c))}`);
+      }
+      source.close(); b.db.close(); fs.rmSync(b.file); fs.rmSync(b.ont);
+    }
+    gridReport('lists after a negation, limiting words', g, broken, wrong);
+    process.stdout.write(`choices right: ${choicesRight}; suggested questions: ${asks} offered, ${asks - broken.length} are their reading\n`);
+    if (process.env['INVARIANT_SHOW']) process.stdout.write([...wrong.slice(0, 40), ...broken.slice(0, 20)].join('\n') + '\n');
+    expect(broken.slice(0, 20)).toEqual([]);
+    expect(wrong.slice(0, 20), `${wrong.length} wrong figures`).toEqual([]);
+  }, 250_000);
+});
+
+// the third validation pass, row by row: 'all' = every item of the list is excluded; 'ask' = two readings, asked back; 'only' = the word or grammar, asked back
+const PASS3: Array<['all' | 'ask' | 'only', string, string]> = [
+  ["all", "how many orders excluding north and web", "not coalesce(depot='north',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders excluding web and north", "not coalesce(channel='web',0) and not coalesce(depot='north',0)"],
+  ["all", "how many orders excluding high and web", "not coalesce(priority='high',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders excluding north and high", "not coalesce(depot='north',0) and not coalesce(priority='high',0)"],
+  ["all", "how many orders excluding held and north", "not coalesce(status='held',0) and not coalesce(depot='north',0)"],
+  ["all", "how many orders excluding north and held", "not coalesce(depot='north',0) and not coalesce(status='held',0)"],
+  ["all", "how many orders excluding web and final", "not coalesce(channel='web',0) and not coalesce(stage='final',0)"],
+  ["all", "how many orders excluding paid and north", "not coalesce(paid='yes',0) and not coalesce(depot='north',0)"],
+  ["all", "how many orders excluding paid and web", "not coalesce(paid='yes',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders excluding high and held", "not coalesce(priority='high',0) and not coalesce(status='held',0)"],
+  ["all", "how many orders excluding AT and web", "not coalesce(country='AT',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders excluding web and AT", "not coalesce(channel='web',0) and not coalesce(country='AT',0)"],
+  ["all", "how many orders excluding final and high", "not coalesce(stage='final',0) and not coalesce(priority='high',0)"],
+  ["all", "how many orders excluding north, web", "not coalesce(depot='north',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders excluding web, north", "not coalesce(channel='web',0) and not coalesce(depot='north',0)"],
+  ["all", "how many orders excluding high, web", "not coalesce(priority='high',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders excluding north, high", "not coalesce(depot='north',0) and not coalesce(priority='high',0)"],
+  ["all", "how many orders excluding held, north", "not coalesce(status='held',0) and not coalesce(depot='north',0)"],
+  ["all", "how many orders excluding north, held", "not coalesce(depot='north',0) and not coalesce(status='held',0)"],
+  ["all", "how many orders excluding web, final", "not coalesce(channel='web',0) and not coalesce(stage='final',0)"],
+  ["all", "how many orders excluding high, held", "not coalesce(priority='high',0) and not coalesce(status='held',0)"],
+  ["all", "how many orders excluding web, AT", "not coalesce(channel='web',0) and not coalesce(country='AT',0)"],
+  ["all", "how many orders excluding final, high", "not coalesce(stage='final',0) and not coalesce(priority='high',0)"],
+  ["all", "how many orders except north and web", "not coalesce(depot='north',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders except web and north", "not coalesce(channel='web',0) and not coalesce(depot='north',0)"],
+  ["all", "how many orders except high and web", "not coalesce(priority='high',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders except north and high", "not coalesce(depot='north',0) and not coalesce(priority='high',0)"],
+  ["all", "how many orders except held and north", "not coalesce(status='held',0) and not coalesce(depot='north',0)"],
+  ["all", "how many orders except north and held", "not coalesce(depot='north',0) and not coalesce(status='held',0)"],
+  ["all", "how many orders except web and final", "not coalesce(channel='web',0) and not coalesce(stage='final',0)"],
+  ["all", "how many orders except paid and north", "not coalesce(paid='yes',0) and not coalesce(depot='north',0)"],
+  ["all", "how many orders except paid and web", "not coalesce(paid='yes',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders except high and held", "not coalesce(priority='high',0) and not coalesce(status='held',0)"],
+  ["all", "how many orders except AT and web", "not coalesce(country='AT',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders except web and AT", "not coalesce(channel='web',0) and not coalesce(country='AT',0)"],
+  ["all", "how many orders except final and high", "not coalesce(stage='final',0) and not coalesce(priority='high',0)"],
+  ["all", "how many orders except north, web", "not coalesce(depot='north',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders except web, north", "not coalesce(channel='web',0) and not coalesce(depot='north',0)"],
+  ["all", "how many orders except high, web", "not coalesce(priority='high',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders except north, high", "not coalesce(depot='north',0) and not coalesce(priority='high',0)"],
+  ["all", "how many orders except held, north", "not coalesce(status='held',0) and not coalesce(depot='north',0)"],
+  ["all", "how many orders except north, held", "not coalesce(depot='north',0) and not coalesce(status='held',0)"],
+  ["all", "how many orders except web, final", "not coalesce(channel='web',0) and not coalesce(stage='final',0)"],
+  ["all", "how many orders except high, held", "not coalesce(priority='high',0) and not coalesce(status='held',0)"],
+  ["all", "how many orders except web, AT", "not coalesce(channel='web',0) and not coalesce(country='AT',0)"],
+  ["all", "how many orders except final, high", "not coalesce(stage='final',0) and not coalesce(priority='high',0)"],
+  ["all", "how many orders without north and web", "not coalesce(depot='north',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders without web and north", "not coalesce(channel='web',0) and not coalesce(depot='north',0)"],
+  ["all", "how many orders without high and web", "not coalesce(priority='high',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders without north and high", "not coalesce(depot='north',0) and not coalesce(priority='high',0)"],
+  ["all", "how many orders without held and north", "not coalesce(status='held',0) and not coalesce(depot='north',0)"],
+  ["all", "how many orders without north and held", "not coalesce(depot='north',0) and not coalesce(status='held',0)"],
+  ["all", "how many orders without web and final", "not coalesce(channel='web',0) and not coalesce(stage='final',0)"],
+  ["all", "how many orders without paid and north", "not coalesce(paid='yes',0) and not coalesce(depot='north',0)"],
+  ["all", "how many orders without paid and web", "not coalesce(paid='yes',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders without high and held", "not coalesce(priority='high',0) and not coalesce(status='held',0)"],
+  ["all", "how many orders without AT and web", "not coalesce(country='AT',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders without web and AT", "not coalesce(channel='web',0) and not coalesce(country='AT',0)"],
+  ["all", "how many orders without final and high", "not coalesce(stage='final',0) and not coalesce(priority='high',0)"],
+  ["all", "how many orders without north, web", "not coalesce(depot='north',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders without web, north", "not coalesce(channel='web',0) and not coalesce(depot='north',0)"],
+  ["all", "how many orders without high, web", "not coalesce(priority='high',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders without north, high", "not coalesce(depot='north',0) and not coalesce(priority='high',0)"],
+  ["all", "how many orders without held, north", "not coalesce(status='held',0) and not coalesce(depot='north',0)"],
+  ["all", "how many orders without north, held", "not coalesce(depot='north',0) and not coalesce(status='held',0)"],
+  ["all", "how many orders without web, final", "not coalesce(channel='web',0) and not coalesce(stage='final',0)"],
+  ["all", "how many orders without high, held", "not coalesce(priority='high',0) and not coalesce(status='held',0)"],
+  ["all", "how many orders without web, AT", "not coalesce(channel='web',0) and not coalesce(country='AT',0)"],
+  ["all", "how many orders without final, high", "not coalesce(stage='final',0) and not coalesce(priority='high',0)"],
+  ["ask", "how many orders not north and web", "not coalesce(depot='north',0) and not coalesce(channel='web',0)"],
+  ["ask", "how many orders not web and north", "not coalesce(channel='web',0) and not coalesce(depot='north',0)"],
+  ["ask", "how many orders not high and web", "not coalesce(priority='high',0) and not coalesce(channel='web',0)"],
+  ["ask", "how many orders not north and high", "not coalesce(depot='north',0) and not coalesce(priority='high',0)"],
+  ["ask", "how many orders not held and north", "not coalesce(status='held',0) and not coalesce(depot='north',0)"],
+  ["ask", "how many orders not north and held", "not coalesce(depot='north',0) and not coalesce(status='held',0)"],
+  ["ask", "how many orders not web and final", "not coalesce(channel='web',0) and not coalesce(stage='final',0)"],
+  ["ask", "how many orders not paid and north", "not coalesce(paid='yes',0) and not coalesce(depot='north',0)"],
+  ["ask", "how many orders not paid and web", "not coalesce(paid='yes',0) and not coalesce(channel='web',0)"],
+  ["ask", "how many orders not high and held", "not coalesce(priority='high',0) and not coalesce(status='held',0)"],
+  ["ask", "how many orders not AT and web", "not coalesce(country='AT',0) and not coalesce(channel='web',0)"],
+  ["ask", "how many orders not web and AT", "not coalesce(channel='web',0) and not coalesce(country='AT',0)"],
+  ["ask", "how many orders not final and high", "not coalesce(stage='final',0) and not coalesce(priority='high',0)"],
+  ["ask", "how many orders not north, web", "not coalesce(depot='north',0) and not coalesce(channel='web',0)"],
+  ["ask", "how many orders not web, north", "not coalesce(channel='web',0) and not coalesce(depot='north',0)"],
+  ["ask", "how many orders not high, web", "not coalesce(priority='high',0) and not coalesce(channel='web',0)"],
+  ["ask", "how many orders not north, high", "not coalesce(depot='north',0) and not coalesce(priority='high',0)"],
+  ["ask", "how many orders not held, north", "not coalesce(status='held',0) and not coalesce(depot='north',0)"],
+  ["ask", "how many orders not north, held", "not coalesce(depot='north',0) and not coalesce(status='held',0)"],
+  ["ask", "how many orders not web, final", "not coalesce(channel='web',0) and not coalesce(stage='final',0)"],
+  ["ask", "how many orders not high, held", "not coalesce(priority='high',0) and not coalesce(status='held',0)"],
+  ["ask", "how many orders not web, AT", "not coalesce(channel='web',0) and not coalesce(country='AT',0)"],
+  ["ask", "how many orders not final, high", "not coalesce(stage='final',0) and not coalesce(priority='high',0)"],
+  ["all", "how many orders except for north and web", "not coalesce(depot='north',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders except for web and north", "not coalesce(channel='web',0) and not coalesce(depot='north',0)"],
+  ["all", "how many orders except for high and web", "not coalesce(priority='high',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders except for north and high", "not coalesce(depot='north',0) and not coalesce(priority='high',0)"],
+  ["all", "how many orders except for held and north", "not coalesce(status='held',0) and not coalesce(depot='north',0)"],
+  ["all", "how many orders except for north and held", "not coalesce(depot='north',0) and not coalesce(status='held',0)"],
+  ["all", "how many orders except for web and final", "not coalesce(channel='web',0) and not coalesce(stage='final',0)"],
+  ["all", "how many orders except for paid and north", "not coalesce(paid='yes',0) and not coalesce(depot='north',0)"],
+  ["all", "how many orders except for paid and web", "not coalesce(paid='yes',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders except for high and held", "not coalesce(priority='high',0) and not coalesce(status='held',0)"],
+  ["all", "how many orders except for web and AT", "not coalesce(channel='web',0) and not coalesce(country='AT',0)"],
+  ["all", "how many orders except for final and high", "not coalesce(stage='final',0) and not coalesce(priority='high',0)"],
+  ["all", "how many orders except for north, web", "not coalesce(depot='north',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders except for web, north", "not coalesce(channel='web',0) and not coalesce(depot='north',0)"],
+  ["all", "how many orders except for high, web", "not coalesce(priority='high',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders except for north, high", "not coalesce(depot='north',0) and not coalesce(priority='high',0)"],
+  ["all", "how many orders except for held, north", "not coalesce(status='held',0) and not coalesce(depot='north',0)"],
+  ["all", "how many orders except for north, held", "not coalesce(depot='north',0) and not coalesce(status='held',0)"],
+  ["all", "how many orders except for web, final", "not coalesce(channel='web',0) and not coalesce(stage='final',0)"],
+  ["all", "how many orders except for high, held", "not coalesce(priority='high',0) and not coalesce(status='held',0)"],
+  ["all", "how many orders except for web, AT", "not coalesce(channel='web',0) and not coalesce(country='AT',0)"],
+  ["all", "how many orders except for final, high", "not coalesce(stage='final',0) and not coalesce(priority='high',0)"],
+  ["all", "how many orders other than north and web", "not coalesce(depot='north',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders other than web and north", "not coalesce(channel='web',0) and not coalesce(depot='north',0)"],
+  ["all", "how many orders other than high and web", "not coalesce(priority='high',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders other than north and high", "not coalesce(depot='north',0) and not coalesce(priority='high',0)"],
+  ["all", "how many orders other than held and north", "not coalesce(status='held',0) and not coalesce(depot='north',0)"],
+  ["all", "how many orders other than north and held", "not coalesce(depot='north',0) and not coalesce(status='held',0)"],
+  ["all", "how many orders other than web and final", "not coalesce(channel='web',0) and not coalesce(stage='final',0)"],
+  ["all", "how many orders other than paid and north", "not coalesce(paid='yes',0) and not coalesce(depot='north',0)"],
+  ["all", "how many orders other than paid and web", "not coalesce(paid='yes',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders other than high and held", "not coalesce(priority='high',0) and not coalesce(status='held',0)"],
+  ["all", "how many orders other than AT and web", "not coalesce(country='AT',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders other than web and AT", "not coalesce(channel='web',0) and not coalesce(country='AT',0)"],
+  ["all", "how many orders other than final and high", "not coalesce(stage='final',0) and not coalesce(priority='high',0)"],
+  ["all", "how many orders other than north, web", "not coalesce(depot='north',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders other than web, north", "not coalesce(channel='web',0) and not coalesce(depot='north',0)"],
+  ["all", "how many orders other than high, web", "not coalesce(priority='high',0) and not coalesce(channel='web',0)"],
+  ["all", "how many orders other than north, high", "not coalesce(depot='north',0) and not coalesce(priority='high',0)"],
+  ["all", "how many orders other than held, north", "not coalesce(status='held',0) and not coalesce(depot='north',0)"],
+  ["all", "how many orders other than north, held", "not coalesce(depot='north',0) and not coalesce(status='held',0)"],
+  ["all", "how many orders other than web, final", "not coalesce(channel='web',0) and not coalesce(stage='final',0)"],
+  ["all", "how many orders other than high, held", "not coalesce(priority='high',0) and not coalesce(status='held',0)"],
+  ["all", "how many orders other than web, AT", "not coalesce(channel='web',0) and not coalesce(country='AT',0)"],
+  ["all", "how many orders other than final, high", "not coalesce(stage='final',0) and not coalesce(priority='high',0)"],
+  ["only", "how many only north orders", "o.depot='north'"],
+  ["only", "how many orders only north", "o.depot='north'"],
+  ["only", "how many orders that are only north", "o.depot='north'"],
+  ["only", "how many north orders only", "o.depot='north'"],
+  ["only", "how many only open orders", "o.status='open'"],
+  ["only", "how many orders only open", "o.status='open'"],
+  ["only", "how many orders that are only open", "o.status='open'"],
+  ["only", "how many open orders only", "o.status='open'"],
+  ["only", "how many only web orders", "o.channel='web'"],
+  ["only", "how many orders only web", "o.channel='web'"],
+  ["only", "how many orders that are only web", "o.channel='web'"],
+  ["only", "how many web orders only", "o.channel='web'"],
+  ["only", "how many only high orders", "o.priority='high'"],
+  ["only", "how many orders only high", "o.priority='high'"],
+  ["only", "how many orders that are only high", "o.priority='high'"],
+  ["only", "how many high orders only", "o.priority='high'"],
+  ["only", "how many orders only in north", "o.depot='north'"],
+  ["only", "how many open orders only today", "(o.status='open' and date(o.created_at,'-8 hours')='2026-12-22')"],
+  ["only", "how many orders only not north", "(not o.depot='north')"],
+];
+/** the ordinary questions the earlier build asked back or refused: answered again (SQL), or still asked back because the data holds a second reading (null) */
+const COST3: Array<[string, string | null]> = [
+  ...([['north south', "o.depot IN ('north','south')"], ['open held', "o.status IN ('open','held')"], ['open closed', "o.status IN ('open','closed')"], ['web phone', "o.channel IN ('web','phone')"], ['high low', "o.priority IN ('high','low')"]] as Array<[string, string]>)
+    .flatMap(([x, w]): Array<[string, string]> => [[`how many ${x} orders`, w], [`how many orders are ${x}`, w]]),
+  ['how many AT DE orders', "o.country IN ('AT','DE')"], ['how many AT, DE orders', "o.country IN ('AT','DE')"], ['how many north south or east orders', "o.depot IN ('north','south','east')"],
+  ['how many high orders with amount over 100', "o.priority='high' AND o.amount > 100"], ['how many orders with amount over 100 and qty under 3', 'o.amount > 100 AND o.qty < 3'],
+  ['how many orders with amount over 100 and qty more than 5', 'o.amount > 100 AND o.qty > 5'], ['how many orders with amount over 100 or qty more than 5', 'o.amount > 100 OR o.qty > 5'],
+  ['how many orders with qty over 3 except north', "o.qty > 3 AND NOT coalesce(o.depot='north',0)"],
+  ['how many orders AT the north depot', null],   // the country column holds AT: the code or the preposition
+  ['how many orders IN the north depot', null],   // two columns hold IN
+  ['how many only over orders', null],            // a column holds "only" and "over"
+];
+
+describe.runIf(sqlite)('the third validation pass before release', () => {
+  it('each row gets the figure of its one reading or is asked back; ordinary questions are answered', async () => {
+    const b = await buildNegated(5); const wrong: string[] = []; const g: Grid = new Map();
+    const source = await SqliteSource.open(b.file); const engine = new OntologyEngine({ ontology: loadOntology(b.ont), source, now: new Date('2026-12-23T07:55:00Z'), timezone: 'America/Los_Angeles' } as EngineOptions);
+    const num = (where: string): number => Number((b.db.prepare(`SELECT count(*) AS n ${FROM} WHERE ${where}`).all()[0] as { n: number }).n);
+    const day = (w: string): string => w.replace(/date\(o\.created_at,'-8 hours'\)/g, "date(o.created_at,'-8 hours')");
+    for (const [kind, q, where] of PASS3) {
+      const a = await engine.ask(q); const want = num(day(where));
+      const good = kind === 'all' ? a.status === 'ok' && sameFigure(figureOf(a), want) : a.status === 'ambiguous';
+      mark(g, `pass 3 ${kind}`, a.status === 'ok' ? (good ? 'right' : 'wrong') : a.status === 'ambiguous' ? 'ambiguous' : 'refused');
+      if (!good) wrong.push(`"${q}" -> ${a.status} ${a.status === 'ok' ? JSON.stringify(figureOf(a)) : a.summary.slice(0, 150)}; reading ${want}`);
+      if (kind === 'only' && good) { const c = a.clarifications![0]!; const got = await engine.ask(q, { choices: { [c.mention]: 'grammar' } }); if (got.status !== 'ok' || !sameFigure(figureOf(got), want)) wrong.push(`"${q}" read as grammar -> ${got.status} ${JSON.stringify(figureOf(got))}, truth ${want}`); }
+    }
+    for (const [q, where] of COST3) {
+      const a = await engine.ask(q); const good = where === null ? a.status !== 'ok' : a.status === 'ok' && sameFigure(figureOf(a), num(where));
+      mark(g, 'cost rows', a.status === 'ok' ? (good ? 'right' : 'wrong') : a.status === 'ambiguous' ? 'ambiguous' : 'refused');
+      if (!good) wrong.push(`"${q}" -> ${a.status} ${a.status === 'ok' ? JSON.stringify(figureOf(a)) : a.summary.slice(0, 150)}`);
+    }
+    // the yes/no and the status reading of "done" after "excluding"; the suggested questions of "weren't done or held"
+    for (const [id, where] of [['order.done=yes', "o.done='no' AND o.status<>'held'"], ['order.status=done', "o.status NOT IN ('done','held')"]] as Array<[string, string]>) {
+      const a = await engine.ask('how many orders excluding held and done', { choices: { done: id } });
+      if (a.status !== 'ok' || !sameFigure(figureOf(a), num(where))) wrong.push(`excluding held and done + ${id} -> ${a.status} ${JSON.stringify(figureOf(a))}, truth ${num(where)}`);
+    }
+    const broken = await engine.ask("how many orders that weren't or held with status done");
+    if (broken.status === 'ok') wrong.push(`a negation joined to nothing was answered: ${JSON.stringify(figureOf(broken))}`);
+    const offered = await engine.ask("how many orders that weren't done or held");
+    for (const i of offered.clarifications?.[0]?.interpretations ?? []) if (/or held/.test(/; ask: (.+)$/.exec(i.label)?.[1] ?? '')) wrong.push(`a broken suggestion is printed: ${i.label}`);
+    source.close(); b.db.close(); fs.rmSync(b.file); fs.rmSync(b.ont);
+    gridReport('third validation pass', g, [], wrong);
+    if (process.env['INVARIANT_SHOW']) process.stdout.write(wrong.slice(0, 40).join('\n') + '\n');
+    expect(wrong.slice(0, 20), `${wrong.length} rows not as expected`).toEqual([]);
+  }, 250_000);
+});
+
+// reviewed definitions whose synonym equals a value of one column, a value of two, a phrase with a small word and a value, a phrase with another column's value
+async function buildPhrases(seed: number): Promise<{ file: string; ont: string; db: Db }> {
+  const file = path.join(dir, `phr-${seed}.sqlite`); const ont = path.join(dir, `phr-${seed}.json`); const r = rng(seed);
+  const { DatabaseSync } = await loadSqlite() as unknown as { DatabaseSync: new (p: string) => Db };
+  const db = new DatabaseSync(file); const pick = (xs: string[]): string => xs[Math.floor(r() * xs.length)]!;
+  db.exec('CREATE TABLE parcels (id INTEGER PRIMARY KEY, kind TEXT, shape TEXT, state TEXT, via TEXT, stamp TEXT)');
+  const add = db.prepare('INSERT INTO parcels (kind, shape, state, via, stamp) VALUES (?, ?, ?, ?, ?)');
+  for (let i = 0; i < 90; i++) add.run(pick(['Crate', 'Box', 'Drum']), pick(['crates', 'tubes', 'bags']), pick(['sealed', 'open', 'held']), pick(['in', 'road', 'desk']), pick(['yes', 'no', '']));
+  const text = (column: string) => ({ entity: 'parcel', column, type: 'string', synonyms: [column], values: { sample: true } });
+  const def = (label: string, synonyms: string[], column: string, value: string) => ({ label, base: 'parcel', agg: 'count', synonyms, where: [{ dimension: `parcel.${column}`, op: 'eq', value }] });
+  fs.writeFileSync(ont, JSON.stringify({ version: 1, name: 'invented phrases', entities: { parcel: { table: 'parcels', primaryKey: 'id', synonyms: ['parcel', 'parcels'] } }, joins: {},
+    dimensions: Object.fromEntries(['kind', 'shape', 'state', 'via', 'stamp'].map((c) => [`parcel.${c}`, text(c)])),
+    metrics: {
+      parcel_count: { label: 'number of parcels', base: 'parcel', agg: 'count', synonyms: ['parcels'] },
+      held_count: def('parcels on hold', ['held'], 'stamp', 'yes'),
+      crate_count: def('number of crate parcels', ['crates', 'crate parcels'], 'kind', 'Crate'),
+      desk_count: def('parcels taken in by a desk', ['taken in by a desk', 'parcels taken in by a desk'], 'stamp', 'no'),
+      road_count: def('parcels sent by road', ['sent by road', 'parcels sent by road'], 'stamp', 'yes'),
+    } }));
+  return { file, ont, db };
+}
+
+describe.runIf(sqlite)('invariants over definitions that name a phrase of values', () => {
+  it('ok is the definition without a cue and the column with one; else it is asked back or refused', async () => {
+    const g: Grid = new Map(); const wrong: string[] = [];
+    // [phrase, the definition's SQL, the cue form, the cue's SQL, template]
+    const cases: Array<[string, string, string, string, string]> = [
+      ['held', "stamp='yes'", 'with state held', "state='held'", 'a: value of one column'],
+      ['crates', "kind='Crate'", 'with shape crates', "shape='crates'", 'b: value of two columns'],
+      ['crate parcels', "kind='Crate'", 'with shape crate', "shape='crates'", 'b: value of two columns'],   // (the value in the singular after the cue)
+      ['parcels taken in by a desk', "stamp='no'", 'with via desk', "via='desk'", 'c: small word and value'],
+      ['parcels sent by road', "stamp='yes'", 'with via road', "via='road'", 'd: another column value'],
+    ];
+    for (const seed of SEEDS) {
+      const b = await buildPhrases(seed); const source = await SqliteSource.open(b.file); const engine = new OntologyEngine({ ontology: loadOntology(b.ont), source } as EngineOptions);
+      const num = (where: string): number => Number((b.db.prepare(`SELECT count(*) AS n FROM parcels WHERE ${where}`).all()[0] as { n: number }).n);
+      for (const [phrase, def, cue, col, template] of cases) {
+        const noun = phrase.includes('parcels') ? phrase : `${phrase} parcels`; const open = "state='open'";
+        const asked: Array<[string, string, Array<number | null>]> = [
+          ['plain', `how many ${phrase}`, [num(def)]],
+          ['plain, with a condition', `how many ${phrase} with state open`, [num(`${def} AND ${open}`)]],
+          ['cue', `how many parcels ${cue}`, [num(col)]],
+          ['negated', `how many parcels not ${phrase}`, [num(`NOT (${def})`)]],
+          ['limiting word', `how many only ${noun}`, [num(def)]],
+          ['excluded list', `how many parcels excluding ${phrase} and tubes`, [num(`NOT (${def}) AND shape<>'tubes'`)]],
+        ];
+        for (const [form, q, readings] of asked) {
+          const a = await engine.ask(q); const v = verdictOf(a, readings); mark(g, `${template.slice(0, 2)} ${form}`, v);
+          if (v === 'wrong') wrong.push(`seed ${seed} "${q}" -> ${JSON.stringify(figureOf(a))}, reading ${readings} | ${a.interpretation.join(' ; ').slice(0, 160)}`);
+        }
+      }
+      source.close(); b.db.close(); fs.rmSync(b.file); fs.rmSync(b.ont);
+    }
+    gridReport('definitions that name a phrase of values', g, [], wrong);
+    if (process.env['INVARIANT_SHOW']) process.stdout.write(wrong.slice(0, 40).join('\n') + '\n');
+    expect(wrong.slice(0, 20), `${wrong.length} wrong figures`).toEqual([]);
+    for (const [name, row] of g) if (name.endsWith(' plain')) expect([name, row.right]).toEqual([name, row.asked]);
+  }, 250_000);
+
+  it('"of" is part of a phrase: a definition "total of parcels" is not what "total parcels" says', async () => {
+    const b = await buildPhrases(11); const o = JSON.parse(fs.readFileSync(b.ont, 'utf8')) as { metrics: Record<string, unknown> };
+    o.metrics['desk_total'] = { label: 'desk total', base: 'parcel', agg: 'count', synonyms: ['total of parcels'], where: [{ dimension: 'parcel.via', op: 'eq', value: 'desk' }] };
+    fs.writeFileSync(b.ont, JSON.stringify(o));
+    const source = await SqliteSource.open(b.file); const engine = new OntologyEngine({ ontology: loadOntology(b.ont), source } as EngineOptions);
+    const count = (where: string): number => Number((b.db.prepare(`SELECT count(*) AS n FROM parcels WHERE ${where}`).all()[0] as { n: number }).n);
+    const short = await engine.ask('how many total parcels'); expect(short.status === 'ok' ? figureOf(short) : count('1')).toBe(count('1'));
+    const whole = await engine.ask('how many total of parcels'); expect([whole.status, figureOf(whole)]).toEqual(['ok', count("via='desk'")]);
+    source.close(); b.db.close(); fs.rmSync(b.file); fs.rmSync(b.ont);
+  }, 60_000);
+});
+
+// ───────────── 0.2.6: a choice for an item inside a negated list keeps the negation, whatever kind of word the item is ─────────────
+const SMALL_CODES = ['OR', 'IN', 'AT', 'NO', 'ON', 'TO'];
+async function buildScoped(seed: number): Promise<{ file: string; ont: string; db: Db }> {
+  const r = rng(seed * 13 + 5); const pick = <T>(xs: T[]): T => xs[Math.floor(r() * xs.length)]!;
+  const { DatabaseSync } = await loadSqlite() as unknown as { DatabaseSync: new (p: string, o?: { readOnly?: boolean }) => Db };
+  const file = path.join(dir, `s${seed}.sqlite`); const w = new DatabaseSync(file);
+  w.exec('CREATE TABLE customers (id INTEGER PRIMARY KEY, state TEXT)');
+  w.exec('CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, channel TEXT, depot TEXT, status TEXT, stage TEXT, priority TEXT, done TEXT, to_do TEXT, country TEXT, amount INTEGER, packed_on TEXT)');
+  const codes = [...SMALL_CODES, 'DE', 'FR'];
+  w.exec('BEGIN');
+  const cus = w.prepare('INSERT INTO customers VALUES (?,?)'); for (let i = 1; i <= 60; i++) cus.run(i, i <= codes.length ? codes[i - 1]! : pick(codes));
+  const ins = w.prepare('INSERT INTO orders VALUES (?,?,?,?,?,?,?,?,?,?,?,?)'); const yn = (p: number): string => (r() < p ? 'yes' : 'no');
+  const states = ['open', 'held', 'new', 'done', 'to do', 'not done'];
+  for (let i = 1; i <= 600; i++) ins.run(i, r() < 0.05 ? null : 1 + Math.floor(r() * 60), pick(['web', 'shop', 'phone']), pick(['north', 'south', 'east']), i <= states.length ? states[i - 1]! : pick(states), pick(['cut', 'weld', 'ship']), pick(['only', 'high', 'low']), yn(0.35), yn(0.25), i <= codes.length ? codes[i - 1]! : r() < 0.08 ? null : pick(codes), 1 + Math.floor(r() * 300), pick(['2026-11-03', '2026-11-28', '2026-12-22', '2026-12-05', '2026-10-09']));
+  w.exec('COMMIT'); w.close();
+  const col = (entity: string, column: string) => ({ entity, column, type: 'string', synonyms: [column.replace(/_/g, ' ')], values: { sample: true } });
+  const ont = path.join(dir, `s${seed}.json`);
+  fs.writeFileSync(ont, JSON.stringify({ version: 1, name: 'scoped (invented)', entities: { order: { table: 'orders', primaryKey: 'id', synonyms: ['order', 'orders'] }, customer: { table: 'customers', primaryKey: 'id', synonyms: ['customer', 'customers'] } },
+    joins: { order_customer: { from: 'order', to: 'customer', on: [{ left: 'customer_id', right: 'id' }] } },
+    dimensions: { ...Object.fromEntries(['channel', 'depot', 'status', 'stage', 'priority', 'done', 'to_do', 'country'].map((c) => [`order.${c}`, col('order', c)])), 'customer.state': col('customer', 'state'), 'order.amount': { entity: 'order', column: 'amount', type: 'number', synonyms: ['amount'] }, 'order.packed_on': { entity: 'order', column: 'packed_on', type: 'date', synonyms: ['packed on'] } },
+    metrics: { order_count: { label: 'number of orders', base: 'order', agg: 'count', synonyms: ['orders', 'number of orders'], time: 'order.packed_on' },
+      made_count: { label: 'made jobs', base: 'order', agg: 'count', synonyms: ['made'], where: [{ dimension: 'order.stage', op: 'eq', value: 'weld' }] } } }));
+  return { file, ont, db: new DatabaseSync(file, { readOnly: true }) };
+}
+const SCOPED_FROM = 'FROM orders o LEFT JOIN customers c ON c.id = o.customer_id';
+const PLAIN_ITEM: Record<string, string> = { web: "o.channel='web'", north: "o.depot='north'", held: "o.status='held'" };
+const notSql = (x: string): string => `NOT coalesce((${x}),0)`;
+/** what a chosen reading id says, inside a negation or not; undefined = not a condition of its own here */
+function scopedReading(id: string, negated: boolean): string | undefined {
+  if (id === 'grammar') return '1=1';
+  if (id.startsWith('metric:')) return negated ? notSql("o.stage='weld'") : "o.stage='weld'";
+  const m = /^(not:)?(order|customer)\.([a-z_]+)=(.*)$/.exec(id); if (!m) return undefined;
+  const column = `${m[2] === 'order' ? 'o' : 'c'}.${m[3]}`; const v = m[4]!;
+  if ((v === 'yes' || v === 'no') && m[3] !== 'status') return `${column}='${negated && v === 'yes' ? 'no' : v}'`;
+  return m[1] || negated ? notSql(`${column}='${v}'`) : `${column}='${v}'`;
+}
+interface SQ { template: string; q: string; before: string[]; after: string[]; word: string; /** every item excluded; else the two readings of "not … and …" */ all: boolean; /** where the word stands among the items */ at: number }
+function scopedQuestions(seed: number): SQ[] {
+  const r = rng(seed * 11 + 3); const out: SQ[] = [];
+  const pick = <T>(xs: T[]): T => xs[Math.floor(r() * xs.length)]!;
+  const excluding = ['excluding', 'except', 'without', 'other than'];
+  const words = [...SMALL_CODES.flatMap((c) => [c, c.toLowerCase()]), 'done', 'to do', 'not done', 'only', 'made'];
+  const join = (xs: string[], c: string): string => (c === ',' ? (xs.length === 2 ? `${xs[0]}, ${xs[1]}` : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`) : c === 'and' && xs.length > 2 ? `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}` : xs.join(` ${c} `));
+  for (const word of words) {
+    const code = SMALL_CODES.includes(word.toUpperCase()) && word.length === 2;
+    for (const size of [2, 3]) for (let at = 0; at < size; at++) {
+      if (!code && r() < 0.6) continue; if (code && r() < 0.45) continue;
+      const others = size === 2 ? [pick(['web', 'north', 'held'])] : ['web', 'north'];
+      const items = [...others.slice(0, at), word, ...others.slice(at)]; const c = pick(['and', 'and', ',', 'or']);
+      const neg = pick(excluding);
+      out.push({ template: `${neg === 'other than' ? 'other than' : 'excluding-type'} ${code ? (word === word.toUpperCase() ? 'CODE' : 'code, small') : word}`, q: `how many orders ${neg} ${join(items, c)}`, before: items.slice(0, at), after: items.slice(at + 1), word, all: true, at });
+      if (c !== 'or' && r() < 0.7) out.push({ template: `plain not ${code ? (word === word.toUpperCase() ? 'CODE' : 'code, small') : word}`, q: `how many orders not ${join(items, c)}`, before: items.slice(0, at), after: items.slice(at + 1), word, all: false, at });
+    }
+    const other = pick(['web', 'north']);
+    out.push({ template: 'repeated negator', q: `how many orders not ${other} and not ${word}`, before: [other], after: [], word, all: true, at: 1 });
+    out.push({ template: 'repeated excluding', q: `how many orders excluding ${other} and excluding ${word}`, before: [other], after: [], word, all: true, at: 1 });
+    out.push({ template: 'one item', q: `how many orders ${pick([...excluding, 'not'])} ${word}`, before: [], after: [], word, all: true, at: 0 });
+    out.push({ template: 'one item, small words between', q: `how many orders ${pick(['excluding the', 'not in', 'not in the', 'except in'])} ${word}`, before: [], after: [], word, all: true, at: 0 });
+  }
+  return out;
+}
+/** the validation loop's 38 rows (its own fixture there; here the same words over this one) */
+const LOOP38: Array<[string, string[], string]> = ['excluding', 'except', 'without', 'other than', 'not'].flatMap((neg) => ([['web and OR', ['web']], ['north and OR', ['north']], ['web, north and OR', ['web', 'north']], ['web, OR', ['web']]] as Array<[string, string[]]>)
+  .filter(([items]) => neg !== 'not' || items !== 'web, north and OR').flatMap(([items, others]) => ['order.country', 'customer.state'].map((d): [string, string[], string] => [`how many orders ${neg} ${items}`, others, `${d}=OR`])));
+
+describe.runIf(sqlite)('invariants over a choice for an item inside a negated list', () => {
+  it('a small-word code only ONE column holds is an item like any other: "not A and B" is asked back, "excluding A and B" excludes both', async () => {
+    const b = await buildScoped(11);
+    const o = JSON.parse(fs.readFileSync(b.ont, 'utf8')) as { dimensions: Record<string, unknown> }; delete o.dimensions['customer.state']; fs.writeFileSync(b.ont, JSON.stringify(o));
+    const source = await SqliteSource.open(b.file); const engine = new OntologyEngine({ ontology: loadOntology(b.ont), source, now: new Date('2026-12-22T20:00:00Z'), timezone: 'UTC' } as EngineOptions);
+    const num = (where: string): number => Number((b.db.prepare(`SELECT count(*) AS n ${SCOPED_FROM} WHERE ${where}`).all()[0] as { n: number }).n);
+    const wrong: string[] = [];
+    for (const code of SMALL_CODES) for (const items of [`held and ${code}`, `held, ${code}`, `${code} and held`, `web, held and ${code}`]) {
+      const parts = items.split(/, | and /).map((w) => PLAIN_ITEM[w] ?? `o.country='${w}'`);
+      const all = num(parts.map(notSql).join(' AND ')); const first = num([notSql(parts[0]!), ...parts.slice(1)].join(' AND '));
+      for (const neg of ['excluding', 'except', 'without', 'other than']) {
+        const q = `how many orders ${neg} ${items}`; const a = await engine.ask(q);
+        if (a.status !== 'ok' || figureOf(a) !== all) wrong.push(`"${q}" -> ${a.status} ${JSON.stringify(figureOf(a))}, truth ${all}`);
+      }
+      const q = `how many orders not ${items}`; const a = await engine.ask(q);
+      if (a.status !== 'ambiguous') { wrong.push(`"${q}" -> ${a.status} ${JSON.stringify(figureOf(a))}, to be asked back (${all} or ${first})`); continue; }
+      const c = a.clarifications![0]!;
+      for (const [id, want] of [['scope:all', all], ['scope:first', first]] as Array<[string, number]>) {
+        const got = await engine.ask(q, { choices: { [c.mention]: id } });
+        if (got.status !== 'ok' || figureOf(got) !== want) wrong.push(`"${q}" ${id} -> ${got.status} ${JSON.stringify(figureOf(got))}, truth ${want} | ${got.summary.slice(0, 120)}`);
+      }
+    }
+    source.close(); b.db.close(); fs.rmSync(b.file); fs.rmSync(b.ont);
+    expect(wrong.slice(0, 20), `${wrong.length} rows`).toEqual([]);
+  }, 120_000);
+  it('ok is the chosen reading inside its scope; else asked, internal_mismatch or refused', async () => {
+    const g: Grid = new Map(); const wrong: string[] = []; const broken: string[] = []; let asks = 0; let loopRows = 0;
+    const tally = { asked: 0, right: 0, wrong: 0, ambiguous: 0, mismatch: 0, refused: 0 };
+    for (const seed of SEEDS.slice(0, 3)) {
+      const b = await buildScoped(seed);
+      const source = await SqliteSource.open(b.file); const engine = new OntologyEngine({ ontology: loadOntology(b.ont), source, now: new Date('2026-12-22T20:00:00Z'), timezone: 'UTC' } as EngineOptions);
+      const num = (conds: string[]): number => Number((b.db.prepare(`SELECT count(*) AS n ${SCOPED_FROM} WHERE ${conds.map((w) => `(${w})`).join(' AND ')}`).all()[0] as { n: number }).n);
+      /** the figures the reading `choices` allows; scope: which items the negation reaches */
+      const allowed = (x: SQ, choices: Record<string, string>): number[] => {
+        // (the stored value "not done" holds "not done" as one phrase wherever it stands: a choice for it is keyed by the phrase)
+        const phrase = choices['not done'];
+        // (the last question answered is about the whole list: its mention is the longest)
+        const listScope = Object.entries(choices).filter(([, v]) => v.startsWith('scope:')).sort((a, b) => b[0].length - a[0].length)[0]?.[1];
+        if (phrase) {
+          // excluded: right after an excluding word or a "not" of its own, or a later item of an excluding word's list
+          const under = /(excluding|except|without|other than|except in|excluding the) not done| not not done/.test(x.q) || /^how many orders (excluding|except|without|other than)\b.*( and|,| or) not done/.test(x.q);
+          const cond = phrase === 'grammar' ? '1=1' : phrase === 'order.status=not done' ? (under ? notSql("o.status='not done'") : "o.status='not done'") : scopedReading(phrase, false)!;
+          const rest = [...x.before, ...(x.word === 'done' || x.word === 'not done' ? [] : [x.word]), ...x.after];
+          return [num([...rest.map((w, i) => (i === 0 || listScope !== 'scope:first' ? notSql(PLAIN_ITEM[w] ?? '0=1') : PLAIN_ITEM[w] ?? '0=1')), cond])];
+        }
+        const id = choices[x.word.toLowerCase()]; const scope = listScope;
+        const scopes = x.all ? ['all'] : scope === 'scope:all' ? ['all'] : scope === 'scope:first' ? ['first'] : ['all', 'first'];
+        // every reading of the words that no choice has settled
+        const readings = (w: string): string[] => (PLAIN_ITEM[w] ? [] : w.length === 2 && SMALL_CODES.includes(w.toUpperCase()) ? [`order.country=${w.toUpperCase()}`, `customer.state=${w.toUpperCase()}`] : w === 'only' ? ['order.priority=only'] : w === 'made' ? ['metric:made_count'] : w === 'done' ? ['order.status=done', 'order.done=yes'] : w === 'to do' ? ['order.status=to do', 'order.to_do=yes'] : ['order.status=not done', 'not:order.status=done', 'order.done=no']);
+        const out: number[] = [];
+        for (const sc of scopes) {
+          const excluded = (i: number): boolean => sc === 'all' || i === 0;
+          for (const rid of id ? [id] : readings(x.word)) {
+            const items = [...x.before, x.word, ...x.after]; if (items.length === 1 && rid === 'grammar') continue;
+            const conds = items.map((w, i) => (i === x.at ? scopedReading(rid, excluded(i))! : excluded(i) ? notSql(PLAIN_ITEM[w]!) : PLAIN_ITEM[w]!));
+            out.push(num(conds));
+          }
+        }
+        return out;
+      };
+      for (const x of scopedQuestions(seed)) {
+        const at = `seed ${seed} [${x.template}] "${x.q}"`;
+        const walk = async (a: Answer, choices: Record<string, string>, depth: number): Promise<void> => {
+          if (a.status !== 'ambiguous' || depth > 2) return;
+          const c = a.clarifications![0]!;
+          for (const i of c.interpretations) {
+            const next = { ...choices, [c.mention]: i.id }; const got = await engine.ask(x.q, { choices: next }); tally.asked++;
+            const how = `${at} ${JSON.stringify(next)}`;
+            if (got.status === 'ok') {
+              const want = allowed(x, next);
+              if (got.rows.length && want.includes(figureOf(got) as number)) { tally.right++; mark(g, x.template, 'right'); } else { tally.wrong++; mark(g, x.template, 'wrong'); wrong.push(`${how} -> ${JSON.stringify(figureOf(got))}, truth ${want.join(' or ')} | ${got.interpretation.join(' ; ').slice(0, 170)}`); }
+            } else if (got.status === 'ambiguous') { tally.ambiguous++; mark(g, x.template, 'ambiguous'); if (got.clarifications![0]!.mention in next) broken.push(`asked again ${how}`); else await walk(got, next, depth + 1); }
+            else { if (got.reason === 'internal_mismatch') tally.mismatch++; else tally.refused++; mark(g, x.template, 'refused'); }
+            const ask = /; ask: (.+)$/.exec(i.label)?.[1];
+            if (ask && depth === 0 && a.clarifications!.length === 1) { asks++; const again = await engine.ask(ask); const want = allowed(x, next); if (again.status !== 'ok' || !want.includes(figureOf(again) as number)) broken.push(`${how}: suggested "${ask}" -> ${again.status} ${JSON.stringify(figureOf(again))}, truth ${want.join(' or ')}`); }
+          }
+        };
+        const a = await engine.ask(x.q);
+        if (a.status === 'ok') { const want = allowed(x, {}); const v: Verdict = want.includes(figureOf(a) as number) ? 'right' : 'wrong'; mark(g, x.template, v); if (v === 'wrong') wrong.push(`${at} (no choice) -> ${JSON.stringify(figureOf(a))}, truth ${want.join(' or ')} | ${a.interpretation.join(' ; ').slice(0, 170)}`); }
+        await walk(a, {}, 0);
+      }
+      // the loop's rows, each choice given directly
+      for (const [q, others, id] of LOOP38) {
+        const got = await engine.ask(q, { choices: { or: id, ...(q.includes(' not ') ? {} : {}) } });
+        const want = num([...others.map((w) => notSql(PLAIN_ITEM[w]!)), scopedReading(id, true)!]);
+        // (a plain "not … and …" list has a second question: its scope)
+        const full = got.status === 'ambiguous' ? await engine.ask(q, { choices: { or: id, [got.clarifications![0]!.mention]: 'scope:all' } }) : got;
+        loopRows++;
+        const v: Verdict = full.status === 'ok' ? (sameFigure(figureOf(full), want) ? 'right' : 'wrong') : full.status === 'ambiguous' ? 'ambiguous' : 'refused';
+        mark(g, "the loop's rows", v);
+        if (v !== 'right') wrong.push(`seed ${seed} [loop] "${q}" ${id} -> ${full.status} ${JSON.stringify(figureOf(full))}, truth ${want} | ${full.summary.slice(0, 140)}`);
+      }
+      source.close(); b.db.close(); fs.rmSync(b.file); fs.rmSync(b.ont);
+    }
+    gridReport('a choice inside a negated list', g, broken, wrong);
+    process.stdout.write(`choices inside a list: ${tally.asked} given, ${tally.right} ok-right, ${tally.wrong} ok-WRONG, ${tally.ambiguous} asked further, ${tally.mismatch} internal_mismatch, ${tally.refused} refused; suggested questions: ${asks} offered, ${broken.length} broken; loop rows: ${loopRows}\n`);
+    if (process.env['INVARIANT_SHOW']) process.stdout.write([...wrong.slice(0, 60), ...broken.slice(0, 25)].join('\n') + '\n');
+    expect(broken.slice(0, 20)).toEqual([]);
+    expect(wrong.slice(0, 20), `${wrong.length} wrong figures`).toEqual([]);
+  }, 270_000);
+});
+
+// ───────────── 0.2.6: after an excluding word everything is left out, however the item is wrapped ─────────────
+const EXCL_WORDS = ['excluding', 'except', 'except for', 'without', 'other than', 'apart from', 'aside from', 'but not', 'not counting', 'leaving out'];
+const WRAPS: Array<(x: string) => string> = [(x) => x, (x) => `${x} orders`, (x) => `orders from ${x}`, (x) => `those from ${x}`, (x) => `the ones in ${x}`, (x) => `also from ${x}`, (x) => `orders that are ${x}`, (x) => `those with ${x}`];
+const JOINS = [' and ', ' and ', ' or ', ', ', ' & ', ' and also ', ' plus ', ' as well as ', ' along with ', '/', ' '];
+interface WQ { template: string; q: string; items: string[]; by?: boolean; /** holds a period or a comparison: never answered */ never?: boolean }
+function wrappedQuestions(seed: number): WQ[] {
+  const r = rng(seed * 17 + 1); const out: WQ[] = [];
+  const pick = <T>(xs: T[]): T => xs[Math.floor(r() * xs.length)]!;
+  const second = ['web', 'north', 'held', 'OR', 'IN', 'AT', 'TO', 'DE', 'or', 'done', 'to do'];
+  for (const w of WRAPS) for (const item of second) {
+    const neg = pick(r() < 0.6 ? ['excluding', 'except', 'without', 'other than'] : EXCL_WORDS); const join = pick(JOINS); const by = r() < 0.12;
+    const first = pick(['web', 'north'].filter((x) => x !== item)); const head = pick(WRAPS.slice(0, 2))(first);
+    out.push({ template: `wrap ${WRAPS.indexOf(w)}`, q: `how many orders ${neg} ${head}${join}${w(item)}${by ? ' by depot' : ''}`, items: [first, item], by });
+    if (r() < 0.35) out.push({ template: 'wrapped item first', q: `how many orders ${neg} ${w(item)}${pick([' and ', ' or '])}${first}`, items: [item, first] });
+  }
+  for (const w of [...WRAPS, (x: string) => `${x}`]) for (const never of ['last month', 'today', 'amount over 100', 'over 100']) {
+    if (r() < 0.45) continue;
+    const neg = pick(r() < 0.6 ? ['excluding', 'except', 'without', 'other than'] : EXCL_WORDS);
+    out.push({ template: /\d/.test(never) ? 'comparison after' : 'period after', q: `how many orders ${neg} web${pick([...JOINS, ' of ', ' in ', ' from '])}${w(never)}`, items: ['web'], never: true });
+  }
+  return out;
+}
+
+describe.runIf(sqlite)('invariants over everything after an excluding word', () => {
+  it('ok is none of the items; else refused or asked back; never a positive reading', async () => {
+    const g: Grid = new Map(); const wrong: string[] = []; const tally = { asked: 0, right: 0, wrong: 0, refused: 0, ambiguous: 0 };
+    for (const seed of SEEDS.slice(0, 2)) {
+      const b = await buildScoped(seed);
+      const source = await SqliteSource.open(b.file); const engine = new OntologyEngine({ ontology: loadOntology(b.ont), source, now: new Date('2026-12-22T20:00:00Z'), timezone: 'UTC' } as EngineOptions);
+      const sql = (w: string, id?: string): string[] => (PLAIN_ITEM[w] ? [PLAIN_ITEM[w]!] : w === 'done' ? (id === 'order.done=yes' ? ["o.done='yes'"] : id ? ["o.status='done'"] : ["o.status='done'", "o.done='yes'"])
+        : w === 'to do' ? (id === 'order.to_do=yes' ? ["o.to_do='yes'"] : id ? ["o.status='to do'"] : ["o.status='to do'", "o.to_do='yes'"])
+          : id?.startsWith('order.country=') ? [`o.country='${w.toUpperCase()}'`] : id?.startsWith('customer.state=') ? [`c.state='${w.toUpperCase()}'`] : [`o.country='${w.toUpperCase()}'`, `c.state='${w.toUpperCase()}'`]);
+      const none = (x: WQ, choices: Record<string, string>): Figure[] => {
+        let alts: string[][] = [[]];
+        for (const w of x.items) alts = alts.flatMap((a) => sql(w, choices[w.toLowerCase()]).map((c) => [...a, notSql(c)]));
+        return alts.map((a) => (x.by ? (b.db.prepare(`SELECT o.depot AS l, count(*) AS n ${SCOPED_FROM} WHERE ${a.join(' AND ')} GROUP BY 1`).all() as Array<{ l: unknown; n: number }>).map((y) => [y.l, Number(y.n)] as [unknown, number])
+          : Number((b.db.prepare(`SELECT count(*) AS n ${SCOPED_FROM} WHERE ${a.join(' AND ')}`).all()[0] as { n: number }).n)));
+      };
+      for (const x of wrappedQuestions(seed)) {
+        const at = `seed ${seed} "${x.q}"`;
+        const judge = (got: Answer, choices: Record<string, string>): void => {
+          tally.asked++;
+          if (got.status === 'ok') {
+            const ok = !x.never && none(x, choices).some((f) => sameFigure(figureOf(got), f));
+            if (ok) { tally.right++; mark(g, x.template, 'right'); } else { tally.wrong++; mark(g, x.template, 'wrong'); wrong.push(`${at} ${JSON.stringify(choices)} -> ${JSON.stringify(figureOf(got)).slice(0, 80)}${x.never ? ' (never to be answered)' : `, truth ${JSON.stringify(none(x, choices)).slice(0, 80)}`} | ${got.interpretation.join(' ; ').slice(0, 130)}`); }
+          } else if (got.status === 'ambiguous') { tally.ambiguous++; mark(g, x.template, 'ambiguous'); } else { tally.refused++; mark(g, x.template, 'refused'); }
+        };
+        const walk = async (a: Answer, choices: Record<string, string>, depth: number): Promise<void> => {
+          if (a.status !== 'ambiguous' || depth > 2) return;
+          const c = a.clarifications![0]!;
+          for (const i of c.interpretations) { if (c.mention in choices) break; const next = { ...choices, [c.mention]: i.id }; const got = await engine.ask(x.q, { choices: next }); judge(got, next); await walk(got, next, depth + 1); }
+        };
+        const a = await engine.ask(x.q); judge(a, {}); await walk(a, {}, 0);
+        const part = await engine.ask(x.q, { allowPartial: true });
+        if (part.status === 'ok' && (x.never || !none(x, {}).some((f) => sameFigure(figureOf(part), f)))) wrong.push(`${at} allowPartial -> ${JSON.stringify(figureOf(part)).slice(0, 80)} | ${part.interpretation.join(' ; ').slice(0, 130)}`);
+      }
+      // the validation pass's rows, the same words over this fixture
+      const num = (w: string): number => Number((b.db.prepare(`SELECT count(*) AS n ${SCOPED_FROM} WHERE ${w}`).all()[0] as { n: number }).n);
+      const both = num(`${notSql("o.channel='web'")} AND ${notSql("o.country='AT'")}`);
+      for (const q of ['how many orders excluding web orders and orders from AT', 'how many orders excluding web and those from AT', 'how many orders excluding web and also from AT', 'how many orders excluding web and from AT', 'how many orders except web and also orders from AT']) {
+        let a = await engine.ask(q); if (a.status === 'ambiguous') a = await engine.ask(q, { choices: { at: 'order.country=AT' } });   // (AT is a value of two columns here)
+        if (a.status !== 'ok' || figureOf(a) !== both) wrong.push(`seed ${seed} "${q}" -> ${a.status} ${JSON.stringify(figureOf(a))}, truth ${both} | ${a.summary.slice(0, 160)}`);
+      }
+      for (const [q, w] of [['how many orders excluding web and orders that are high', "o.priority='high'"], ['how many orders excluding web and those from held', "o.status='held'"]]) {
+        const a = await engine.ask(q!); const want = num(`${notSql("o.channel='web'")} AND ${notSql(w!)}`); if (a.status === 'ok' && figureOf(a) !== want) wrong.push(`seed ${seed} "${q}" -> ${JSON.stringify(figureOf(a))}, truth ${want}`);
+      }
+      for (const q of ['how many orders excluding web and those from last month', 'how many orders excluding web and orders from last month', 'how many orders excluding web and also the orders of last month', 'how many orders excluding web and those from today', 'how many orders excluding web, last month', 'how many orders excluding web last month', 'how many orders excluding web/last month']) {
+        const a = await engine.ask(q); if (a.status === 'ok') wrong.push(`seed ${seed} "${q}" -> ${JSON.stringify(figureOf(a))}, to be refused`);
+      }
+      const working = await engine.ask('how many orders last month excluding web'); const w = num(`${notSql("o.channel='web'")} AND o.packed_on LIKE '2026-11%'`);
+      if (working.status !== 'ok' || figureOf(working) !== w) wrong.push(`seed ${seed}: the working form -> ${working.status} ${JSON.stringify(figureOf(working))}, truth ${w} | ${working.summary.slice(0, 160)}`);
+      source.close(); b.db.close(); fs.rmSync(b.file); fs.rmSync(b.ont);
+    }
+    gridReport('everything after an excluding word', g, [], wrong);
+    process.stdout.write(`after an excluding word: ${tally.asked} asked, ${tally.right} ok-right, ${tally.wrong} ok-WRONG, ${tally.ambiguous} ambiguous, ${tally.refused} refused\n`);
+    if (process.env['INVARIANT_SHOW']) process.stdout.write(wrong.slice(0, 50).join('\n') + '\n');
+    expect(wrong.slice(0, 20), `${wrong.length} wrong figures`).toEqual([]);
+  }, 270_000);
+});

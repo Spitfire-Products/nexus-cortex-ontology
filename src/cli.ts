@@ -30,12 +30,20 @@ const valued = new Set(['--source', '--config', '--choose', '--db', '--oracle', 
 const positional = args.slice(1).filter((a, i, all) => !a.startsWith('--') && !valued.has(all[i - 1] ?? ''));
 const usage = (): never => { console.error('(nexus-ontology --help shows every command with an example)\nusage: nexus-ontology describe | ask <question> | query <semantic.json> | eval <golden.json> | live-smoke   [--source NAME] [--config FILE] [--choose mention=id] [--allow-partial] [--json]\n       nexus-ontology certify <source> <kind>.<id> [--by name] | uncertify <source> <kind>.<id> | proposals <source> [--status pending|accepted|rejected|all] | review <source> <id> --accept|--reject [--note text] [--by name] | review <source> --accept-all --kind <kind> | learn <source> [--min-count 2] [--dry-run] | replay <source> <line|id|last> [--logged]   [--json]\n       nexus-ontology detect [dir] | connect --sqlite <file> | --stdb <database> [--host url] [--tables a,b] [--name x] [--project] [--dry-run] | approve <name> | remove <name> [--delete-draft] | sources   [--json]\nwith no config the built-in SYNTHETIC tube-shop demo is used (unless ONTOLOGY_NO_DEMO=1).'); return process.exit(2); };
 
+/** one argument as a POSIX shell takes it */
+const shell = (s: string): string => `'${s.replace(/'/g, "'\\''")}'`;
+/** the command that answers one reading of an ambiguous question, ready to paste: the question asked, its source options and every choice given so far */
+function chooseCommand(question: string, mention: string, id: string): string {
+  const kept = ['--source', '--config', '--timezone'].flatMap((n) => (flag(n) !== undefined ? [n, shell(flag(n)!)] : []));
+  return ['nexus-ontology ask', shell(question), ...kept, ...(has('--allow-partial') ? ['--allow-partial'] : []), ...flags('--choose').filter((c) => !c.startsWith(`${mention}=`)).flatMap((c) => ['--choose', shell(c)]), '--choose', shell(`${mention}=${id}`)].join(' ');
+}
+
 function show(a: Answer): string {
   const L: string[] = [`[${a.status}${a.partial ? `${a.status === 'ok' ? ', partial' : ''}${a.ignored?.length ? ` — not used: ${a.ignored.join(', ')}` : ''}` : ''}] ${a.summary}`];
   if (a.trust) L.push(`trust: ${a.trust}${a.draftDefinitions?.length ? ` (draft: ${a.draftDefinitions.join(', ')})` : ''}`);
   const unreviewed = a.warnings.find((w) => w.startsWith('These definitions were drafted automatically')); if (a.unreviewed || unreviewed) L.push('', `!! UNREVIEWED: ${unreviewed ?? unreviewedWarning('<name>')}`);
   if (a.rows.length) { const cols = a.columns.map((c) => c.name); L.push('', cols.join('\t'), ...a.rows.slice(0, 40).map((r) => cols.map((c) => { const v = r[c]; return typeof v === 'number' && !Number.isInteger(v) ? formatValue(v) : String(v ?? ''); }).join('\t'))); }
-  if (a.clarifications?.length) for (const c of a.clarifications) L.push('', `? ${c.question}`, ...c.interpretations.map((i) => `   [${i.id}] ${i.label}${i.definition ? '  = ' + i.definition : ''}`), `   re-ask with --choose "${c.mention}=<id>"`);
+  if (a.clarifications?.length) for (const c of a.clarifications) L.push('', `? ${c.question}`, ...c.interpretations.map((i) => `   [${i.id}] ${i.label}${i.definition ? '  = ' + i.definition : ''}`), '   re-ask with one of:', ...c.interpretations.map((i) => `     ${chooseCommand(a.question ?? '', c.mention, i.id)}`));
   if (a.missing?.length) L.push('', 'missing: ' + a.missing.join(', '));
   if (a.interpretedTime) L.push('', `time: ${a.interpretedTime.label ?? a.interpretedTime.kind} -> ${a.interpretedTime.from}..${a.interpretedTime.to}`);
   if (a.interpretation.length) L.push('', 'interpretation:', ...a.interpretation.map((x) => '  - ' + x));
@@ -115,7 +123,8 @@ try {
     const engine = await openEngine(flag('--source'), cfg, flag('--timezone') ? { timezone: flag('--timezone')! } : {});
     if (cmd === 'describe') console.log(JSON.stringify(await engine.describe(), null, 2));
     else if (cmd === 'ask') {
-      const q = positional.join(' '); if (!q) usage(); const choices = Object.fromEntries(flags('--choose').map((c) => { const i = c.lastIndexOf('='); return [c.slice(0, i), c.slice(i + 1)]; }));
+      const q = positional.join(' '); if (!q) usage(); // split at the FIRST "=": the key is the word or phrase of the question, everything after it is the reading's id (which may hold "=" itself)
+      const choices = Object.fromEntries(flags('--choose').map((c) => { const i = c.indexOf('='); return [c.slice(0, i), c.slice(i + 1)]; }));
       const a = await engine.ask(q, { choices, ...(has('--allow-partial') ? { allowPartial: true } : {}) }); console.log(has('--json') ? JSON.stringify(a, null, 2) : show(a)); process.exitCode = a.status === 'ok' ? 0 : 1;
     } else if (cmd === 'query') {
       const f = positional[0]; if (!f) usage(); const a = await engine.run(JSON.parse(fs.readFileSync(f!, 'utf8'))); console.log(has('--json') ? JSON.stringify(a, null, 2) : show(a)); process.exitCode = a.status === 'ok' ? 0 : 1;

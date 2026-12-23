@@ -32,6 +32,10 @@ export function findCodes(s: string): Array<{ text: string; start: number; end: 
 export const codeKey = (s: string): string => tokenize(String(s).toLowerCase()).join(' ');
 
 // ───────────── negation ─────────────
+/** (0.2.6) words that limit ("only north"): where a column holds one as a value, it is never taken for that value without asking */
+export const LIMITERS: ReadonlySet<string> = new Set(['only', 'just', 'solely', 'exclusively', 'alone', 'other', 'but', 'either', 'both', 'each', 'every']);
+/** (0.2.6) the negations after which a list is all excluded ("excluding high and web"); after "not" / "no" the word "and" can be read two ways */
+export const EXCLUDING: ReadonlySet<string> = new Set(['excluding', 'exclude', 'except', 'without', 'other']);
 export const NEGATORS = new Set(['not', 'no', 'without', 'missing', 'lacking', 'never', 'except', 'excluding', 'exclude', 'non', 'nor', 'neither', 'cannot', 'arent', 'isnt', 'dont', 'doesnt', 'didnt', 'hasnt', 'havent', 'hadnt', 'wasnt', 'werent', 'wont', 'wouldnt', 'shouldnt', 'couldnt', 'cant']);
 const CONTRACTED = new Set(['aren', 'isn', 'don', 'doesn', 'didn', 'hasn', 'haven', 'hadn', 'wasn', 'weren', 'won', 'wouldn', 'shouldn', 'couldn', 'can']);
 /** Which tokens are negation words: index -> the index of its last token ("aren't" and "other than" are two tokens each). `s` is the text the tokens were cut from. */
@@ -53,7 +57,7 @@ export const skippable = (t: string): boolean => STOP.has(t) || FILLER.has(t) ||
 export const NOT_VALUE = new Set(['most', 'least', 'top', 'bottom', 'biggest', 'largest', 'smallest', 'highest', 'lowest', 'else', 'common', 'main', 'best', 'worst', 'first', 'last', 'next', 'previous', 'other', 'another', 'same', 'different', 'new', 'old', 'latest', 'oldest', 'newest', 'each', 'every', 'which', 'what', 'who', 'whose', 'when', 'where', 'why', 'whole', 'entire', 'only', 'exactly', 'exact', 'some', 'many', 'more', 'less', 'fewer', 'anyone', 'anybody', 'someone', 'somebody', 'nobody', 'anything', 'nothing', 'empty', 'blank', 'missing', 'none', 'null', 'several', 'given', 'certain', 'particular', 'specific', 'average', 'mean', 'total', 'number', 'count']);
 
 /** the words of a dimension: its synonyms and its column name */
-export function dimWords(ont: Ontology, id: string): string[] { const d = ont.dimensions[id]!; return [...(d.synonyms ?? []), ...(d.bands ? [] : [humanize(d.column).replace(/ (in|mm|cm|ft)$/, '')])].map((x) => x.toLowerCase()); }
+export function dimWords(ont: Ontology, id: string): string[] { const d = ont.dimensions[id]!; return [...(d.synonyms ?? []), ...(d.bands ? [] : [d.type === 'number' ? humanize(d.column).replace(/ (in|mm|cm|ft)$/, '') : humanize(d.column)])].map((x) => x.toLowerCase()); }
 export const entityWordsOf = (ont: Ontology, id: string): string[] => { const e = ont.entities[id]!; return contentTokens([humanize(id), e.table, ...(e.synonyms ?? [])].join(' ').replace(/_/g, ' ')); };
 
 /** cue phrase -> the string dimensions it names ("approved by", "type", "region"). `suffix` = the value may stand before it ("the X department"). */

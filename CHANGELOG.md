@@ -2,6 +2,47 @@
 
 Releases before 0.2.0 were described in the git log of the monorepo and in the harness's changelogs; this file starts with 0.2.0.
 
+## 0.2.6
+
+**Do not use 0.2.5.** Where a small word such as "done", "now", "made", "will" or "us" is also the NAME of a column, 0.2.5 dropped it and answered `ok` with the unfiltered total ("how many done events": 414 instead of 67; 0.2.4 was right). Upgrade to 0.2.6.
+
+**Behaviour changes: some `ok` figures are different, and some questions that were `ok` are now asked back (`ambiguous`) or refused.** Ontology files and configs of 0.1.x / 0.2.x load unchanged.
+
+A figure is given only for ONE reading. For a word of the grammar lists (or a value of several words that contains one) there are four outcomes:
+
+1. **grammar**: it is no value and no column's name, and it stands in a grammatical position: skipped;
+2. **a condition with one reading**, where only a condition can stand ("with status done", "done parcels", "to do orders", "are now"): applied, and `interpretation` says so;
+3. **two or more readings**: `ambiguous`, no figure, also with `allowPartial`. Each reading is listed, and `choices: { "<word>": "<reading id>" }` answers it. That is: the value or plain grammar ("how many orders have we made", "not done now", "all in all"); a value of one column and the name of another, or of a yes/no column ("done" as a status and as a column `done`; "to do" as a status and as a column `to_do`); a value that starts with a negation ("not done") and the negation of the shorter value;
+4. **no reading**: `unknown_value`, as before.
+
+**An accounting check before every figure.** A second, deliberately simple reading of the question (`accounting`) compares what the question says with what the query does, and can only refuse: a value, a negation, a period, an operator or a definition's words that the query does not use; a word with two readings that nothing pins (a column's name beside it does); a `choices` answer the query does not do exactly; a condition, grouping or period that no word of the question asks for (`refused`, `internal_mismatch`). See README "Why an answer is asked back".
+
+**Suggestions are checked.** A question offered for a reading is asked of the engine first; one that does not get that reading is not offered, and the reading says "answer with choices".
+
+**`choices` / `--choose`.** The CLI splits `--choose` at the FIRST `=` (0.2.5 and earlier split at the last, so no reading id holding `=` could be chosen), and an ambiguous answer prints one ready-to-paste command per reading. A choice takes its word: nothing else reads it again, and a negation before it belongs to the chosen reading.
+
+- **A reviewed definition is the reading of the exact phrase it names**: where a label or synonym equals the question's words (case and plural aside, "a" / "an" / "the" free), those words are no value, column name or small word of their own, unless two definitions match them, a column's name, a list, a negation or a grouping word beside the phrase says otherwise, or a longer stored value reaches beyond it.
+- **A column named by a small word is a column like any other.** A yes/no column `done`: "done tasks", "tasks are done", "tasks were done" are its yes rows (0.2.4 and 0.2.5 answered all tasks). "<column> yes" / "<column> no" asks for them by name, a name of several words too.
+- **A value of several words is read as one, before the noun too**: "to do orders" is the status "to do" (0.2.4 and 0.2.5 answered all orders).
+- **A short code written in capitals is never a small word**: "how many open AT orders" filters country "AT" (0.2.5 and earlier dropped it after another condition and answered every open order). Written small ("at") it stays a small word. Where a place can follow it ("orders AT the north depot") it may be the preposition, and the question is refused.
+- "with shape crate" where the column "shape" holds "crates" is refused (it was read as "has a shape").
+- **After a column's name the word is that column's value**: "jobs with status made" is not taken by a definition labelled "made jobs". "without status not done" is the negation of the value, not "has no status".
+- **A list after "excluding", "except", "except for", "without" or "other than" is excluded as a whole**, also across columns and yes/no columns: "excluding high and web" leaves out every high order and every web order (0.2.5 and earlier excluded "high" and REQUIRED "web"). Also joined by ",", "or", "nor" or "&". Where a later value could be either, the question is refused.
+- **After "not" or "no", "A and B" is asked back**: neither of them (`scope:all`) or only A excluded (`scope:first`). "not A and not B", "not in AT and not in DE" have one reading and are answered.
+- **A choice keeps the negation**: "excluding held and done" with `done` chosen as a yes/no column counts its "no" rows. So does a short code that is also a small word ("excluding web and OR"), which is an item of the list wherever it can govern nothing ("not held and OR" is asked back like any "not A and B"); a period listed after an excluding word ("excluding web and last month") is refused, never silently counted in.
+- **After an excluding word everything is left out; what should be counted goes before it** ("excluding", "except", "without", "other than", "apart from", "aside from", "but not", "not counting", "leaving out"): a value, comparison or period that would be required or counted within after such a word is refused, a period after it included ("orders last month excluding web" is the working form); only a last "by" / "per" grouping may stand there.
+- **Limiting words**: where a column holds "only", "just", "solely", "exclusively", "alone", "other", "but", "either", "both", "each" or "every" as a value, that word is asked back (the word, or the value) and never silently read as the value. "other than" is always the negation.
+- **Two values of one column side by side are either of them** ("north south orders", "AT DE orders"), and the answer says so. With another word between them they are refused; "A or B", "A, B and C" are one list.
+- "amount over 100" beside a column that holds the value "over" is the comparison, and is answered.
+- **"not A or B" with B bare** ("not on hold or done", two different columns) is refused: the negation may reach both or only the first.
+- **"tasks were done" beside a date column `done_at` that is empty for some rows** is refused (0.2.5 and earlier read "done" as grammar and answered all rows); name the column ("with done at") or a period ("done this month"). A date column that is never empty changes nothing ("orders were created").
+- **The period does not take a value's word**: "orders in IN today" and "from IN last month" keep the country "IN". A code written in capitals where it could be the period's own preposition ("orders IN today") is `ambiguous`.
+- **A small word is never taken from a longer value**: "all" is not read as "all clear" (0.2.5 and earlier matched it in part).
+- **"HR customers orders" counts orders**: of a parent's noun followed by its child's noun, the second is what is counted (0.2.5 and earlier counted the customers who have orders).
+- **A unit suffix is dropped from a column name only for number columns**: `made_in` is "made in", no longer also "made".
+- A column value that is also the name of a column of the query is no longer excused as that name: it is used or reported.
+- Answered again (refused by 0.2.5): "can you tell me how many orders we got", "how many documents got approved last week", "how many documents except those in Sales".
+
 ## 0.2.5
 
 **Behaviour changes: some `ok` figures are different, and some questions that were `ok` are now refused.** Ontology files and configs of 0.1.x / 0.2.x load unchanged.

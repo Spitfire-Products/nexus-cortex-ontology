@@ -23,7 +23,8 @@ Trust, proposals and lineage (0.2.0; a person's acts, none of them is an agent t
 
 Ask:
   ask <question>                nexus-ontology ask "total amount by region last month"
-      options: --source <name>, --choose <mention>=<id> (answer an "ambiguous" result), --json,
+      options: --source <name>, --choose <mention>=<id> (answer an "ambiguous" result: it prints
+               the whole command per reading; split at the first "=", the id may hold "=" itself), --json,
                --allow-partial (answer even though words of the question were not used; off by default: such a question is unanswerable)
                --timezone <zone> (IANA, e.g. Europe/Paris: the zone "today", "this week" and "last month" are read in; default:
                "timezone" in the config, else the TZ variable, else the system zone)

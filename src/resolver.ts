@@ -15,7 +15,7 @@ import { parseTime } from './time.js';
 import { FILLER, STOP, contentTokens, preprocess, stem, tokenize } from './util.js';
 import { operatorsIn } from './operators.js';
 import { defaultZone, isUtc, wallClock } from './time.js';
-import { NEGATORS, NOT_VALUE, codeKey, cuePhrases, dateColumnWords, dimLabel, dimWords, entityWordsOf, escRe, findCodes, groupWords, humanize, namePhrases, negationsIn, skippable, tokOffsets, verbRoot, type Tok } from './language.js';
+import { EXCLUDING, LIMITERS, NEGATORS, NOT_VALUE, codeKey, cuePhrases, dateColumnWords, dimLabel, dimWords, entityWordsOf, escRe, findCodes, groupWords, humanize, namePhrases, negationsIn, skippable, tokOffsets, verbRoot, type Tok } from './language.js';
 import { nearest } from './nearest.js';
 import { readGrammar } from './grammar.js';
 
@@ -128,15 +128,193 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
   const codes = findCodes(s).filter((c) => !phrasesOfOntology.some((p) => p.includes(c.text)));
   for (const c of codes) consume(c.start, c.end);
 
+  // 0b. (0.2.6) what a word of the grammar lists could be besides grammar: a stored value, the name of a column; and the values of several words ("to do")
+  const everyValueDim = Object.keys(ont.dimensions).filter((id) => linker.has(id) && ont.dimensions[id]!.type !== 'date');
+  const holds = (d: string, w: string): boolean => linker.lookup(d, w).length > 0 || (stem(w) !== w && linker.lookup(d, w.slice(0, -1)).length > 0);
+  const isStored = (w: string): boolean => everyValueDim.some((d) => holds(d, w)) || !!linker.holders(w)?.length;
+  const listed = (w: string): boolean => STOP.has(w) || FILLER.has(w) || (LIMITERS.has(w) && isStored(w));
+  const names = new Map<string, string[][]>(Object.keys(ont.dimensions).map((id) => [id, namePhrases(ont, id)]));
+  /** the columns whose own name is this one word */
+  const namedBy = (w: string): string[] => Object.keys(ont.dimensions).filter((id) => names.get(id)!.some((p) => p.length === 1 && p[0] === stem(w)));
+  /** the definitions whose whole synonym is this one word */
+  const definitionsNamed = (w: string): string[] => Object.entries(ont.metrics).filter(([, m]) => m.synonyms.some((x) => { const t = tokenize(x.toLowerCase()); return t.length === 1 && stem(t[0]!) === stem(w); })).map(([id]) => id);
+  const need = new Set<string>();
+  /** could the column be a yes/no column? (asked of the source when not known yet) */
+  const flagLike = (id: string): boolean => {
+    if (ont.dimensions[id]!.type === 'date') return false;
+    const k = linker.columnKind(id); if (!k) { need.add(id); return true; }
+    return k.kind === 'yesno' || k.kind === 'unreadable';
+  };
+  const flagsNamed = (w: string): string[] => namedBy(w).filter(flagLike);
+  const definitionPhrases = new Set(Object.values(ont.metrics).flatMap((m) => m.synonyms).map((x) => tokenize(x.toLowerCase()).join(' ')));   // (a column's name may be a value too: then two readings)
+  /** token start -> the value of several words it is part of */
+  const inValue = new Map<number, { start: number; end: number; text: string }>();
+  for (let n = 6; n >= 2; n--) for (let i = 0; i + n <= allToks.length; i++) {
+    const win = allToks.slice(i, i + n);
+    if (!win.some((t) => listed(t.t)) || win.some((t, k) => inValue.has(t.start) || !free(t.start, t.end) || (k > 0 && !/^[\s\-/]*$/.test(s.slice(win[k - 1]!.end, t.start))))) continue;
+    const text = win.map((t) => t.t).join(' '); if (definitionPhrases.has(text)) continue;
+    if (!everyValueDim.some((d) => linker.lookup(d, text).some((cl) => [cl.label, ...cl.raws].some((r) => tokenize(String(r).toLowerCase()).join(' ') === text)))) continue;
+    const span = { start: win[0]!.start, end: win[n - 1]!.end, text }; for (const t of win) inValue.set(t.start, span);
+  }
+  // (0.2.6) a value that starts with a negation ("not done") can be the negation of a shorter value or of a yes/no column too
+  const restHeld = (from: number, to: number): boolean => { const text = allToks.slice(from, to).map((t) => t.t).join(' '); return everyValueDim.some((d) => linker.lookup(d, text).length > 0) || [...names.entries()].some(([id, ps]) => ps.some((p) => p.join(' ') === allToks.slice(from, to).map((t) => stem(t.t)).join(' ')) && flagLike(id)); };
+  for (let n = 6; n >= 2; n--) for (let i = 0; i + n <= allToks.length; i++) {
+    const win = allToks.slice(i, i + n);
+    if (!NEGATORS.has(win[0]!.t) || win.some((t, k) => inValue.has(t.start) || !free(t.start, t.end) || (k > 0 && !/^[\s\-/]*$/.test(s.slice(win[k - 1]!.end, t.start))))) continue;
+    const text = win.map((t) => t.t).join(' ');
+    if (!everyValueDim.some((d) => linker.lookup(d, text).some((cl) => [cl.label, ...cl.raws].some((r) => tokenize(String(r).toLowerCase()).join(' ') === text))) || !restHeld(i + 1, i + n)) continue;
+    const span = { start: win[0]!.start, end: win[n - 1]!.end, text }; for (const t of win) inValue.set(t.start, span);
+  }
+  /** (0.2.6) a two- or three-letter code written in capitals that is stored in capitals ("AT", "IN", "NO"): never a small word */
+  const codeTokens = new Set<number>(); const codeWritten = new Map<string, string>();
+  /** a word written as a code is read case-sensitively: "NO" is no spelling of a column's "no" */
+  const asWritten = (cl: Cluster, text: string): boolean => { const w = codeWritten.get(text); return !w || [cl.label, ...cl.raws].includes(w); };
+  if (question !== question.toUpperCase()) for (const [k, t] of allToks.entries()) {
+    if (t.t.length > 3) continue;
+    const written = [...question.matchAll(new RegExp(`(?<![\\p{L}\\p{N}])${escRe(t.t)}(?![\\p{L}\\p{N}])`, 'giu'))][allToks.slice(0, k).filter((x) => x.t === t.t).length]?.[0];
+    if (!written || written !== written.toUpperCase() || !/^\p{Lu}+$/u.test(written)) continue;
+    if (everyValueDim.some((d) => linker.lookup(d, t.t).some((cl) => [cl.label, ...cl.raws].includes(written)))) { codeTokens.add(t.start); codeWritten.set(t.t, written); }
+  }
+  /** (0.2.6) words a `choices` answer read as a value: no column name, cue or definition may take them again */
+  const pinned = new Set<number>();
+  for (const [key, id] of Object.entries(choices)) {
+    if (!id.includes('=')) continue; const k = tokOffsets(key.toLowerCase()).map((t) => t.t);
+    for (let i = 0; k.length && i + k.length <= allToks.length; i++) if (k.every((w, j) => allToks[i + j]!.t === w)) { for (let j = 0; j < k.length; j++) pinned.add(allToks[i + j]!.start); break; }
+  }
+  /** token starts where a stored value that begins with a negation stands ("not done", "non conforming") */
+  const negativeValueAt = new Set<number>();
+  for (const [i, t] of allToks.entries()) if (NEGATORS.has(t.t)) for (let n = 2; n <= 6 && i + n <= allToks.length; n++) { const text = allToks.slice(i, i + n).map((x) => x.t).join(' '); if (everyValueDim.some((d) => linker.lookup(d, text).some((cl) => [cl.label, ...cl.raws].some((r) => tokenize(String(r).toLowerCase()).join(' ') === text)))) negativeValueAt.add(t.start); }
+  /** conditions that could as well be grammar where they stand, besides those `grammar.ts` finds */
+  const alsoGrammar = new Set<number>();
+
+  // 0c. (0.2.6) a negation before a LIST of values and columns ("excluding high and web", "not north, paid"): how far it reaches
+  interface NegList { neg: number; excluding: boolean; /** token ranges */ items: Array<[number, number]>; all: boolean; first: boolean; mention: string }
+  const negLists: NegList[] = [];
+  /** the first item a negation reaches, past "the" or "in" ("not in OR"): its token start -> the negator's token */
+  const reached = new Map<number, number>();
+  {
+    /** words a `choices` answer reads as a condition, wherever they stand: an ITEM of a list, never a joiner or a preposition of it (a "not …" reading carries its own negation) */
+    const picked = new Map<number, number>(); const asGrammar = new Set<string>();
+    for (const [key, id] of Object.entries(choices)) {
+      const k = tokOffsets(key.toLowerCase()).map((t) => t.t); if (!k.length) continue;
+      if (id === 'grammar' || id.startsWith('metric:')) { asGrammar.add(k.join(' ')); continue; }
+      if (!id.includes('=') || id.startsWith('not:') || (id.endsWith('=no') && NEGATORS.has(k[0]!))) continue;   // (those carry their own negation)
+      for (let i = 0; i + k.length <= allToks.length; i++) if (k.every((w, j) => allToks[i + j]!.t === w)) picked.set(i, i + k.length);
+    }
+    const JOIN = ['and', 'or', 'nor'];
+    /** is the word at k chosen as a condition? A chosen value that BEGINS with a negation ("not done") is an item only of an excluding word's list; after "not" it keeps its own "not" */
+    let excl = false;
+    const chosenItem = (k: number): boolean => picked.has(k) && (excl || !NEGATORS.has(allToks[k]!.t));
+    /** nothing after token k that it could govern: the end, punctuation or a joiner ("web and OR", not "web and in north") */
+    const ending = (k: number): boolean => { const n = allToks[k + 1]; return !n || JOIN.includes(n.t) || /[^\s\-/_]/.test(s.slice(allToks[k]!.end, n.start)); };
+    /** a small word that is a stored value (a code such as "OR", "IN", "AT") standing where only a value can: an item like any other */
+    const smallValue = (k: number): boolean => { const t = allToks[k]!; return (codeTokens.has(t.start) || (STOP.has(t.t) && isStored(t.t))) && !asGrammar.has(t.t) && (ending(k) || (codeTokens.has(t.start) && (nounEnd(k + 1) > k + 1 || ['one', 'ones'].includes(allToks[k + 1]?.t ?? '')))); };
+    /** after an excluding word an item may come wrapped in a little clause of its own ("orders from AT", "those with X", "the ones that are X"): the words are
+     * the item's wrapper, never the start of something wanted */
+    const WRAPPER = new Set(['a', 'an', 'the', 'any', 'those', 'these', 'ones', 'one', 'from', 'in', 'of', 'with', 'for', 'at', 'on', 'that', 'which', 'are', 'is', 'were', 'was', 'also', 'then', 'both', 'either']);
+    const unwrap = (k: number): number => {
+      for (let j = k; ;) {
+        const t = allToks[j]; if (!t || chosenItem(j) || codeTokens.has(t.start) || (STOP.has(t.t) && isStored(t.t) && ending(j))) return j;
+        const n = nounEnd(j); if (n > j && allToks[n]) { j = n; continue; }
+        if (WRAPPER.has(t.t) && allToks[j + 1]) { j++; continue; }
+        return j;
+      }
+    };
+    /** "and" / "or" / "nor" at k is an item, not a joiner: chosen as a value, or a small value after a joiner or at the very end */
+    const itemWord = (k: number, joined: boolean): boolean => (chosenItem(k) || smallValue(k)) && (!allToks[k + 1] || (joined && ending(k)));
+    /** the value or column named from token k on: the token after it */
+    const itemAt = (k: number): { to: number; cued: boolean } | undefined => {
+      const t = allToks[k]; if (!t || !free(t.start, t.end) || NEGATORS.has(t.t) && !codeTokens.has(t.start) && !chosenItem(k)) return undefined;
+      if (['over', 'under', 'above', 'below'].includes(t.t) && /^\d/.test(allToks[k + 1]?.t ?? '')) return undefined;
+      const run = (a: number, n: number): string => allToks.slice(a, a + n).map((x) => x.t).join(' ');
+      const value = (a: number): number => { for (let n = 6; n >= 1; n--) { if (a + n > allToks.length) continue; const text = run(a, n); if (n === 1 && (STOP.has(text) || /^\d+$/.test(text)) && !codeTokens.has(allToks[a]!.start) && !chosenItem(a) && !smallValue(a)) continue; if (everyValueDim.some((d) => holds(d, text))) return a + n; } return -1; };
+      const name = (a: number): number => { let best = -1; for (const ps of names.values()) for (const p of ps) if (p.every((w, i) => !!allToks[a + i] && stem(allToks[a + i]!.t) === w)) best = Math.max(best, a + p.length); return best; };
+      const v = value(k); const n = name(k); let to = Math.max(v, n); if (to < 0 && chosenItem(k)) to = picked.get(k)!; if (to < 0) return undefined;
+      let cued = false;
+      // "status done", "done no", "high priority"
+      if (n >= 0 && n >= v) { let j = n; if (allToks[j]?.t === 'is') j++; const after = value(j); if (after > 0) { to = after; cued = true; } else if (['yes', 'no'].includes(allToks[j]?.t ?? '')) { to = j + 1; cued = true; } }
+      else { const after = name(to); if (after > 0 && value(to) < 0) to = after; }
+      return { to, cued };
+    };
+    /** does a column's name stand among these words? */
+    const columnNamed = (from: number, to: number): boolean => Array.from({ length: to - from }, (_, i) => from + i).some((k) => [...names.values()].some((ps) => ps.some((p) => p.every((w, i) => !!allToks[k + i] && stem(allToks[k + i]!.t) === w))));
+    const nounEnd = (k: number): number => { for (const e of Object.entries(ont.entities).flatMap(([id, x]) => [humanize(id), ...(x.synonyms ?? [])])) { const w = tokenize(e.toLowerCase()).map(stem); if (w.length && w.every((x, i) => !!allToks[k + i] && stem(allToks[k + i]!.t) === x)) return k + w.length; } return k; };
+    /** past "the", and a preposition before the item ("not in AT") */
+    const lead = (k: number): number => { let j = k; while (allToks[j] && !codeTokens.has(allToks[j]!.start) && !chosenItem(j) && ['a', 'an', 'the', 'any', 'in', 'from', 'at', 'on', 'of', 'for', 'with'].includes(allToks[j]!.t) && !ending(j)) j++; return j; };
+    for (const [a, b] of negationsIn(s, allToks)) {
+      const word = allToks[a]!.t; if (word === 'nor' || word === 'neither' || inValue.has(allToks[a]!.start) || !free(allToks[a]!.start, allToks[b]!.end) || codeTokens.has(allToks[a]!.start)) continue;
+      const excluding = EXCLUDING.has(word); excl = excluding;
+      let k = lead(b + 1); if (excluding && !chosenItem(k) && ['both', 'either'].includes(allToks[k]?.t ?? '')) k = lead(k + 1); let item = itemAt(k); if (!item && excluding) { k = unwrap(k); item = itemAt(k); } if (!item) continue;
+      reached.set(allToks[k]!.start, a);
+      const items: Array<[number, number]> = [[k, item.to]]; let ands = 0; let ors = 0; let commas = 0;
+      for (;;) {
+        let j = nounEnd(items[items.length - 1]![1]); if (excluding && ['one', 'ones'].includes(allToks[j]?.t ?? '')) j++; const last = allToks[j - 1]!; const next = allToks[j]; if (!next) break;
+        let joined = /,/.test(s.slice(last.end, next.start)); if (joined) commas++;
+        if (/[&+]/.test(s.slice(last.end, next.start))) { joined = true; ands++; }
+        while (allToks[j] && JOIN.includes(allToks[j]!.t) && !itemWord(j, joined)) { joined = true; if (allToks[j]!.t === 'and') ands++; else ors++; j++; }
+        if (!joined) break;
+        // (a preposition here starts a clause of its own: "without a colour and of type drum")
+        k = j; // ("and also …" after an excluding word adds a condition: not an item; so does a verb's phrase, "and handled by …")
+        while (!chosenItem(k) && ['a', 'an', 'the', 'any', ...(excluding ? ['both', 'either', 'then'] : ['also'])].includes(allToks[k]?.t ?? '')) k++; item = itemAt(k);
+        // (a later item in a little clause of its own is taken only as a BARE value: "and of type drum", "or that are fragile" name a column and stay unread,
+        // so that the question is refused below instead of being read either way)
+        if (!item && excluding) { const w = unwrap(k); const found = itemAt(w); if (found && !columnNamed(w, found.to)) { k = w; item = found; } }
+        if (!item || (item.cued && !excluding) || (k + 1 < item.to && ['by', 'to', 'for', 'with'].includes(allToks[k + 1]?.t ?? ''))) break;
+        items.push([k, item.to]);
+      }
+      // after "not" / "no", a list joined by "or" ("not red, blue or green") keeps the reading it had
+      const joins = ands > 0 || (commas > 0 && !ors);
+      // ("no X, Y nor Z", "not X, Y or Z": none of them)
+      const none = excluding || (!joins && commas > 0);
+      if (items.length < 2 || (!none && !joins)) continue;
+      const mention = s.slice(allToks[items[0]![0]]!.start, allToks[items[items.length - 1]![1] - 1]!.end);
+      const pick = none ? undefined : choices[mention];
+      negLists.push({ neg: a, excluding, items, mention, all: none || pick === 'scope:all', first: pick === 'scope:first' });
+      if (none || pick === 'scope:all' || pick === 'scope:first') continue;
+      // two readings: the negation reaches every item, or only the first
+      const text = ([x, y]: [number, number]): string => original(s.slice(allToks[x]!.start, allToks[y - 1]!.end));
+      const no = word === 'no' ? 'no' : 'not';
+      const head = s.slice(0, allToks[a]!.start); const tail = s.slice(allToks[items[items.length - 1]![1] - 1]!.end).replace(/[?.!]+\s*$/, '');
+      const ask = (middle: string): string => `${head}${middle}${tail}`.replace(/\s+/g, ' ').trim();
+      out.clarifications.push({ kind: 'value', mention, question: `"${no} ${mention}" can be read in more than one way here. Which do you mean?`, interpretations: [
+        { id: 'scope:all', label: `none of them (${items.map((x) => `${no} ${text(x)}`).join(', ')}); ask: ${ask(items.map((x) => `${no} ${text(x)}`).join(' and '))}` },
+        { id: 'scope:first', label: `only "${text(items[0]!)}" is excluded, and ${items.slice(1).map(text).join(', ')} is required; ask: ${ask(`${items.slice(1).map(text).join(' and ')} and ${no} ${text(items[0]!)}`)}` },
+      ] });
+    }
+  }
+  /** does this token stand in a list every item of which is excluded? */
+  const excluded = (start: number): boolean => negLists.some((l) => l.all && l.items.some(([x, y]) => start >= allToks[x]!.start && start <= allToks[y - 1]!.start));
+  /** the later items of a list only whose first is excluded: no negation reaches them */
+  const required = (start: number): boolean => negLists.some((l) => l.first && l.items.slice(1).some(([x, y]) => start >= allToks[x]!.start && start <= allToks[y - 1]!.start));
+
   // 1. time
   let time: SemanticQuery['time']; let timeText = '';
   // day, week and month words mean the days of the configured zone: the reader is given that zone's wall clock
   const zone = opts.zone ?? defaultZone(); const localNow = wallClock(opts.now, zone); let timeSpan: [number, number] | undefined;
-  { const v = view(); const tm = parseTime(v, ont.time, localNow); if (tm) { const i = v.indexOf(tm.matched); const lead = /(?<![a-z0-9]|\d\s)(?:over|during|within|throughout|across|in|for|from)\s+(?:the\s+)?$/.exec(v.slice(0, i)); timeSpan = [lead ? lead.index : i, i + tm.matched.length]; consume(timeSpan[0], timeSpan[1]); time = { ...tm.range, ...(isUtc(zone) ? {} : { zone }) }; timeText = tm.matched; } }
+  { const v = view(); const tm = parseTime(v, ont.time, localNow); if (tm) { const i = v.indexOf(tm.matched); const lead = /(?<![a-z0-9]|\d\s)(?:over|during|within|throughout|across|in|for|from)\s+(?:the\s+)?$/.exec(v.slice(0, i)); timeSpan = [lead ? lead.index : i, i + tm.matched.length];
+    // (0.2.6) "in IN today", "from IN last month", "walk in today": a word that is a value where it stands is left to be one, and the period starts after it
+    for (;;) {
+      const k = allToks.findIndex((t) => t.start >= timeSpan![0]); const t = allToks[k]; if (!t || t.end >= timeSpan[1]) break;
+      const phrase = inValue.get(t.start);
+      if (phrase) { if (phrase.end >= timeSpan[1]) break; timeSpan[0] = allToks.find((x) => x.start >= phrase.end)!.start; continue; }
+      if (!['in', 'for', 'from', 'on', 'of'].includes(t.t) || !isStored(t.t)) break;
+      const before = allToks[k - 1]?.t ?? '';
+      const governs = (w: string): boolean => ['in', 'from', 'for', 'of', 'at', 'on', 'to', 'with', 'by'].includes(w) || NEGATORS.has(w) || (!!w && namedBy(w).length > 0);
+      // the word before it governs it ("in IN", "from IN", "country IN", "not IN"); or it is written as a code ("IN") in a question that is not all capitals
+      // (not when that word is itself the value another word governs: "in AT in the last 7 days")
+      const governed = governs(before) && !(isStored(before) && ['in', 'from', 'for', 'of', 'at', 'on', 'to', 'with', 'by'].includes(allToks[k - 2]?.t ?? ''));
+      const nth = allToks.slice(0, k).filter((x) => x.t === t.t).length;
+      const written = [...question.matchAll(new RegExp(`(?<![\\p{L}\\p{N}])${escRe(t.t)}(?![\\p{L}\\p{N}])`, 'giu'))][nth]?.[0];
+      const code = !governed && written === t.t.toUpperCase() && question !== question.toUpperCase();
+      if (!governed && !code) break;
+      if (code) alsoGrammar.add(t.start);
+      timeSpan[0] = allToks[k + 1]!.start;
+    }
+    consume(timeSpan[0], timeSpan[1]); time = { ...tm.range, ...(isUtc(zone) ? {} : { zone }) }; timeText = tm.matched; } }
 
   // "across all departments", "for all types": says "everything"
   const everyNoun = [...new Set([...Object.keys(ont.dimensions).flatMap((id) => dimWords(ont, id)), ...Object.entries(ont.entities).flatMap(([id, e]) => [humanize(id), ...(e.synonyms ?? [])].map((x) => x.toLowerCase()))])].sort((a, b) => b.length - a.length);
-  for (const m of view().matchAll(new RegExp(`(?<![a-z0-9])(?:across|in|for|from|of)\\s+all\\s+(?:(?:the|our)\\s+)?(?:${everyNoun.map(escRe).join('|')})(?:e?s)?(?![a-z0-9])`, 'g'))) consume(m.index!, m.index! + m[0].length);
+  if (!isStored('all')) for (const m of view().matchAll(new RegExp(`(?<![a-z0-9])(?:across|in|for|from|of)\\s+all\\s+(?:(?:the|our)\\s+)?(?:${everyNoun.map(escRe).join('|')})(?:e?s)?(?![a-z0-9])`, 'g'))) consume(m.index!, m.index! + m[0].length);
 
   // the entity nouns of the question, and its SUBJECT: the first one in the head phrase ("how many DEPOTS have …", "DEPOTS with …")
   const entityPhrases = Object.entries(ont.entities).flatMap(([id, e]) => [humanize(id), ...(e.synonyms ?? [])].map((x) => ({ id, words: tokenize(x.toLowerCase()).map(stem) }))).filter((p) => p.words.length).sort((a, b) => b.words.length - a.words.length);
@@ -150,27 +328,108 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
     while (k >= 0 && allToks[k] && ['of', 'the', 'a', 'an', 'all', 'our', 'your', 'these', 'those', 'total', 'distinct', 'different', 'only', 'just'].includes(allToks[k]!.t)) k++;
     for (; k >= 0 && k < allToks.length; k++) {
       const t = allToks[k]!; if (SUBJECT_END.has(t.t) || !free(t.start, t.end)) break;
-      const e = entityAt(k); if (e) { subject = { entity: e.id, start: t.start, end: allToks[k + e.words.length - 1]!.end }; break; }
+      const e = entityAt(k); if (!e) continue;
+      // (0.2.6) "customers orders", "a depot's parcels": the noun after a parent's noun is the head; it is what is counted
+      let at = k; let head = e;
+      for (;;) {
+        let j = at + head.words.length; if (allToks[j]?.t === 's' && /^['’]$/.test(s.slice(allToks[j - 1]!.end, allToks[j]!.start))) j++;
+        const next = entityAt(j); if (!next || !/^[\s'’]*$/.test(s.slice(allToks[j - 1]!.end, allToks[j]!.start)) || !Object.values(ont.joins ?? {}).some((x) => x.from === next.id && x.to === head.id)) break;
+        at = j; head = next;
+      }
+      subject = { entity: head.id, start: allToks[at]!.start, end: allToks[at + head.words.length - 1]!.end }; break;
     }
   }
 
   // 1b. which of the small words are grammar HERE (`grammar.ts`); the rest are content words from here on: linked when a value, else reported
-  const everyValueDim = Object.keys(ont.dimensions).filter((id) => linker.has(id) && ont.dimensions[id]!.type !== 'date');
-  const holds = (d: string, w: string): boolean => linker.lookup(d, w).length > 0 || (stem(w) !== w && linker.lookup(d, w.slice(0, -1)).length > 0);
+  /** "status done", "done yes": the word at k is a column's name, followed by a value of that column */
+  const naming = (k: number): boolean => {
+    const t = allToks[k]; if (!t || inValue.has(t.start)) return false;
+    let j = k + 1; if (allToks[j]?.t === 'is') j++;
+    return namedBy(t.t).some((d) => [1, 2, 3, 4].some((n) => { const run = allToks.slice(j, j + n); const text = run.map((x) => x.t).join(' '); return run.length === n && !codeTokens.has(run[0]!.start) && (linker.has(d) ? linker.lookup(d, text).length > 0 : n === 1 && (text === 'yes' || text === 'no') && flagLike(d)); }));
+  };
   const words = readGrammar({
-    s, toks: allToks, free: (t) => free(t.start, t.end), noun: (k) => !!entityAt(k),
-    isValue: (w) => everyValueDim.some((d) => holds(d, w)) || !!linker.holders(w)?.length,
+    s, toks: allToks, free: (t) => free(t.start, t.end), fixed: (t) => inValue.has(t.start), code: (t) => codeTokens.has(t.start), naming, noun: (k) => !!entityAt(k),
+    isValue: (w) => isStored(w) || flagsNamed(w).length > 0,
+    isName: (w) => namedBy(w).length > 0 || definitionsNamed(w).length > 0,
     cues: Object.keys(ont.dimensions).filter((id) => ont.dimensions[id]!.type === 'string').flatMap((id) => dimWords(ont, id)),
     phrases: [...phrasesOfOntology, ...Object.values(ont.metrics).flatMap((m) => (m.label ? [m.label] : [])), ...Object.keys(ont.dimensions).flatMap((id) => dimWords(ont, id)), ...Object.entries(ont.entities).flatMap(([id, e]) => [humanize(id), ...(e.synonyms ?? [])])],
     ...(timeSpan ? { timeStart: timeSpan[0] } : {}),
   });
   const unasked = words.probe.filter((w) => !linker.holders(w)); if (unasked.length) out.probe = unasked;
+  if (need.size) out.need = [...need];
   const stopped = (t: Tok): boolean => STOP.has(t.t) && !words.content.has(t.start);
   const filled = (t: Tok): boolean => FILLER.has(t.t) && !words.content.has(t.start);
   const skips = (t: Tok): boolean => !words.content.has(t.start) && skippable(t.t);
 
   // 2. metric
-  const toks0 = tokOffsets(view()); const stems = toks0.map((t) => (STOP.has(t.t) ? '' : stem(t.t)));
+  const toks0 = tokOffsets(view());
+  // (0.2.6) "with status made": after the column's name the word is that column's value, and no definition labelled with it ("made jobs") takes it
+  const cuedValue = new Set<number>();
+  {
+    const valueColumns = Object.keys(ont.dimensions).filter((id) => linker.has(id) && ont.dimensions[id]!.type === 'string');
+    for (const q of cuePhrases(ont, (d) => valueColumns.includes(d))) for (const m of s.matchAll(new RegExp(`(?<![a-z0-9])${escRe(q.phrase)}\\s+(?:(?:is|=|:)\\s*)?(?:not\\s+)?`, 'g'))) {   // ("with status not made" too)
+      const from = allToks.findIndex((t) => t.start >= m.index! + m[0].length); if (from < 0 || allToks[from]!.start !== m.index! + m[0].length) continue;
+      for (let n = 4; n >= 1; n--) { const run = allToks.slice(from, from + n); if (run.length === n && q.dims.some((d) => valueColumns.includes(d) && linker.lookup(d, run.map((t) => t.t).join(' ')).length > 0)) { for (const t of run) cuedValue.add(t.start); break; } }
+    }
+  }
+  const stems = toks0.map((t) => (STOP.has(t.t) || cuedValue.has(t.start) || pinned.has(t.start) ? '' : stem(t.t)));
+  // (0.2.6) a definition's label or synonym that EXACTLY equals a maximal phrase of the question is THE reading of that phrase: its words are no value,
+  // column name, small word or operator of their own. Not so when two definitions tie, a column's name (or a list, a negation, a grouping word) outside the
+  // phrase says otherwise, or a longer stored value or column name reaches beyond it.
+  interface Exact { id: string; from: number; to: number; start: number; end: number }
+  const exact: Exact[] = [];
+  {
+    const ARTICLES = new Set(['a', 'an', 'the']);   // (never "of": "total of parcels" is not "total parcels")
+    const article = (w: string): boolean => ARTICLES.has(w) && !isStored(w) && !namedBy(w).length;
+    const found: Exact[] = [];
+    for (const [id, m] of Object.entries(ont.metrics)) for (const x of new Set([...m.synonyms, ...(m.label ? [m.label] : [])])) {
+      const want = tokenize(x.toLowerCase()).map(stem); if (!want.length) continue;
+      for (let from = 0; from < allToks.length; from++) {
+        if (article(allToks[from]!.t)) continue;
+        let to = from; let k = 0;
+        while (k < want.length) {
+          const t = allToks[to]; if (!t || !free(t.start, t.end) || (to > from && !/^[\s\-/'’]*$/.test(s.slice(allToks[to - 1]!.end, t.start)))) break;
+          if (stem(t.t) === want[k]) { k++; to++; } else if (ARTICLES.has(want[k]!)) k++; else if (article(t.t) && !words.content.has(t.start) && !ARTICLES.has(allToks[to - 1]?.t ?? '')) to++; else break;
+        }
+        if (k === want.length && !found.some((f) => f.id === id && f.from === from && f.to === to)) found.push({ id, from, to, start: allToks[from]!.start, end: allToks[to - 1]!.end });
+      }
+    }
+    const run = (a: number, b: number): string => allToks.slice(a, b).map((t) => t.t).join(' ');
+    const isName = (d: string, a: number, b: number): boolean => { const w = allToks.slice(a, b).map((t) => stem(t.t)).join(' '); return names.get(d)!.some((p) => p.join(' ') === w) || dimWords(ont, d).some((p) => tokenize(p).map(stem).join(' ') === w); };
+    const nameEnds = (d: string, k: number, before: number): boolean => [1, 2, 3, 4].some((n) => k - n >= 0 && k - n < before && isName(d, k - n, k));
+    const nameStarts = (d: string, k: number, after: number): boolean => [1, 2, 3, 4].some((n) => k + n <= allToks.length && k + n > after && isName(d, k, k + n));
+    const joins = (k: number): boolean => ['or', 'and', 'nor'].includes(allToks[k]?.t ?? '') || (k >= 0 && !!allToks[k + 1] && /[,&]/.test(s.slice(allToks[k]!.end, allToks[k + 1]!.start)));
+    /** is the word before token k (past a joiner) a value of column d? */
+    const valueBefore = (d: string, k: number): boolean => { let j = k - 1; const joined = joins(j); while (['or', 'and', 'nor', 'the'].includes(allToks[j]?.t ?? '')) j--; return joined && j >= 0 && [1, 2, 3].some((n) => j - n + 1 >= 0 && holds(d, run(j - n + 1, j + 1))); };
+    const valueAfter = (d: string, k: number): boolean => { let j = k; const joined = joins(['or', 'and', 'nor'].includes(allToks[k]?.t ?? '') ? k : k - 1); while (['or', 'and', 'nor', 'the'].includes(allToks[j]?.t ?? '')) j++; return joined && [1, 2, 3].some((n) => j + n <= allToks.length && holds(d, run(j, j + n))); };
+    const reaches = (f: Exact): boolean => {
+      for (let a = Math.max(0, f.from - 5); a < f.to; a++) for (let b = Math.max(a + 1, f.from + 1); b <= Math.min(allToks.length, a + 6); b++) {
+        if (a >= f.from && b <= f.to) continue;
+        if (everyValueDim.some((d) => holds(d, run(a, b))) || [...names.values()].some((ps) => ps.some((p) => p.join(' ') === allToks.slice(a, b).map((t) => stem(t.t)).join(' ')))) return true;
+      }
+      return false;
+    };
+    const cued = (f: Exact): boolean => {
+      for (let a = f.from; a < f.to; a++) for (let b = a + 1; b <= f.to; b++) for (const d of everyValueDim) {
+        if (!holds(d, run(a, b)) && !holds(d, `${run(a, b)}s`)) continue;
+        let k = a; while (k > 0 && ['is', 'of', 'equals', 'not', 'the', 'a', 'an'].includes(allToks[k - 1]!.t)) k--;
+        if (nameEnds(d, k, f.from) || nameStarts(d, b, f.to) || valueBefore(d, f.from) || valueAfter(d, f.to)) return true;
+      }
+      return false;
+    };
+    const otherwise = (f: Exact): boolean => {
+      let k = f.from - 1; while (k >= 0 && ['a', 'an', 'the', 'any', 'of', 'yet', 'even', 'in', 'from', 'at', 'for', 'with'].includes(allToks[k]!.t)) k--;
+      if (NEGATORS.has(allToks[k]?.t ?? '') || ['by', 'per', 'each', 'every'].includes(allToks[k]?.t ?? '')) return true;
+      return allToks.slice(f.from, f.to).some((t, i) => cuedValue.has(t.start) || pinned.has(t.start) || negLists.some((l) => l.items.some(([x, y]) => f.from + i >= x && f.from + i < y)));
+    };
+    for (const f of found) {
+      const size = f.to - f.from;
+      if (found.some((g) => g !== f && g.from <= f.from && g.to >= f.to && g.to - g.from > size)) continue;   // (not maximal)
+      if (found.some((g) => g.id !== f.id && g.from < f.to && f.from < g.to && g.to - g.from >= size)) continue;   // (two definitions: a tie)
+      if (!reaches(f) && !cued(f) && !otherwise(f)) exact.push(f);
+    }
+  }
+  const inPhrase = (f: Exact, t: Tok): boolean => t.start >= f.start && t.end <= f.end;
   const negs0 = negationsIn(s, toks0); const contracted = [...negs0].filter(([a, b]) => toks0[b]!.t === 't' && a !== b).map(([, b]) => b);
   // words that name a grouping ("per department") are a weak match for a metric: "documents per department" counts documents, grouped by department
   const inGroup = new Set<number>();
@@ -218,6 +477,11 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
         if (!best || c.score > best.score || (c.score === best.score && (c.outside > best.outside || (c.outside === best.outside && c.span < best.span)))) best = c;
       }
     }
+    // the exact phrase is where this definition is matched
+    for (const f of exact) if (f.id === id) {
+      const idx = toks0.flatMap((t, i) => (inPhrase(f, t) && stems[i] ? [i] : []));
+      if (idx.length && (!best || idx.length >= best.score)) best = { id, score: idx.length, span: Math.max(...idx) - Math.min(...idx) + 1, idx, outside: idx.filter((i) => !inGroup.has(i)).length };
+    }
     if (best) cands.push(best);
   }
   if (cands.some((c) => c.outside > 0)) cands = cands.filter((c) => c.outside > 0);
@@ -263,6 +527,11 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
   const fewest = Math.min(...leading.map((c) => c.idx.length - c.outside)); let tiedAll = leading.filter((c) => c.idx.length - c.outside === fewest);
   // of equals, a phrase that stands together beats words picked from both sides of "with" / "that" ("number of parcels with sealed")
   const together = tiedAll.filter((c) => !toks0.some((t, i) => i > Math.min(...c.idx) && i < Math.max(...c.idx) && /^(with|having|that|which|where)$/.test(t.t))); if (together.length) tiedAll = together;
+  // (0.2.6) of equals, the one whose phrase stands there exactly, when the others only use words of that phrase
+  if (tiedAll.length > 1) {
+    const whole = tiedAll.filter((c) => exact.some((f) => f.id === c.id && c.idx.every((i) => inPhrase(f, toks0[i]!))));
+    if (whole.length === 1 && tiedAll.every((c) => exact.some((f) => f.id === whole[0]!.id && c.idx.every((i) => inPhrase(f, toks0[i]!))))) tiedAll = whole;
+  }
   const unmatched = [...new Set([...toks0.map((t) => t.t).filter((t) => !STOP.has(t) && !/^\d/.test(t)), ...codes.map((c) => c.text)])];
   if (!tiedAll.length) return { ...out, ignored: unmatched.filter((t) => !FILLER.has(t)), status: 'unanswerable', reason: 'no_metric', missing: [`a metric definition for ${unmatched.length ? unmatched.map((w) => `"${w}"`).join(' ') : 'this question'}`], interpretation: [`Known metrics: ${Object.entries(ont.metrics).map(([id, m]) => `${id} (${m.synonyms[0]})`).join('; ')}`] };
   const mention = [...new Set(tiedAll.flatMap((c) => c.idx))].sort((a, b) => a - b).map((i) => toks0[i]!.t).join(' ');
@@ -308,6 +577,10 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
     }
   }
   out.definitions.push({ id: metricId, kind: 'metric', definition: metricText(ont, metricId) });
+  // (0.2.6) the chosen definition's exact phrase is used whole
+  const held = exact.filter((f) => f.id === metricId && metricToks.some((t) => inPhrase(f, t)));
+  const heldAt = new Set<number>();
+  for (const f of held) { consume(f.start, f.end); for (const t of allToks) if (inPhrase(f, t)) { heldAt.add(t.start); words.content.delete(t.start); } }
   if (picked) out.interpretation.push(`"${mention}" interpreted as metric ${metricId} (your choice)`);
   const others = cands.filter((c) => c.id !== metricId && !tiedAll.some((t) => t.id === c.id)); if (others.length) out.interpretation.push(`also matched but not used (one metric per question): ${others.map((c) => c.id).join(', ')}`);
   // "number of X" says "count X", which the metric does
@@ -459,7 +732,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
   const byTrust = <H extends { d: string }>(hs: H[], text: string): H[] => (new Set(hs.map((h) => h.d)).size > 1 ? moreTrusted(hs, 'dimension', (h) => h.d, text) : hs);
   // the value as written, else the singular of a plural ("manuals" -> manual)
   const exactHits = (dims: string[], text: string): Hit[] => {
-    const hit = (t: string): Hit[] => dims.flatMap((d) => linker.lookup(d, t).map((cl) => ({ d, cl })));
+    const hit = (t: string): Hit[] => dims.flatMap((d) => linker.lookup(d, t).filter((cl) => asWritten(cl, t)).map((cl) => ({ d, cl })));
     const as = hit(text); const last = text.split(' ').pop()!; return as.length || stem(last) === last ? as : hit(text.slice(0, -1));
   };
   const partialHits = (dims: string[], text: string): Hit[] => dims.flatMap((d) => linker.lookupPartial(d, text).map((cl) => ({ d, cl })));
@@ -489,6 +762,86 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
   for (const [i, t] of allToks.entries()) if ((t.t === 'exactly' || t.t === 'exact') && free(t.start, t.end)) { let j = i + 1; while (allToks[j] && skippable(allToks[j]!.t)) j++; if (allToks[j]) exactWordAt.add(allToks[j]!.start); }
   const cues = cuePhrases(ont, (d) => linker.has(d));
 
+  // 6-pre. (0.2.6) ONE reading or none: a word (or value of several words) of the grammar lists that could be two things gives no figure; each reading is named
+  const flagged: Array<{ start: number; end: number; dim: string; yes: boolean; taken?: boolean }> = [];
+  const claimed: Array<[number, number]> = held.map((f): [number, number] => [f.start, f.end]);
+  {
+    const IDIOMS = new Set(['in total', 'in all', 'all in all', 'so far', 'at all', 'of course']);
+    const counted = (ont.entities[metric.base]!.synonyms ?? []).find((x) => x.endsWith('s')) ?? humanize(metric.base);
+    /** the question with `from..to` taken out and a condition added at the end */
+    const ask = (from: number, to: number, tail: string): string => {
+      let before = s.slice(0, from).trimEnd(); if (tail) before = before.replace(/(?<![a-z0-9])(?<!(?:number|count) )(?:in|from|for|of|at|on)$/, '').trimEnd();
+      let rest = `${before} ${s.slice(to).trimStart()}`.replace(/[?.!]+\s*$/, '').replace(/\s+/g, ' ').trim();
+      for (let was = ''; was !== rest;) { was = rest; rest = rest.replace(/\s+(?:(?:have|has|had|did|do|does|can|could|would|will)\s+(?:we|you|i|they)(?:\s+been)?|(?:that|which)\s+(?:are|were|is|was|have been|has been)|(?:have|has) been|are there|were there|(?:that|which) (?:have|has)|are|were|is|was|be|been|not|we|you|they|with|having|in|and|or|all)$/, ''); }
+      return `${rest}${tail ? ` ${tail}` : ''}`;
+    };
+    // "<column> yes" / "<column> no" asks for a yes/no column by name (first: the "yes" is that column's and no other's), a name of several words too ("to do yes")
+    for (const [i, t] of allToks.entries()) for (let n = 3; n >= 1; n--) {
+      const last = allToks[i + n - 1]; const next = allToks[i + n]; if (!last || !next || !free(t.start, next.end) || (next.t !== 'yes' && next.t !== 'no') || codeTokens.has(next.start)) continue;
+      const name = allToks.slice(i, i + n).map((x) => stem(x.t)).join(' ');
+      const d = reach.filter((id) => names.get(id)!.some((p) => p.join(' ') === name) && flagLike(id) && (!linker.has(id) || linker.lookup(id, next.t).length > 0 || linker.columnKind(id)?.kind === 'yesno'));
+      if (d.length !== 1) continue;
+      consume(t.start, next.end); claimed.push([t.start, next.end]); flagged.push({ start: t.start, end: next.end, dim: d[0]!, yes: next.t === 'yes', taken: true }); break;
+    }
+    const seen = new Set<string>();
+    const spans = [...new Set(inValue.values()), ...allToks.filter((t) => !inValue.has(t.start) && (listed(t.t) || (isStored(t.t) && flagsNamed(t.t).length > 0))).map((t) => ({ start: t.start, end: t.end, text: t.t }))].sort((a, b) => a.start - b.start);
+    for (const x of spans) {
+      if (heldAt.has(x.start)) continue;
+      const phrase = inValue.has(x.start); const usedByMetric = metricToks.some((t) => t.start === x.start);
+      if (!usedByMetric && (!free(x.start, x.end) || (!phrase && listed(x.text) && !words.content.has(x.start)))) continue;
+      const w = x.text; if (!phrase && naming(allToks.findIndex((t) => t.start === x.start))) continue;   // ("status done", "done yes": the column's name)
+      // after its cue the word is that column's value and nothing else ("with status done"; "done status")
+      const before = view().slice(0, x.start); const after = view().slice(x.end);
+      if (cues.some((q) => q.dims.some((d) => valueDims.includes(d)) && (new RegExp(`(?<![a-z0-9])${escRe(q.phrase)}\\s+(?:(?:is|=|:)\\s*)?$`).test(before) || (q.suffix && new RegExp(`^\\s+${escRe(q.phrase)}(?![a-z0-9])`).test(after) && q.dims.some((d) => valueDims.includes(d) && holds(d, w)))))) continue;
+      const vals = valueDims.filter((d) => (phrase ? linker.lookup(d, w).length > 0 : codeWritten.has(w) ? linker.lookup(d, w).some((cl) => asWritten(cl, w)) : holds(d, w)));
+      const unlisted = phrase ? [] : (linker.holders(w) ?? []).filter((d) => reach.includes(d));
+      const flags = phrase ? reach.filter((d) => names.get(d)!.some((p) => p.join(' ') === tokenize(w).map(stem).join(' ')) && flagLike(d)) : flagsNamed(w).filter((d) => reach.includes(d) && linker.columnKind(d)?.kind !== 'unreadable');
+      // a value that starts with a negation ("not done"): also the negation of the shorter value, or of a yes/no column
+      const rest = phrase && NEGATORS.has(tokenize(w)[0] ?? '') ? tokenize(w).slice(1).join(' ') : '';
+      const notValues = rest ? valueDims.flatMap((d) => linker.lookup(d, rest).map((cl) => ({ d, cl }))) : [];
+      const notFlags = rest ? reach.filter((d) => names.get(d)!.some((p) => p.join(' ') === rest.split(' ').map(stem).join(' ')) && flagLike(d)) : [];
+      const stored = vals.length > 0 || unlisted.length > 0; if (!stored && !flags.length) continue;
+      // another column of this name, or a definition called by exactly this word
+      const others = !stored || phrase ? [] : namedBy(w).filter((d) => reach.includes(d) && !flags.includes(d) && !vals.includes(d) && !unlisted.includes(d));
+      const definition = usedByMetric && definitionsNamed(w).includes(metricId);
+      if (usedByMetric && !definition) continue;
+      const grammatical = !usedByMetric && (words.both.has(x.start) || alsoGrammar.has(x.start) || (phrase && IDIOMS.has(w)));
+      const two = (stored && (flags.length > 0 || others.length > 0 || grammatical || definition || notValues.length > 0 || notFlags.length > 0)) || (flags.length > 0 && (grammatical || definition)) || flags.length > 1;
+      if (!two) { if (!stored && flags.length === 1) flagged.push({ start: x.start, end: x.end, dim: flags[0]!, yes: true }); continue; }
+      // the question for each reading: "not <w>" keeps its negation
+      let from = x.start; let negated = false;
+      { let i = allToks.findIndex((t) => t.start === x.start) - 1; while (i >= 0 && ['been', 'being', 'be', 'yet', 'even', 'ever'].includes(allToks[i]!.t)) i--; if (i >= 0 && NEGATORS.has(allToks[i]!.t)) { negated = true; from = allToks[i]!.start; } }
+      if (excluded(x.start)) negated = true;
+      // the negation that reaches these words past "the" or "in": a chosen reading stands inside it too
+      if (!negated && reached.has(x.start)) { negated = true; from = allToks[reached.get(x.start)!]!.start; }
+      const valueRead = [...vals.map((d) => ({ d, label: linker.lookup(d, w)[0]?.label ?? linker.lookup(d, w.slice(0, -1))[0]?.label ?? w })), ...unlisted.map((d) => ({ d, label: w }))];
+      const readings = [
+        ...valueRead.map((v) => ({ id: `${v.d}=${v.label}`, label: `the value "${v.label}" of ${v.d}; ask: ${ask(from, x.end, `${negated ? 'without' : 'with'} ${dimLabel(ont, v.d)} ${v.label}`)}`, definition: `${dimOf(v.d).entity}.${dimOf(v.d).column}` })),
+        ...flags.map((d) => ({ id: `${d}=yes`, label: `the yes/no column ${d}; ask: ${ask(from, x.end, `with ${humanize(dimOf(d).column)} ${negated ? 'no' : 'yes'}`)}`, definition: `${dimOf(d).entity}.${dimOf(d).column}` })),
+        ...notValues.map((v) => ({ id: `not:${v.d}=${v.cl.label}`, label: `not the value "${v.cl.label}" of ${v.d}; ask: ${ask(from, x.end, `without ${dimLabel(ont, v.d)} ${v.cl.label}`)}`, definition: `${dimOf(v.d).entity}.${dimOf(v.d).column}` })),
+        ...notFlags.map((d) => ({ id: `${d}=no`, label: `the yes/no column ${d}, its "no" rows; ask: ${ask(from, x.end, `with ${humanize(dimOf(d).column)} no`)}`, definition: `${dimOf(d).entity}.${dimOf(d).column}` })),
+        ...others.map((d) => ({ id: d, label: `the column ${d}, which is no condition by itself; to group by it, ask: ${ask(from, x.end, `by ${w}`)}`, definition: `${dimOf(d).entity}.${dimOf(d).column}` })),
+        ...(definition ? [{ id: `metric:${metricId}`, label: `the definition "${w}" (${metricId}); answer with choices`, definition: metricText(ont, metricId) }] : []),
+        ...(grammatical ? [{ id: 'grammar', label: `no condition: "${w}" is only part of the sentence; ask: ${ask(x.start, x.end, '') || `how many ${counted}`}`, definition: undefined }] : []),
+      ];
+      const pick = readings.find((r) => r.id === choices[w]);
+      if (pick) {
+        // (0.2.6) a choice takes its words: nothing else reads them again; a negation before them belongs to the chosen reading
+        const taken = (): void => { consume(negated ? from : x.start, x.end); claimed.push([negated ? from : x.start, x.end]); for (const t of allToks) if (t.start >= x.start && t.end <= x.end) pinned.add(t.start); };
+        if (pick.id === 'grammar' || pick.id.startsWith('metric:')) { for (const t of allToks) if (t.start >= x.start && t.end <= x.end) words.content.delete(t.start); consume(x.start, x.end); if (LIMITERS.has(w)) claimed.push([x.start, x.end]); out.interpretation.push(`"${w}" read as ${pick.id === 'grammar' ? 'grammar' : 'the definition'} (your choice)`); continue; }
+        if (flags.some((d) => `${d}=yes` === pick.id)) { taken(); flagged.push({ start: negated ? from : x.start, end: x.end, dim: pick.id.slice(0, -4), yes: !negated, taken: true }); continue; }
+        if (notFlags.some((d) => `${d}=no` === pick.id)) { taken(); flagged.push({ start: x.start, end: x.end, dim: pick.id.slice(0, -3), yes: false, taken: true }); continue; }
+        const not = notValues.find((r) => `not:${r.d}=${r.cl.label}` === pick.id);
+        if (not) { taken(); const m = addExact([not], rest, x.start, x.end); if (m) { m.negated = true; m.from = x.start; } continue; }
+        const v = valueRead.find((r) => `${r.d}=${r.label}` === pick.id);
+        if (v) { const cl = linker.lookup(v.d, v.label)[0]; if (cl) { taken(); const m = addExact([{ d: v.d, cl }], w, x.start, x.end); if (m && negated) { m.negated = true; m.from = from; } } continue; }
+        consume(x.start, x.end); addGroup(pick.id, w); continue;
+      }
+      consume(x.start, x.end); if (seen.has(w)) continue; seen.add(w);
+      out.clarifications.push({ kind: 'value', mention: w, question: `"${w}" can be read in more than one way here. Which do you mean?`, interpretations: readings.map((r) => ({ id: r.id, label: r.label, ...(r.definition ? { definition: r.definition } : {}) })) });
+    }
+  }
+
   // 6a. codes: whole or not at all
   const codeDimsUsed: string[] = [];
   const codeDims = valueDims.length ? valueDims : [];
@@ -512,7 +865,6 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
   }
 
   // 6b. values next to a cue ("approved by X", "in the X department"): looked up in the dimensions the cue names
-  const claimed: Array<[number, number]> = [];
   const entityWordsAll = new Set(Object.keys(ont.entities).flatMap((e) => entityWordsOf(ont, e)));
   const dimWordsAll = new Set(Object.keys(ont.dimensions).flatMap((id) => contentTokens(dimWords(ont, id).join(' '))));
   const gap = /^[\s\-/,&()'’.]*$/;
@@ -532,7 +884,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
     const after: Tok[] = [];
     if (ai >= 0) for (let k = ai; k < allToks.length && after.length < 6; k++) {
       const t = allToks[k]!; const prev = after[after.length - 1];
-      if (!free(t.start, t.end) || NEGATORS.has(t.t) || !gap.test(s.slice(prev ? prev.end : k === ai ? t.start : cEnd, t.start))) break;
+      if (!free(t.start, t.end) || (NEGATORS.has(t.t) && !codeTokens.has(t.start) && !(!prev && negativeValueAt.has(t.start))) || !gap.test(s.slice(prev ? prev.end : k === ai ? t.start : cEnd, t.start))) break;
       if (stopped(t) && !inner.has(t.t) && !(!prev && t.t.length === 1)) break;
       after.push(t);
     }
@@ -543,6 +895,8 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
       if (stopped(t) && !inner.has(t.t)) break;
       back.unshift(t);
     }
+    // "done AT orders": a code after the name of a yes/no column is not that column's value
+    if (after[0] && codeTokens.has(after[0].start) && here.length && here.every((d) => linker.columnKind(d)?.kind === 'yesno') && !exactHits(here, after[0].t).length) after.length = 0;
     const text = (ws: Tok[]): string => ws.map((w) => w.t).join(' ');
     const ends = (ws: Tok[]): boolean => !stopped(ws[ws.length - 1]!) || ws.length === 1;
     type Win = { toks: Tok[]; from: number; to: number; side: 'after' | 'before' };
@@ -574,7 +928,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
       }
       // 2. every value containing the words
       if (!done) for (const w of wins) {
-        if (exactWordAt.has(w.toks[0]!.start) || w.toks.every((t) => stopped(t) || filled(t) || entityWordsAll.has(stem(t.t)) || dimWordsAll.has(stem(t.t)))) continue;
+        if (exactWordAt.has(w.toks[0]!.start) || w.toks.every((t) => listed(t.t) || stopped(t) || filled(t) || entityWordsAll.has(stem(t.t)) || dimWordsAll.has(stem(t.t)))) continue;
         const part = byTrust(prefer(partialHits(here, text(w.toks)), (h) => h.d), text(w.toks)); if (!part.length || new Set(part.map((h) => h.d)).size !== 1) continue;
         take(w); const p = at(w); addPartial(part, text(w.toks), w.toks.length, p.start, w.to, p.cueStart); done = true; break;
       }
@@ -612,13 +966,14 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
       // one word read as grammar is never a value; several small words are one only when a value is spelled exactly so ("to do")
       if (n === 1 && words.grammar.has(win[0]!.start)) continue;
       if (win.every(stopped) && !(n > 1 && words.content.has(win[n - 1]!.start) && exactHits(valueDims, win.map((w) => w.t).join(' ')).length)) continue;
-      if (win.every((w) => NEGATORS.has(w.t) || w.t === 't')) continue;
+      if (win.every((w) => (NEGATORS.has(w.t) && !codeTokens.has(w.start)) || w.t === 't')) continue;
+      if (win.some((w) => w.t === 'other' && allToks[allToks.findIndex((x) => x.start === w.start) + 1]?.t === 'than')) continue;   // ("other than" is a negation, whatever a column holds)
       if (win.some((w, k) => k > 0 && /\S/.test(s.slice(win[k - 1]!.end, w.start).replace(/[\s\-/,]/g, '')))) continue;
       const text = win.map((w) => w.t).join(' ');
       const hits = byTrust(prefer(exactHits(valueDims, text), (h) => h.d), text);
       if (hits.length) { for (let k = i; k < i + n; k++) taken[k] = true; consume(win[0]!.start, win[n - 1]!.end); addExact(hits, text, win[0]!.start, win[n - 1]!.end); continue; }
       // no spelling EQUALS the words: values that CONTAIN all of them ("304 tube" -> every stock item with 304 and tube in it) — one IN filter when they sit in one dimension
-      if (exactWordAt.has(win[0]!.start) || win.some((w) => NEGATORS.has(w.t)) || !win.some(wordOfValue)) continue;
+      if (exactWordAt.has(win[0]!.start) || win.some((w) => NEGATORS.has(w.t)) || !win.some(wordOfValue) || win.every((w) => listed(w.t))) continue;
       const part = byTrust(prefer(partialHits(valueDims, text), (h) => h.d), text); if (!part.length) continue;
       for (let k = i; k < i + n; k++) taken[k] = true; consume(win[0]!.start, win[n - 1]!.end);
       if (new Set(part.map((h) => h.d)).size === 1) addPartial(part, text, win.length, win[0]!.start, win[n - 1]!.end); else addExact(part, text, win[0]!.start, win[n - 1]!.end);
@@ -627,10 +982,10 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
   for (const t of allToks) if ((t.t === 'exactly' || t.t === 'exact') && free(t.start, t.end)) { let j = allToks.indexOf(t) + 1; while (allToks[j] && skippable(allToks[j]!.t)) j++; if (allToks[j] && (mentions.some((m) => m.start === allToks[j]!.start) || cons.some((c) => c.start <= allToks[j]!.start && c.end > allToks[j]!.start))) consume(t.start, t.end); }
 
   // 6d. negation and presence: "no X" / "with X" are read from what the column behind X IS; "not <value>" is every other value. Anything else is reported, never ignored
-  const columnFilters: SemanticFilter[] = []; const need = new Set<string>(); const columnAt: number[] = []; const columnSpans: Array<{ start: number; end: number }> = [];
+  const columnFilters: SemanticFilter[] = []; const columnAt: number[] = []; const columnSpans: Array<{ start: number; end: number }> = [];
   {
     // X as a whole phrase that names a dimension itself, from token k on ("a", "the" may stand inside)
-    const open = (t: Tok): boolean => free(t.start, t.end) || mentions.some((m) => !m.negated && t.start >= m.start && t.end <= m.end);   // (not used by the metric, a time or a number)
+    const open = (t: Tok): boolean => !pinned.has(t.start) && (free(t.start, t.end) || mentions.some((m) => !m.negated && t.start >= m.start && t.end <= m.end));   // (not used by the metric, a time or a number)
     const seq = (at: number, words: string[]): number => { let k = at; let end = -1; for (const w of words) { while (allToks[k] && end >= 0 && ['a', 'an', 'the'].includes(allToks[k]!.t)) k++; const t = allToks[k]; if (!t || !open(t) || stem(t.t) !== w) return -1; end = t.end; k++; } return end; };
     // the values read inside the name of a dimension were not values
     const drop = (start: number, end: number): void => { for (const m of mentions.filter((x) => x.start >= start && x.end <= end)) { mentions.splice(mentions.indexOf(m), 1); for (const n of m.notes) { const at = out.interpretation.indexOf(n); if (at >= 0) out.interpretation.splice(at, 1); } const d = out.definitions.indexOf(m.def); if (d >= 0) out.definitions.splice(d, 1); } };
@@ -738,7 +1093,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
         if (m) {
           m.negated = true; m.from = first.start; handled = true;
           // "not in A or B": the other values of the same dimension that the list goes on with
-          for (let end = m.end; ;) { const nx = mentions.find((x) => !x.negated && x.dim === m.dim && x.start >= end && /^\s*(?:,\s*)?(?:(?:or|and|nor)\s+|,\s*)(?:the\s+)?$/.test(s.slice(end, x.start)) && x.cueStart === undefined); if (!nx) break; nx.negated = true; nx.from = first.start; consume(end, nx.start); end = nx.end; }
+          for (let end = m.end; ;) { const nx = mentions.find((x) => !x.negated && !required(x.start) && x.dim === m.dim && x.start >= end && /^\s*(?:,\s*)?(?:(?:or|and|nor)\s+|,\s*)(?:the\s+)?$/.test(s.slice(end, x.start)) && x.cueStart === undefined); if (!nx) break; nx.negated = true; nx.from = first.start; consume(end, nx.start); end = nx.end; }
           break;
         }
         if (t.t === 'have' || t.t === 'has') had = true;
@@ -748,6 +1103,26 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
       const next = why ? undefined : k >= 0 ? allToks[k] : undefined;
       problem('negation', why || `the negation "${word}" is not supported here${next ? ` (before "${next.t}")` : ''}: it can be honoured before a value, a yes/no definition, or as "no <definition>"; a definition can also carry the negative phrase itself`, first.start, last.end);
       if (next) loose.push({ start: next.start, word: next.t });
+    }
+
+    // (0.2.6) every item of the list is excluded, whatever column it is of
+    for (const l of negLists) if (l.all) {
+      const from = allToks[l.neg]!.start;
+      claimed.push([from, allToks[l.items[l.items.length - 1]![1] - 1]!.end]);   // (the negation and the words that join the list are honoured)
+      // … and the words that only wrap an item after an excluding word ("those from X", "the ones in X", "the X ones")
+      if (l.excluding) for (let k = l.neg + 1; k <= l.items[l.items.length - 1]![1]; k++) { const t = allToks[k]; if (t && ['one', 'ones', 'those', 'these', 'also'].includes(t.t) && free(t.start, t.end) && !l.items.some(([x, y]) => k >= x && k < y)) consume(t.start, t.end); }
+      for (const [i, [x, y]] of l.items.entries()) {
+        const start = allToks[x]!.start; const end = allToks[y - 1]!.end;
+        if (i > 0) { const before = allToks[l.items[i - 1]![1] - 1]!.end; for (const t of allToks) if (t.start >= before && t.end <= start && (t.t === 'and' || t.t === 'or' || t.t === 'nor')) consume(t.start, t.end); }
+        const here = mentions.filter((m) => m.start < end && start < m.end);
+        if (here.length) { for (const m of here) { m.negated = true; m.from = from; } consume(from, allToks[l.neg]!.end); continue; }
+        const flag = flagged.find((f) => f.start < end && start < f.end); if (flag) { flag.yes = false; continue; }
+        if (columnSpans.some((c) => c.start < end && start < c.end)) continue;
+        if (out.clarifications.length) continue;
+        const noun = nounAt(x); const r = noun && free(start, end) ? apply(noun, start, false, false, `${s.slice(from, allToks[l.neg]!.end)} ${s.slice(start, noun.end)}`, from) : 'no';
+        if (r === 'done') { consume(start, noun!.end); drop(start, noun!.end); consume(from, allToks[l.neg]!.end); }
+        else if (!noun || !need.has(noun.dims[0] ?? '')) problem('negation', r === 'no' ? `"${s.slice(start, end)}" could not be excluded with the rest of the list` : r.why, start, end);
+      }
     }
 
     // "with an X", "having X", "that have an X": the yes rows of a yes/no column, else the rows that have a value
@@ -762,6 +1137,14 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
       if (is && (noun.link || noun.dims.some((d) => { const kind = linker.columnKind(d); if (!kind) need.add(d); return kind?.kind !== 'yesno'; }))) continue;
       const r = apply(noun, n.start, true, false, s.slice(t.start, noun.end), t.start);
       if (r === 'done') { drop(n.start, noun.end); consume(t.start, noun.end); } else if (r !== 'no') { drop(n.start, noun.end); problem('presence', r.why, n.start, noun.end); }
+    }
+    // (0.2.6) "done tasks", "tasks are done": the name of a yes/no column, where that is its only reading
+    for (const f of flagged) {
+      if (!f.taken && !free(f.start, f.end)) continue;
+      const r = apply({ dims: [f.dim], end: f.end }, f.start, f.yes, false, s.slice(f.start, f.end));
+      if (r === 'done') consume(f.start, f.end);
+      else if (need.has(f.dim)) consume(f.start, f.end);   // (read again once the column has been looked at)
+      else problem('presence', r === 'no' ? `cannot read "${s.slice(f.start, f.end)}": ${dimOf(f.dim).entity}.${dimOf(f.dim).column} is not a yes/no column` : r.why, f.start, f.end);
     }
     // 0.2.4: a bare value only a LINKED table has, where the counted table has its own column of that meaning, is not quietly taken from the linked one
     for (const m of [...mentions]) {
@@ -907,7 +1290,9 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
   // "bends where the machine is X": a "where" that only leads into a filter
   for (const t of tokOffsets(view())) if (t.t === 'where') { let j = allToks.findIndex((x) => x.start === t.start) + 1; while (allToks[j] && free(allToks[j]!.start, allToks[j]!.end) && (skippable(allToks[j]!.t) || usedWords.has(stem(allToks[j]!.t)))) j++; const n = allToks[j]; if (n && (mentions.some((m) => m.start === n.start || m.cueStart === n.start) || columnAt.includes(n.start) || cons.some((c) => c.start <= n.start && c.end > n.start))) consume(t.start, t.end); }
   // a small word that stood where a value stands and is none: named, with what there is to ask for
-  for (const t of allToks) if (words.content.has(t.start) && free(t.start, t.end) && !usedWords.has(stem(t.t))) {
+  /** a small word that stood where a condition stands: only what took it uses it */
+  const unused = (t: Tok): boolean => !usedWords.has(stem(t.t)) || (namedBy(t.t).length > 0 && (isStored(t.t) || (words.content.has(t.start) && listed(t.t))));
+  for (const t of allToks) if (words.content.has(t.start) && free(t.start, t.end) && unused(t)) {
     const unlisted = linker.holders(t.t); const elsewhere = everyValueDim.filter((d) => holds(d, t.t)); const own = valueDims.filter((d) => dimOf(d).entity === metric.base);
     const known = own.length ? `; known values: ${own.map((d) => `${dimLabel(ont, d)}: ${listValues([d])}`).join('; ')}` : '';
     problems.push({ kind: 'value', message: unlisted?.length ? `"${original(t.t)}" is a value of ${unlisted.join(', ')}, whose values the definitions do not list, so it cannot be applied (give that dimension "values": {"sample": true})`
@@ -915,7 +1300,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
       : elsewhere.some((d) => valueDims.includes(d)) ? `"${original(t.t)}" is a value of ${elsewhere.join(', ')} that could not be applied at this place${known}`
       : `"${original(t.t)}" is a value of ${elsewhere.join(', ')}, which metric ${metricId} does not reach${known}` });
   }
-  const left = [...tokOffsets(view()).filter((t) => !stopped(t) && !filled(t) && !usedWords.has(stem(t.t)) && !usedRoots.has(verbRoot(t.t))).map((t) => ({ start: t.start, word: t.t })), ...loose].sort((a, b) => a.start - b.start);
+  const left = [...tokOffsets(view()).filter((t) => !stopped(t) && !filled(t) && unused(t) && !usedRoots.has(verbRoot(t.t))).map((t) => ({ start: t.start, word: t.t })), ...loose].sort((a, b) => a.start - b.start);
   out.ignored = [...new Set(left.map((x) => x.word))];
   if (out.ignored.length) {
     out.interpretation.push(`ignored words (not part of any definition): ${out.ignored.join(', ')}`);
