@@ -27,6 +27,7 @@ export interface EngineOptions { ontology: Ontology; source: DataSource; planner
 export interface AuditEntry {
   at: string; question: string | null; statements: string[]; rows: number; status: Answer['status'];
   /** 0.2.0 */ id?: string; source?: string; kind?: 'ask' | 'query';
+  /** 0.2.1: the question was asked with `allowPartial` */ allowPartial?: boolean;
   /** the `choices` the question was asked with */ choices?: Record<string, string>;
   /** the engine clock the question was resolved against (ISO), so "last quarter" replays the same */ now?: string;
   /** the semantic query that ran (for `query` lines, and the resolved one for `ask` lines) */ semanticQuery?: SemanticQuery;
@@ -43,6 +44,15 @@ export const fractionDigits = (v: number): number => { const a = Math.abs(v); if
 export function formatValue(v: number | null, unit?: string): string {
   if (v === null) return 'no data'; if (unit === 'USD') return money(v);
   return `${Number.isInteger(v) ? v.toLocaleString('en-US') : v.toLocaleString('en-US', { maximumFractionDigits: fractionDigits(v) })}${unit ? ' ' + unit : ''}`;
+}
+
+/** the answer of a question with words nothing used: no figure, the words, and what is closest to them */
+function droppedAnswer(r: Resolution): Pick<Answer, 'status' | 'reason' | 'missing' | 'droppedWords' | 'partial' | 'ignored' | 'summary'> {
+  const problems = r.problems ?? [];
+  const reason = problems.some((p) => p.kind === 'value') ? 'unknown_value' : problems.some((p) => p.kind === 'negation') ? 'negation_not_supported' : 'dropped_words';
+  const missing = problems.length ? problems.map((p) => p.message) : [`a definition for ${r.ignored.map((w) => `"${w}"`).join(', ')}`];
+  const summary = `Cannot answer: ${problems.length ? problems.map((p) => p.message).join('; ') : `no definition for ${r.ignored.map((w) => `"${w}"`).join(', ')}`}. Not used: ${r.ignored.join(', ')}. No figure is given, because it would answer a different question.${r.suggestions?.length ? ' ' + r.suggestions.join(' ') : ''}`;
+  return { status: 'unanswerable', reason, missing, droppedWords: [...r.ignored], partial: true, ignored: [...r.ignored], summary };
 }
 
 export class OntologyEngine {
@@ -74,11 +84,11 @@ export class OntologyEngine {
     if (d.kind === 'value') { const dim = d.id.split(/[=~]/)[0]!; return ont.dimensions[dim] ? trustOf(ont, 'dimension', dim, fb) : undefined; }
     return undefined;
   }
-  private record(question: string | null, a: Answer, before: number, ctx: { choices?: Record<string, string>; kind?: 'ask' | 'query'; sources?: AnswerSources } = {}): Answer {
+  private record(question: string | null, a: Answer, before: number, ctx: { choices?: Record<string, string>; allowPartial?: boolean; kind?: 'ask' | 'query'; sources?: AnswerSources } = {}): Answer {
     if (this.o.unreviewed) { const w = unreviewedWarning(this.o.unreviewed.source); a.warnings = [w, ...a.warnings.filter((x) => x !== w)]; a.unreviewed = true; }
     const extra = [...(this.o.notices ?? []), ...this.pendingOnce.splice(0)]; if (extra.length) a.warnings = [...a.warnings, ...extra.filter((x) => !a.warnings.includes(x))];
     // 0.2.0: trust per definition, the citation, the lowest level
-    for (const d of a.definitionsUsed) { const t = this.trustOfUsed(d); if (t) d.trust = t; else if (d.kind === 'time' && a.semanticQuery?.metric) { const td = this.ontology.metrics[a.semanticQuery.metric]?.time; if (td && this.ontology.dimensions[td]) d.trust = trustOf(this.ontology, 'dimension', td, this.fallbackTrust); } }
+    for (const d of a.definitionsUsed) { const t = this.trustOfUsed(d); if (t) d.trust = t; else if (d.kind === 'time' && a.semanticQuery?.metric) { const td = a.semanticQuery.time?.dimension ?? this.ontology.metrics[a.semanticQuery.metric]?.time; if (td && this.ontology.dimensions[td]) d.trust = trustOf(this.ontology, 'dimension', td, this.fallbackTrust); } }
     const log = this.guarded.log.slice(before);
     a.sources = ctx.sources ?? sourcesOfLog(this.ontology, log);
     if (a.status === 'ok' && a.sources.definitions.length) {
@@ -92,7 +102,7 @@ export class OntologyEngine {
     const e: AuditEntry = {
       at, question, statements: log.map((l) => l.sql), rows: a.rows.length, status: a.status,
       id: sha256(`${at}|${question ?? canonicalJson(a.semanticQuery ?? null)}|${this.hash}|${this.audit.length}`).slice(0, 12), ...(this.o.sourceName ? { source: this.o.sourceName } : {}), kind: ctx.kind ?? (question === null ? 'query' : 'ask'),
-      ...(ctx.choices && Object.keys(ctx.choices).length ? { choices: ctx.choices } : {}), now: this.now().toISOString(), ...(a.semanticQuery ? { semanticQuery: a.semanticQuery } : {}),
+      ...(ctx.choices && Object.keys(ctx.choices).length ? { choices: ctx.choices } : {}), ...(ctx.allowPartial ? { allowPartial: true } : {}), now: this.now().toISOString(), ...(a.semanticQuery ? { semanticQuery: a.semanticQuery } : {}),
       ontologyRevision: this.revision, ontologyHash: this.hash, ...(a.trust ? { trust: a.trust } : {}),
       resultHash: resultHashOf(a),
       ...(a.ignored?.length ? { ignored: a.ignored } : a.unmatchedWords?.length ? { ignored: a.unmatchedWords } : {}), ...(a.reason ? { reason: a.reason } : {}), ...(a.missing?.length ? { missing: a.missing } : {}),
@@ -103,14 +113,17 @@ export class OntologyEngine {
     return a;
   }
 
-  async ask(question: string, opts: { choices?: Record<string, string> } = {}): Promise<Answer> {
-    const before = this.guarded.log.length; const cx = { ...(opts.choices ? { choices: opts.choices } : {}), kind: 'ask' as const };
+  /** `allowPartial` (0.2.1, default off): answer even though words of the question were not used (`partial` / `ignored` name them), as 0.2.0 did */
+  async ask(question: string, opts: { choices?: Record<string, string>; allowPartial?: boolean } = {}): Promise<Answer> {
+    const before = this.guarded.log.length; const cx = { ...(opts.choices ? { choices: opts.choices } : {}), ...(opts.allowPartial ? { allowPartial: true } : {}), kind: 'ask' as const };
     try { await this.init(); } catch (e) { return this.record(question, { ...empty(), status: 'refused', question, reason: 'source_error', summary: `Could not read the data source: ${(e as Error).message}` }, before, cx); }
     const r = resolve(question, this.ontology, this.linker, { now: this.now(), defaultTrust: this.fallbackTrust, ...(opts.choices ? { choices: opts.choices } : {}) });
     const base = { ...empty(), question, interpretation: r.interpretation, definitionsUsed: r.definitions };
     if (r.status === 'refused') return this.record(question, { ...base, status: 'refused', reason: r.reason ?? 'refused', summary: `Refused: ${r.interpretation[0] ?? 'this question cannot be run'}` }, before, cx);
     if (r.status === 'ambiguous') return this.record(question, { ...base, status: 'ambiguous', reason: r.reason ?? 'ambiguous', clarifications: r.clarifications, summary: r.clarifications.map((c) => `${c.question} ${c.interpretations.map((i) => `[${i.id}] ${i.label}`).join(' | ')}`).join(' ') }, before, cx);
     if (r.status === 'unanswerable') return this.record(question, { ...base, status: 'unanswerable', reason: r.reason ?? 'unanswerable', missing: r.missing, ...(r.reason === 'no_metric' && r.ignored.length ? { unmatchedWords: r.ignored } : {}), summary: `Cannot answer: missing ${r.missing.join('; ')}.${r.interpretation[0] ? ' ' + r.interpretation[0] : ''}` }, before, cx);
+    // 0.2.1: a figure that answers a different question is worse than none: every word must have been used
+    if (r.ignored.length && !opts.allowPartial) return this.record(question, { ...base, ...droppedAnswer(r) }, before, cx);
     let sq: SemanticQuery; try { sq = await this.planner.plan({ question, resolution: r, ontology: this.ontology, linker: this.linker }); } catch (e) { return this.record(question, { ...base, status: 'refused', reason: 'plan_failed', summary: `Planning failed: ${(e as Error).message}` }, before, cx); }
     return this.finish(question, sq, r, before, cx);
   }
@@ -127,7 +140,7 @@ export class OntologyEngine {
     return this.finish(null, sq, r, before, { kind: 'query' });
   }
 
-  private async finish(question: string | null, sq: SemanticQuery, r: Resolution, before: number, cx: { choices?: Record<string, string>; kind?: 'ask' | 'query' } = {}): Promise<Answer> {
+  private async finish(question: string | null, sq: SemanticQuery, r: Resolution, before: number, cx: { choices?: Record<string, string>; allowPartial?: boolean; kind?: 'ask' | 'query' } = {}): Promise<Answer> {
     const ont = this.ontology; const m = ont.metrics[sq.metric]!;
     const base: Answer = { ...empty(), status: 'ok', ...(question ? { question } : {}), interpretation: r.interpretation, definitionsUsed: [...r.definitions], semanticQuery: sq, summary: '' };
     try {
@@ -149,7 +162,7 @@ export class OntologyEngine {
       for (const c of base.columns) if (c.unit) base.units[c.name] = c.unit;
       base.rows = groups.map((g): Row => { const o: Row = {}; gdims.forEach((d, i) => { o[d] = g.key[i]; }); o[sq.metric] = g.value; return o; });
       if (sq.time) base.interpretedTime = { from: sq.time.from, to: sq.time.to, kind: sq.time.kind, label: sq.time.label };
-      const label = m.label ?? sq.metric.replace(/_/g, ' '); const flt = (sq.filters ?? []).map((f) => `${f.dimension} ${({ eq: '=', in: 'in', gt: '>', gte: '>=', lt: '<', lte: '<=' })[f.op]} ${JSON.stringify(f.value)}`).join(', ');
+      const label = m.label ?? sq.metric.replace(/_/g, ' '); const flt = (sq.filters ?? []).map((f) => (f.op === 'empty' ? `${f.dimension} is empty` : `${f.dimension} ${({ eq: '=', in: 'in', gt: '>', gte: '>=', lt: '<', lte: '<=', neq: '!=' })[f.op]} ${JSON.stringify(f.value)}`)).join(', ');
       const scope = `${flt ? ` where ${flt}` : ''}${sq.time ? ` during ${sq.time.from}..${sq.time.to} (${sq.time.kind})` : ''}`;
       base.summary = gdims.length ? `${label}${scope}, by ${gdims.join(', ')}: ${base.rows.length} group(s)${base.rows[0] ? `; highest ${gdims.map((d) => String(base.rows[0]![d])).join(' / ')} = ${formatValue(groups[0]!.value, unit)}` : ''}.` : `${label}${scope} = ${formatValue(groups[0]?.value ?? null, unit)} (from ${res.rowsJoined} row(s)).`;
       if (r.ignored.length) { base.partial = true; base.ignored = [...r.ignored]; base.warnings = [`PARTIAL: these words of the question were not used by any definition: ${r.ignored.join(', ')}. The figure answers the question without them; rephrase, or check the interpretation.`, ...base.warnings]; }

@@ -22,6 +22,7 @@ import {
   listSources,
   locate,
   markCategoricalDimensions,
+  markUnmatchedJoins,
   needWritable,
   refreshStaleDraft,
   removeSource,
@@ -30,9 +31,9 @@ import {
   validateDir,
   withLock,
   writeAtomic
-} from "./chunk-B5ITUNGE.js";
-import "./chunk-A2JTL3QW.js";
-import "./chunk-ZP75UYKB.js";
+} from "./chunk-LSM5PALU.js";
+import "./chunk-66G2JAY2.js";
+import "./chunk-HEEZMH6T.js";
 export {
   CATEGORICAL_MAX_VALUES,
   DETECT_MAX_DEPTH,
@@ -57,6 +58,7 @@ export {
   listSources,
   locate,
   markCategoricalDimensions,
+  markUnmatchedJoins,
   needWritable,
   refreshStaleDraft,
   removeSource,
@@ -66,4 +68,4 @@ export {
   withLock,
   writeAtomic
 };
-//# sourceMappingURL=setup-H5LGXT5V.js.map
+//# sourceMappingURL=setup-W6F4G3DV.js.map

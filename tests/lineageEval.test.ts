@@ -74,7 +74,7 @@ describe('eval: LEARN — a fixed made-up usage log of 40 questions, proposals, 
     const h = home(); fs.copyFileSync(USAGE, siblingPath(h.ontologyFile, 'audit')); const bytes = fs.readFileSync(h.ontologyFile, 'utf8');
     expect(readLines(USAGE)).toHaveLength(40);
     const before = await measure(h); say(`  eval learn | BEFORE: ${before.unanswerable} unanswerable + ${before.partial} partial of ${LIST.length} questions (${before.ok} answered fully)`);
-    expect(before).toMatchObject({ unanswerable: 4, partial: 2, ok: 6 });
+    expect(before).toMatchObject({ unanswerable: 6, partial: 0, ok: 6 });   // 0.2.1: the two questions with an unused word are unanswerable, not partial
     const r = await learn('plant', { env: h.env, cwd: h.dir }); expect(fs.readFileSync(h.ontologyFile, 'utf8')).toBe(bytes);   // learn changed nothing in the ontology
     expect(r.proposals.map((p) => `${p.rule}|${p.kind}|${p.target}|${JSON.stringify(p.change)}|${p.count}`).sort()).toEqual([
       'near-spelling|add_synonym|dimension:job.customer|{"synonym":"custmer"}|3', 'near-spelling|add_synonym|metric:good_qty|{"synonym":"yeild quantity"}|3', 'rephrase-pair|add_synonym|metric:waste_cost|{"synonym":"spoilage"}|3'].sort());
@@ -85,7 +85,7 @@ describe('eval: LEARN — a fixed made-up usage log of 40 questions, proposals, 
     const again = await learn('plant', { env: h.env, cwd: h.dir }); expect(again.proposals.every((p) => p.status === 'exists')).toBe(true); expect(readLines(proposalsFile(h.ontologyFile))).toHaveLength(3);
     const acc = await acceptAll('plant', { env: h.env, cwd: h.dir, kind: 'add_synonym', by: 'eval' }); expect(acc.accepted).toHaveLength(3); expect(acc.failed).toEqual([]); expect(h.ont().revision).toBe(3);
     const after = await measure(h); say(`  eval learn | AFTER accepting ${acc.accepted.length} proposals: ${after.unanswerable} unanswerable + ${after.partial} partial of ${LIST.length} questions (${after.ok} answered fully)`);
-    expect(after).toMatchObject({ unanswerable: 2, partial: 1, ok: 9 });
+    expect(after).toMatchObject({ unanswerable: 3, partial: 0, ok: 9 });
     expect(after.hashes.slice(6)).toEqual(before.hashes.slice(6));   // the six control questions answer exactly as before (no regression)
     expect(after.hashes.slice(3, 6)).toEqual(before.hashes.slice(3, 6));   // and the three that are gaps are still honestly unanswerable / partial
     expect(listProposals('plant', { env: h.env, cwd: h.dir }).counts).toEqual({ pending: 0, accepted: 3, rejected: 0 });

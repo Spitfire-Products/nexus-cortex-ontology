@@ -46,7 +46,7 @@ export async function replay(source: string | undefined, ref: string, o: Common 
 
   const engine = await openEngine(src.name, src.cfg, { cwd: o.cwd ?? process.cwd(), env, audit: false, ...(override ? { ontology: override } : {}) });
   if (e.now) engine.setNow(new Date(e.now));
-  const answer = e.question !== null ? await engine.ask(e.question, e.choices ? { choices: e.choices } : {}) : await engine.run(e.semanticQuery!);
+  const answer = e.question !== null ? await engine.ask(e.question, { ...(e.choices ? { choices: e.choices } : {}), ...(e.allowPartial ? { allowPartial: true } : {}) }) : await engine.run(e.semanticQuery!);
   const sameResult = e.resultHash ? resultHashOf(answer) === e.resultHash : null;
   if (sameResult === null) notes.push('This line records no result hash (logged by 0.1.x), so whether the result is the same cannot be said.');
   const revs = `revision ${e.ontologyRevision ?? '?'} -> ${currentRevision}`;

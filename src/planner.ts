@@ -11,7 +11,7 @@ import { metricText } from './ontology.js';
 export interface PlanInput { question: string; resolution: Resolution; ontology: Ontology; linker?: Linker; }
 export interface Planner { readonly name: string; plan(input: PlanInput): Promise<SemanticQuery>; }
 
-const OPS = ['eq', 'in', 'gt', 'gte', 'lt', 'lte'];
+const OPS = ['eq', 'in', 'gt', 'gte', 'lt', 'lte', 'neq', 'empty'];
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 /** Validate a SemanticQuery against the ontology. Returns the list of problems (empty = valid). Used for model output AND for data_sql input. */
 export function validateSemanticQuery(ont: Ontology, q: unknown): string[] {
@@ -22,12 +22,14 @@ export function validateSemanticQuery(ont: Ontology, q: unknown): string[] {
     const d = ont.dimensions[f.dimension]; if (!d) { issues.push(`filters[${i}]: unknown dimension "${f.dimension}"`); continue; }
     if (!reach.has(f.dimension)) issues.push(`filters[${i}]: dimension ${f.dimension} is not reachable from metric ${sq.metric}`);
     if (!OPS.includes(f.op)) issues.push(`filters[${i}]: bad operator "${String(f.op)}"`);
-    const vals = f.op === 'in' ? (Array.isArray(f.value) ? f.value : [NaN]) : [f.value];
-    for (const v of vals) if (d.type === 'number' ? typeof v !== 'number' || !Number.isFinite(v) : d.type === 'string' ? typeof v !== 'string' : typeof v !== 'string' && typeof v !== 'number') issues.push(`filters[${i}]: value ${JSON.stringify(v)} does not fit ${d.type} dimension ${f.dimension}`);
-    if (d.type === 'string' && f.op !== 'eq' && f.op !== 'in') issues.push(`filters[${i}]: only eq/in on string dimension ${f.dimension}`);
+    if (f.op === 'empty') continue;
+    const vals = f.op === 'in' ? (Array.isArray(f.value) ? f.value : [NaN]) : f.op === 'neq' && Array.isArray(f.value) ? f.value : [f.value];
+    for (const v of vals) if (d.type === 'number' ? (f.op === 'neq' && typeof v === 'boolean' ? false : typeof v !== 'number' || !Number.isFinite(v)) : d.type === 'string' ? typeof v !== 'string' : typeof v !== 'string' && typeof v !== 'number') issues.push(`filters[${i}]: value ${JSON.stringify(v)} does not fit ${d.type} dimension ${f.dimension}`);
+    if (d.type === 'string' && f.op !== 'eq' && f.op !== 'in' && f.op !== 'neq') issues.push(`filters[${i}]: only eq/in on string dimension ${f.dimension}`);
   }
   for (const g of sq.groupBy ?? []) { const d = ont.dimensions[g]; if (!d) issues.push(`groupBy: unknown dimension "${g}"`); else if (!reach.has(g)) issues.push(`groupBy: ${g} is not reachable from metric ${sq.metric}`); else if (d.type === 'date') issues.push(`groupBy: date dimension ${g} is not supported`); }
   if (sq.time) {
+    if (sq.time.dimension !== undefined && m.timeCandidates?.length && !m.timeCandidates.includes(sq.time.dimension)) issues.push(`time.dimension: ${sq.time.dimension} is not one of ${m.timeCandidates.join(', ')}`);
     if (!m.time) issues.push(`metric ${sq.metric} has no time dimension`);
     if (!DATE.test(sq.time.from) || !DATE.test(sq.time.to) || sq.time.from > sq.time.to) issues.push('time: from/to must be YYYY-MM-DD with from <= to');
   }

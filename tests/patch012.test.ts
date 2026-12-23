@@ -34,7 +34,7 @@ CREATE TABLE eb_stock (id INTEGER PRIMARY KEY, item TEXT, location TEXT, qty_on_
   d.close();
 });
 afterAll(() => { if (dir) fs.rmSync(dir, { recursive: true, force: true }); });
-const ask = async (q: string, o: { name?: string } = {}) => { const cfg = loadConfig(undefined, env, dir); return (await openEngine(o.name, cfg, { cwd: dir, env })).ask(q); };
+const ask = async (q: string, o: { name?: string; allowPartial?: boolean } = {}) => { const cfg = loadConfig(undefined, env, dir); return (await openEngine(o.name, cfg, { cwd: dir, env })).ask(q, o.allowPartial ? { allowPartial: true } : {}); };
 const connect = (name: string, o: Record<string, unknown> = {}) => { const f = path.join(dir, `${name}.sqlite`); fs.copyFileSync(db, f); return connectSource({ kind: 'sqlite', path: f, env, cwd: dir, name, ...o }); };
 const draftFile = (name: string): string => path.join(env['HOME']!, '.cortex', 'ontology', `${name}.draft.json`);
 
@@ -59,7 +59,7 @@ describe.runIf(sqlite)('rows 17 / 31: "how much" sums the quantity column, "wher
   it('"How many stock items are 304 tube?" and "how many stock items" keep counting ROWS (regression guard)', async () => {
     const a = await ask('How many stock items are 304 tube?', { name: 'hm' }); expect(a.status).toBe('ok'); expect(a.semanticQuery?.metric).toBe('stock_count'); expect(a.rows[0]!['stock_count']).toBe(3);
     const all = await ask('how many stock items are there', { name: 'hm' }); expect(all.semanticQuery?.metric).toBe('stock_count'); expect(all.rows[0]!['stock_count']).toBe(4);
-    const where = await ask('how many stock items where', { name: 'hm' }); expect(where.semanticQuery?.metric).toBe('stock_count'); expect(where.semanticQuery?.groupBy).toBeUndefined();
+    const where = await ask('how many stock items where', { name: 'hm' }); expect(where.status).toBe('unanswerable'); expect(where.droppedWords).toEqual(['where']); expect(where.semanticQuery).toBeUndefined();   // 0.2.1: only "how much … where" groups; here the word cannot be honoured
   });
   it('zero or several quantity-like columns: status ambiguous, listing the candidates; a choice answers', async () => {
     const mk = async (cols: Record<string, unknown>) => { const src = new MemorySource({ items: [{ id: 1, name: 'bolt', location: 'A', ...cols }, { id: 2, name: 'nut', location: 'B', ...cols }] }); const { ontology } = introspect(await schemaFromSource(src), { name: 'x' }); return new OntologyEngine({ ontology, source: src }); };
@@ -133,11 +133,13 @@ describe.runIf(sqlite)('row 42: [ok, partial] names the ignored words and filler
   it('"done", "made", "there", "please", "list" are not ignored words; a real unused word is', async () => {
     await connect('pt');
     for (const q of ['How many bends were done on M-TB1?', 'How many bends have been made on M-TB1?', 'Please list how many bends there are on M-TB1', 'how many bends did we do on M-TB1 so far']) { const a = await ask(q, { name: 'pt' }); expect(a.status, q).toBe('ok'); expect(a.rows[0]!['bend_count'], q).toBe(25); expect(a.partial, q).toBeUndefined(); expect(a.ignored ?? [], q).toEqual([]); }
-    const p = await ask('How many bends were stamped on M-TB1?', { name: 'pt' }); expect(p.partial).toBe(true); expect(p.ignored).toEqual(['stamped']);
+    const n = await ask('How many bends were stamped on M-TB1?', { name: 'pt' }); expect(n.status).toBe('unanswerable'); expect(n.droppedWords).toEqual(['stamped']);
+    const p = await ask('How many bends were stamped on M-TB1?', { name: 'pt', allowPartial: true }); expect(p.partial).toBe(true); expect(p.ignored).toEqual(['stamped']);
   });
-  it.runIf(sqlite)('the CLI label: [ok, partial — not used: stamped] on a real unused word, a plain [ok] otherwise', async () => {
+  it.runIf(sqlite)('the CLI label: [unanswerable — not used: stamped], [ok, partial — not used: stamped] with --allow-partial, a plain [ok] otherwise', async () => {
     const cliFile = path.join(dir, 'cli.mjs'); await esbuild.build({ entryPoints: [path.join(path.dirname(fileURLToPath(import.meta.url)), '../src/cli.ts')], outfile: cliFile, bundle: true, platform: 'node', format: 'esm', target: 'node22', logLevel: 'silent', banner: { js: 'import { createRequire as __cr } from "node:module"; const require = __cr(import.meta.url);' } });
-    const run = (q: string) => spawnSync(process.execPath, [cliFile, 'ask', '--source', 'pt', q], { cwd: dir, env, encoding: 'utf8', timeout: 30000 }).stdout.split('\n')[0]!;
-    expect(run('How many bends were stamped on M-TB1?')).toMatch(/^\[ok, partial — not used: stamped\] /); expect(run('How many bends were done on M-TB1?')).toMatch(/^\[ok\] /);
+    const run = (q: string, ...more: string[]) => spawnSync(process.execPath, [cliFile, 'ask', '--source', 'pt', q, ...more], { cwd: dir, env, encoding: 'utf8', timeout: 30000 }).stdout.split('\n')[0]!;
+    expect(run('How many bends were stamped on M-TB1?')).toMatch(/^\[unanswerable — not used: stamped\] /); expect(run('How many bends were done on M-TB1?')).toMatch(/^\[ok\] /);
+    expect(run('How many bends were stamped on M-TB1?', '--allow-partial')).toMatch(/^\[ok, partial — not used: stamped\] /);
   });
 });

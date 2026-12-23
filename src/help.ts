@@ -23,13 +23,14 @@ Trust, proposals and lineage (0.2.0; a person's acts, none of them is an agent t
 
 Ask:
   ask <question>                nexus-ontology ask "total amount by region last month"
-      options: --source <name>, --choose <mention>=<id> (answer an "ambiguous" result), --json
+      options: --source <name>, --choose <mention>=<id> (answer an "ambiguous" result), --json,
+               --allow-partial (answer even though words of the question were not used; off by default: such a question is unanswerable)
   describe                      nexus-ontology describe                      the entities, dimensions and metrics you can ask about
   query <semantic.json>         nexus-ontology query q.json                  run a structured semantic query (JSON, not SQL)
   eval <golden.json>            nexus-ontology eval shop.golden.json         check answers against expected results
   introspect [--out draft.json] nexus-ontology introspect --out draft.json   draft an ontology for the default source
 
 Other: --version (-v), --help (-h). The agent server is nexus-ontology-mcp. From the nexus-cortex harness the same commands are: cortex ontology detect, cortex ontology connect --sqlite <file>, cortex ontology approve <name>, cortex ontology sources, cortex ontology remove <name>, and cortex data "<question>".
-Environment: ONTOLOGY_CONFIG (use this file), ONTOLOGY_READONLY=1 (refuse connect / approve / remove), ONTOLOGY_NO_DEMO=1 (never use the built-in synthetic demo). With no config the demo is used so you can try it.
+Environment: ONTOLOGY_CONFIG (use this file and no other; it must exist), ONTOLOGY_READONLY=1 (refuse connect / approve / remove), ONTOLOGY_NO_DEMO=1 (never use the built-in synthetic demo). With no config the demo is used so you can try it.
 First time: nexus-ontology connect --sqlite <file>   (or --stdb <database>)
 Exit codes: 0 ok · 1 error or the question was not answered · 2 usage.`;

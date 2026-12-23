@@ -60,7 +60,7 @@ export function definitionsOfPlan(ont: Ontology, plan: ExecutionPlan, sq: Semant
   const m = ont.metrics[sq.metric]!;
   for (const s of plan.steps) if (s.kind === 'fetch') add('entity', s.entity);
   add('metric', sq.metric);
-  const dims = [...(sq.filters ?? []).map((f) => f.dimension), ...(sq.groupBy ?? []), ...(m.where ?? []).map((w) => w.dimension), ...(sq.time && m.time ? [m.time] : [])];
+  const dims = [...(sq.filters ?? []).map((f) => f.dimension), ...(sq.groupBy ?? []), ...(m.where ?? []).map((w) => w.dimension), ...(sq.time && m.time ? [sq.time.dimension && m.timeCandidates?.includes(sq.time.dimension) ? sq.time.dimension : m.time] : [])];
   const joinsUsed = plan.steps.filter((s) => s.kind === 'join').map((s) => (s as { join: string }).join);
   for (const jn of joinsUsed) for (const o of ont.joins![jn]!.on) if (o.normalize) dims.push(o.normalize);
   for (const d of dims) if (ont.dimensions[d]) add('dimension', d);

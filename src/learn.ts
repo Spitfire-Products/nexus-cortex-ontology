@@ -6,7 +6,7 @@
  *
  *   Inputs. Audit lines of kind "ask" for this source. A line is a FAILURE when it ended
  *     - `unanswerable` for reason `no_metric` (no metric matched: its `ignored` words are the words that matched nothing), or
- *     - `ok` with `ignored` words (a PARTIAL answer: those words were used by no definition), or
+ *     - `unanswerable` or `ok` with `ignored` words (those words were used by no definition; `ok` = a partial answer: 0.2.0, or `allowPartial`), or
  *     - `ambiguous` (reported, never proposed on).
  *   Words. Lower-case tokens of 3+ letters, not stop words or filler, not numbers, not a word that some definition already uses (it is understood on its own:
  *     only a combination was missing). A word counts once per failure line it is in.
@@ -31,7 +31,7 @@ import { readJsonl } from './lineage.js';
 import { resolveSource } from './mutate.js';
 import { checkChange, proposalFromInput, proposalId, proposalsFile, propose, readProposals, type ProposalInput, type ProposalState } from './proposals.js';
 import type { AuditEntry } from './engine.js';
-import { FILLER, STOP, stem } from './util.js';
+import { FILLER, STOP, editDistance, stem } from './util.js';
 
 export interface LearnOptions extends Common { minCount?: number; /** only report; write no proposal */ dryRun?: boolean; now?: Date }
 export interface LearnGap { word?: string; reason?: string; missing?: string[]; count: number; examples: string[]; note?: string }
@@ -42,16 +42,7 @@ export interface LearnResult {
   gaps: LearnGap[]; ambiguities: Array<{ mention: string; count: number; chosen: Record<string, number> }>; written: boolean;
 }
 
-/** Damerau-Levenshtein (optimal string alignment) */
-export function editDistance(a: string, b: string): number {
-  const m = a.length; const n = b.length; const d: number[][] = Array.from({ length: m + 1 }, (_, i) => [i, ...new Array<number>(n).fill(0)]);
-  for (let j = 0; j <= n; j++) d[0]![j] = j;
-  for (let i = 1; i <= m; i++) for (let j = 1; j <= n; j++) {
-    const c = a[i - 1] === b[j - 1] ? 0 : 1; d[i]![j] = Math.min(d[i - 1]![j]! + 1, d[i]![j - 1]! + 1, d[i - 1]![j - 1]! + c);
-    if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i]![j] = Math.min(d[i]![j]!, d[i - 2]![j - 2]! + 1);
-  }
-  return d[m]![n]!;
-}
+export { editDistance };
 const maxDist = (len: number): number => (len >= 8 ? 2 : 1);
 const humanize = (s: string): string => s.replace(/_/g, ' ');
 const words = (list: string[] | undefined): string[] => [...new Set((list ?? []).map((w) => String(w).toLowerCase()).filter((w) => /^[a-z]{3,}$/.test(w) && !STOP.has(w) && !FILLER.has(w)))];
@@ -76,8 +67,10 @@ export async function learn(source: string | undefined, o: LearnOptions = {}): P
   if (!auditFile || !fs.existsSync(auditFile)) throw new SetupError('no-audit', `No questions have been recorded for "${src.name}" yet${auditFile ? ` (${auditFile} does not exist)` : ' (audit is switched off for this source)'}. Questions are recorded as they are asked (turn it off with ONTOLOGY_NO_AUDIT=1); ask some, then run learn again.`);
   const ont = loadOntology(src.ontologyFile);
   const lines = readJsonl<AuditEntry>(auditFile).filter((e) => typeof e.question === 'string' && e.kind !== 'query' && (!e.source || e.source === src.name));
-  const failures = lines.filter((e) => (e.status === 'unanswerable' && e.reason === 'no_metric') || (e.status === 'ok' && e.ignored?.length));
-  const stats = { lines: lines.length, failures: { noMetric: lines.filter((e) => e.status === 'unanswerable' && e.reason === 'no_metric').length, partial: lines.filter((e) => e.status === 'ok' && e.ignored?.length).length, ambiguous: lines.filter((e) => e.status === 'ambiguous').length, otherUnanswerable: lines.filter((e) => e.status === 'unanswerable' && e.reason !== 'no_metric').length }, considered: failures.length };
+  // 0.2.1: a question with a word nothing used is `unanswerable` (with `ignored`); 0.2.0 logged it as a partial `ok`. Both count.
+  const unused = (e: AuditEntry): boolean => !!e.ignored?.length && (e.status === 'ok' || (e.status === 'unanswerable' && e.reason !== 'no_metric'));
+  const failures = lines.filter((e) => (e.status === 'unanswerable' && e.reason === 'no_metric') || unused(e));
+  const stats = { lines: lines.length, failures: { noMetric: lines.filter((e) => e.status === 'unanswerable' && e.reason === 'no_metric').length, partial: lines.filter(unused).length, ambiguous: lines.filter((e) => e.status === 'ambiguous').length, otherUnanswerable: lines.filter((e) => e.status === 'unanswerable' && e.reason !== 'no_metric' && !unused(e)).length }, considered: failures.length };
 
   // words that appear in understood questions are not unknown
   const understood = new Set(lines.filter((e) => e.status === 'ok' && !e.ignored?.length).flatMap((e) => (e.question ?? '').toLowerCase().match(/[a-z]+/g) ?? []));
@@ -126,7 +119,7 @@ export async function learn(source: string | undefined, o: LearnOptions = {}): P
   // gaps: the rest
   for (const [w, n] of [...count.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) if (n >= minCount && !covered.has(w) && !understood.has(w)) gaps.push({ word: w, count: n, examples: examples.get(w) ?? [] });
   const other = new Map<string, { n: number; ex: string[]; reason: string; missing: string[] }>();
-  for (const e of lines.filter((x) => x.status === 'unanswerable' && x.reason !== 'no_metric')) { const k = `${e.reason}|${(e.missing ?? []).join(',')}`; const g = other.get(k) ?? { n: 0, ex: [], reason: e.reason ?? 'unanswerable', missing: e.missing ?? [] }; g.n++; if (g.ex.length < 5 && !g.ex.includes(e.question!)) g.ex.push(e.question!); other.set(k, g); }
+  for (const e of lines.filter((x) => x.status === 'unanswerable' && x.reason !== 'no_metric' && !unused(x))) { const k = `${e.reason}|${(e.missing ?? []).join(',')}`; const g = other.get(k) ?? { n: 0, ex: [], reason: e.reason ?? 'unanswerable', missing: e.missing ?? [] }; g.n++; if (g.ex.length < 5 && !g.ex.includes(e.question!)) g.ex.push(e.question!); other.set(k, g); }
   for (const g of [...other.values()].sort((a, b) => b.n - a.n)) if (g.n >= minCount) gaps.push({ reason: g.reason, missing: g.missing, count: g.n, examples: g.ex, note: 'the data cannot answer this (a table, a column or a time column is missing)' });
   const amb = new Map<string, { n: number; chosen: Record<string, number> }>();
   for (const e of lines.filter((x) => x.status === 'ambiguous')) { const k = (e.ambiguousBetween ?? []).join(' | ') || e.question!; const g = amb.get(k) ?? { n: 0, chosen: {} }; g.n++; amb.set(k, g); }

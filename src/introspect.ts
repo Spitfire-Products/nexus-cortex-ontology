@@ -4,7 +4,7 @@
 import type { DataSource, Dimension, Metric, Ontology, JoinDef } from './types.js';
 import { VERSION } from './version.js';
 
-export interface SchemaColumn { name: string; type?: string; }
+export interface SchemaColumn { name: string; type?: string; /** 0.2.1: the data holds only yes / no (0/1) here */ flag?: boolean; }
 export interface SchemaTable { name: string; columns: SchemaColumn[]; primaryKey?: string; }
 export interface SchemaInfo { tables: SchemaTable[]; }
 export interface IntrospectOptions { name?: string; description?: string; stripPrefix?: boolean; }
@@ -17,6 +17,11 @@ const UNITS: Array<[RegExp, string]> = [[/_in$/, 'in'], [/_ft$/, 'ft'], [/_mm$/,
 const SUMMABLE = /(qty|quantity|count|cost|price|amount|total|hours?|hrs|length|weight|pieces|units|minutes|spend|revenue|value|on_?hand|stock|balance)/i;
 const RATE = /(_per_|^per_|(^|_)(rate|price|unit_cost|ratio|percent|pct|margin|factor)($|_))/i;
 const EPOCH = /(^|_)(at|ts|timestamp|time|date|created|updated|seen|started|ended|occurred|effective|recorded)(_ms)?$|_at$|_ms$/i;
+/** a column name that says yes / no */
+const FLAG_NAME = /^(is|has|was|can|should|needs?|allows?)_|_(flag|yn|enabled)$/i;
+/** how many rows `schemaFromSource` reads per table to tell what a column holds (the row cap of a draft) */
+export const SCHEMA_ROWS = 100_000;
+const ISO = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2})?)?/;
 const words = (s: string): string[] => s.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[_\s]+/).filter(Boolean);
 const singular = (w: string): string => (w.endsWith('ies') ? w.slice(0, -3) + 'y' : w.endsWith('sses') ? w.slice(0, -2) : w.endsWith('s') && !w.endsWith('ss') && !w.endsWith('us') ? w.slice(0, -1) : w);
 const base = (t: string): string => t.replace(/^Option<(.*)>$/, '$1').trim();
@@ -70,10 +75,16 @@ export function introspect(schema: SchemaInfo, opts: IntrospectOptions = {}): { 
       if (c.name === ents[eid]!.primaryKey) continue;
       const k = kind(c.type, c.name); if (k === 'other' || k === 'bool') continue;
       const dim: Dimension = { entity: eid, column: c.name, type: k, synonyms: [words(c.name).join(' ')] };
-      if (k === 'date' && !/^(Timestamp|DateTime)/.test(base(c.type ?? ''))) { dim.format = 'epoch_ms'; notes.push(`${t.name}.${c.name}: read as epoch milliseconds (name pattern)`); }
+      // epoch milliseconds only for a column that holds NUMBERS; an empty date-named column says nothing about its format
+      if (k === 'date' && c.type !== undefined && !/^(Timestamp|DateTime)/.test(base(c.type))) { dim.format = 'epoch_ms'; notes.push(`${t.name}.${c.name}: read as epoch milliseconds (name pattern)`); }
+      else if (k === 'date' && c.type === undefined) notes.push(`${t.name}.${c.name}: no value to look at, read as a date written yyyy-mm-dd (add "format": "epoch_ms" if it stores milliseconds)`);
+      const yesNo = k === 'number' && (c.flag ?? FLAG_NAME.test(c.name));
+      if (yesNo) { const phrase = `${words(c.name).join(' ')} flag`.replace(/ flag flag$/, ' flag'); dim.synonyms = [...new Set([...dim.synonyms!, phrase])]; notes.push(`${t.name}.${c.name}: a yes/no column: filtered on, never totalled or averaged`); }
       if (k === 'number') { const u = UNITS.find(([re]) => re.test(c.name)); if (u) { dim.unit = u[1]; notes.push(`${t.name}.${c.name}: unit "${u[1]}" from the name suffix`); } }
       dims[`${eid}.${c.name}`] = dim;
-      if (k === 'number' && /(^|_)id$/i.test(c.name)) {
+      if (yesNo) {
+        // no total / average / minimum / maximum of a yes / no
+      } else if (k === 'number' && /(^|_)id$/i.test(c.name)) {
         // a key or a reference to another table (customer_id, parent_id): a dimension to filter and join on, never a measure — no total / average / min / max (0.1.4, field report)
       } else if (k === 'number' && RATE.test(c.name)) {
         const mid = `${eid}_${c.name}_avg`; const ws = words(c.name);
@@ -84,7 +95,7 @@ export function introspect(schema: SchemaInfo, opts: IntrospectOptions = {}): { 
         mets[mid] = { label: `total ${ws.join(' ')} of ${eid.replace(/_/g, ' ')}`, base: eid, agg: 'sum', expr: `${eid}.${c.name}`, ...(dim.unit ? { unit: dim.unit } : {}), synonyms: [`total ${ws.join(' ')}`, `${ws.join(' ')} of ${eid.replace(/_/g, ' ')}`] };
       }
       // every numeric measure can be averaged and bounded ("average springback", "maximum wall"): field report 2026-12-11, a draft with only counts and sums could not answer them
-      if (k === 'number' && !RATE.test(c.name) && !/(^|_)id$/i.test(c.name)) {
+      if (k === 'number' && !yesNo && !RATE.test(c.name) && !/(^|_)id$/i.test(c.name)) {
         const ws = words(c.name); const label = ws.join(' '); const short = ws.filter((w) => !['in', 'ft', 'mm', 'cm', 'deg', 'min', 'pct', 'usd'].includes(w)).join(' ');
         for (const [agg, names] of [['avg', ['average', 'avg', 'mean']], ['min', ['minimum', 'min', 'lowest', 'smallest']], ['max', ['maximum', 'max', 'highest', 'largest']]] as const) {
           const mid = `${eid}_${c.name}_${agg}`; if (mets[mid]) continue;
@@ -95,6 +106,12 @@ export function introspect(schema: SchemaInfo, opts: IntrospectOptions = {}): { 
     const dateDim = Object.entries(dims).find(([, d]) => d.entity === eid && d.type === 'date')?.[0];
     mets[`${eid}_count`] = { label: `number of ${eid.replace(/_/g, ' ')}s`, base: eid, agg: 'count', synonyms: [`number of ${eid.replace(/_/g, ' ')}`, `${eid.replace(/_/g, ' ')} count`, `how many ${eid.replace(/_/g, ' ')}`], ...(dateDim ? { time: dateDim } : {}) };
     for (const m of Object.values(mets)) if (m.base === eid && !m.time && dateDim) m.time = dateDim;
+    // two or more date columns: nobody has said which one "this month" means, so the draft does not pick one silently
+    const dates = Object.entries(dims).filter(([, d]) => d.entity === eid && d.type === 'date').map(([id]) => id);
+    if (dates.length > 1) {
+      for (const m of Object.values(mets)) if (m.base === eid) m.timeCandidates = dates;
+      notes.push(`${t.name}: ${dates.length} date columns (${dates.map((d) => dims[d]!.column).join(', ')}): a period ("this month") uses the one the question's verb names, else it asks. To settle it, set "time" on the ${eid} metrics and delete their "timeCandidates".`);
+    }
   }
   { // two or more tables share an `x_id` column but no entity is named x: say why no join was drafted (the reader may expect one)
     const owners = new Map<string, string[]>();
@@ -124,17 +141,23 @@ export function introspect(schema: SchemaInfo, opts: IntrospectOptions = {}): { 
 }
 
 /** Build a SchemaInfo from any DataSource: column names always, types by sampling up to `sample` rows (number -> f64 / u64 for large integers, ISO date strings -> Timestamp, else String). Read-only (fetch with a limit). `only` restricts the tables; secret-looking columns are named but their values are never fetched. */
-export async function schemaFromSource(source: DataSource, sample = 25, only?: readonly string[]): Promise<SchemaInfo> {
+export async function schemaFromSource(source: DataSource, sample: number = SCHEMA_ROWS, only?: readonly string[]): Promise<SchemaInfo> {
   const tables: SchemaTable[] = [];
   for (const name of (await source.tables()).filter((t) => !only || only.includes(t))) {
     const cols = await source.columns(name); let rows: Array<Record<string, unknown>> = [];
     const readable = cols.filter((c) => !SECRET.test(c));
     try { rows = readable.length ? await source.fetch(name, { columns: readable, limit: sample }) : []; } catch { rows = []; }
     tables.push({ name, columns: cols.map((c) => {
-      const vals = rows.map((r) => r[c]).filter((v) => v !== null && v !== undefined);
+      // every non-empty value of the rows read, not only the first ones: a column whose first rows are empty must not be typed from its name
+      const vals = rows.map((r) => r[c]).filter((v) => v !== null && v !== undefined && v !== '');
       if (!vals.length) return { name: c };
-      if (vals.every((v) => typeof v === 'number')) return { name: c, type: vals.every((v) => Number.isInteger(v) && (v as number) > 1e11) ? 'u64' : 'f64' };
-      if (vals.every((v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2})?)?/.test(v as string))) return { name: c, type: 'Timestamp' };
+      if (vals.every((v) => typeof v === 'number')) {
+        const flag = vals.every((v) => v === 0 || v === 1) && (FLAG_NAME.test(c) || !(SUMMABLE.test(c) || UNITS.some(([re]) => re.test(c)) || RATE.test(c)));
+        return { name: c, type: vals.every((v) => Number.isInteger(v) && (v as number) > 1e11) ? 'u64' : 'f64', flag };
+      }
+      // a date column with a few stray words ("TBD") is still a date column
+      const dates = vals.filter((v) => typeof v === 'string' && ISO.test(v)).length;
+      if (dates === vals.length || (dates >= 0.95 * vals.length && /(_at|_on|date|timestamp)$/i.test(c))) return { name: c, type: 'Timestamp' };
       return { name: c, type: 'String' };
     }) });
   }

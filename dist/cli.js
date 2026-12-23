@@ -11,14 +11,14 @@ import {
   replay,
   runEval,
   uncertify
-} from "./chunk-ZWQXWIUE.js";
+} from "./chunk-WUKCMCCC.js";
 import {
   acceptAll,
   formatProposals,
   formatReview,
   listProposals,
   reviewProposal
-} from "./chunk-U52VQ2XM.js";
+} from "./chunk-PHEKQU46.js";
 import {
   SetupError,
   approveDraft,
@@ -32,17 +32,17 @@ import {
   isReadOnly,
   listSources,
   removeSource
-} from "./chunk-B5ITUNGE.js";
+} from "./chunk-LSM5PALU.js";
 import {
   VERSION
-} from "./chunk-A2JTL3QW.js";
+} from "./chunk-66G2JAY2.js";
 import {
   StdbHttpSource,
   formatValue,
   loadConfig,
   openEngine,
   unreviewedWarning
-} from "./chunk-ZP75UYKB.js";
+} from "./chunk-HEEZMH6T.js";
 
 // src/cli.ts
 import fs from "node:fs";
@@ -70,14 +70,15 @@ Trust, proposals and lineage (0.2.0; a person's acts, none of them is an agent t
 
 Ask:
   ask <question>                nexus-ontology ask "total amount by region last month"
-      options: --source <name>, --choose <mention>=<id> (answer an "ambiguous" result), --json
+      options: --source <name>, --choose <mention>=<id> (answer an "ambiguous" result), --json,
+               --allow-partial (answer even though words of the question were not used; off by default: such a question is unanswerable)
   describe                      nexus-ontology describe                      the entities, dimensions and metrics you can ask about
   query <semantic.json>         nexus-ontology query q.json                  run a structured semantic query (JSON, not SQL)
   eval <golden.json>            nexus-ontology eval shop.golden.json         check answers against expected results
   introspect [--out draft.json] nexus-ontology introspect --out draft.json   draft an ontology for the default source
 
 Other: --version (-v), --help (-h). The agent server is nexus-ontology-mcp. From the nexus-cortex harness the same commands are: cortex ontology detect, cortex ontology connect --sqlite <file>, cortex ontology approve <name>, cortex ontology sources, cortex ontology remove <name>, and cortex data "<question>".
-Environment: ONTOLOGY_CONFIG (use this file), ONTOLOGY_READONLY=1 (refuse connect / approve / remove), ONTOLOGY_NO_DEMO=1 (never use the built-in synthetic demo). With no config the demo is used so you can try it.
+Environment: ONTOLOGY_CONFIG (use this file and no other; it must exist), ONTOLOGY_READONLY=1 (refuse connect / approve / remove), ONTOLOGY_NO_DEMO=1 (never use the built-in synthetic demo). With no config the demo is used so you can try it.
 First time: nexus-ontology connect --sqlite <file>   (or --stdb <database>)
 Exit codes: 0 ok \xB7 1 error or the question was not answered \xB7 2 usage.`;
 
@@ -101,11 +102,11 @@ var has = (n) => args.includes(n);
 var valued = /* @__PURE__ */ new Set(["--source", "--config", "--choose", "--db", "--oracle", "--out", "--name", "--sqlite", "--stdb", "--host", "--tables", "--by", "--note", "--kind", "--status", "--min-count"]);
 var positional = args.slice(1).filter((a, i, all) => !a.startsWith("--") && !valued.has(all[i - 1] ?? ""));
 var usage = () => {
-  console.error("(nexus-ontology --help shows every command with an example)\nusage: nexus-ontology describe | ask <question> | query <semantic.json> | eval <golden.json> | live-smoke   [--source NAME] [--config FILE] [--choose mention=id] [--json]\n       nexus-ontology certify <source> <kind>.<id> [--by name] | uncertify <source> <kind>.<id> | proposals <source> [--status pending|accepted|rejected|all] | review <source> <id> --accept|--reject [--note text] [--by name] | review <source> --accept-all --kind <kind> | learn <source> [--min-count 2] [--dry-run] | replay <source> <line|id|last> [--logged]   [--json]\n       nexus-ontology detect [dir] | connect --sqlite <file> | --stdb <database> [--host url] [--tables a,b] [--name x] [--project] [--dry-run] | approve <name> | remove <name> [--delete-draft] | sources   [--json]\nwith no config the built-in SYNTHETIC tube-shop demo is used (unless ONTOLOGY_NO_DEMO=1).");
+  console.error("(nexus-ontology --help shows every command with an example)\nusage: nexus-ontology describe | ask <question> | query <semantic.json> | eval <golden.json> | live-smoke   [--source NAME] [--config FILE] [--choose mention=id] [--allow-partial] [--json]\n       nexus-ontology certify <source> <kind>.<id> [--by name] | uncertify <source> <kind>.<id> | proposals <source> [--status pending|accepted|rejected|all] | review <source> <id> --accept|--reject [--note text] [--by name] | review <source> --accept-all --kind <kind> | learn <source> [--min-count 2] [--dry-run] | replay <source> <line|id|last> [--logged]   [--json]\n       nexus-ontology detect [dir] | connect --sqlite <file> | --stdb <database> [--host url] [--tables a,b] [--name x] [--project] [--dry-run] | approve <name> | remove <name> [--delete-draft] | sources   [--json]\nwith no config the built-in SYNTHETIC tube-shop demo is used (unless ONTOLOGY_NO_DEMO=1).");
   return process.exit(2);
 };
 function show(a) {
-  const L = [`[${a.status}${a.partial ? `, partial${a.ignored?.length ? ` \u2014 not used: ${a.ignored.join(", ")}` : ""}` : ""}] ${a.summary}`];
+  const L = [`[${a.status}${a.partial ? `${a.status === "ok" ? ", partial" : ""}${a.ignored?.length ? ` \u2014 not used: ${a.ignored.join(", ")}` : ""}` : ""}] ${a.summary}`];
   if (a.trust) L.push(`trust: ${a.trust}${a.draftDefinitions?.length ? ` (draft: ${a.draftDefinitions.join(", ")})` : ""}`);
   const unreviewed = a.warnings.find((w) => w.startsWith("These definitions were drafted automatically"));
   if (a.unreviewed || unreviewed) L.push("", `!! UNREVIEWED: ${unreviewed ?? unreviewedWarning("<name>")}`);
@@ -253,8 +254,8 @@ try {
     const id = flag("--source") ?? cfg.default ?? Object.keys(cfg.sources)[0];
     const entry = id ? cfg.sources[id] : void 0;
     if (!id || !entry) throw new Error("no data source configured for introspect");
-    const { introspect, schemaFromSource } = await import("./introspect-ZJTHVCAO.js");
-    const { openSource } = await import("./config-VYHPJI76.js");
+    const { introspect, schemaFromSource } = await import("./introspect-OGQNGNYL.js");
+    const { openSource } = await import("./config-PWBUBGR2.js");
     const { ontology, report } = introspect(await schemaFromSource((await openSource(entry.source)).source), { name: flag("--name") ?? flag("--source") ?? "draft" });
     const out = flag("--out");
     if (out) fs.writeFileSync(out, JSON.stringify(ontology, null, 2) + "\n");
@@ -290,7 +291,7 @@ REVIEW NOTES:
           const i = c.lastIndexOf("=");
           return [c.slice(0, i), c.slice(i + 1)];
         }));
-        const a = await engine.ask(q, { choices });
+        const a = await engine.ask(q, { choices, ...has("--allow-partial") ? { allowPartial: true } : {} });
         console.log(has("--json") ? JSON.stringify(a, null, 2) : show(a));
         process.exitCode = a.status === "ok" ? 0 : 1;
       } else if (cmd === "query") {

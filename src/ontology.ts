@@ -83,6 +83,7 @@ export function validateOntology(raw: unknown): Ontology {
     for (const [i, w] of ((Array.isArray(m.where) ? m.where : []) as Array<Record<string, unknown>>).entries()) if (!isObj(dims[String(w.dimension)])) issues.push(`${p}.where[${i}]: unknown dimension "${String(w.dimension)}"`);
     if (m.time !== undefined && !(isObj(dims[String(m.time)]) && (dims[String(m.time)] as { type?: string }).type === 'date')) issues.push(`${p}.time: "${String(m.time)}" must be a date dimension`);
   }
+  for (const [id, m] of Object.entries(mets)) if (isObj(m) && m.timeCandidates !== undefined && !(Array.isArray(m.timeCandidates) && (m.timeCandidates as unknown[]).every((d) => isObj(dims[String(d)]) && (dims[String(d)] as { type?: string }).type === 'date'))) issues.push(`metrics.${id}.timeCandidates: must be a list of date dimensions`);
   const t = isObj(raw.time) ? raw.time : {};
   if (t.fiscalYearStartMonth !== undefined && !(Number.isInteger(t.fiscalYearStartMonth) && (t.fiscalYearStartMonth as number) >= 1 && (t.fiscalYearStartMonth as number) <= 12)) issues.push('time.fiscalYearStartMonth: integer 1-12');
   if (t.defaultQuarter !== undefined && !['calendar', 'fiscal'].includes(String(t.defaultQuarter))) issues.push('time.defaultQuarter: calendar|fiscal');

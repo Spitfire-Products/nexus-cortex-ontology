@@ -7,12 +7,13 @@
 import type { DataSource, Ontology } from './types.js';
 import { normKey, tokenize } from './util.js';
 import { maxRows } from './ontology.js';
+import { codeKey, isFlagNamed } from './language.js';
 
 export interface Cluster { dimension: string; label: string; raws: Set<string>; }
 interface DimIndex { strip: string[]; byKey: Map<string, Cluster[]>; clusters: Cluster[]; sampled: boolean; }
 
 export class Linker {
-  private idx = new Map<string, DimIndex>(); readonly problems: string[] = [];
+  private idx = new Map<string, DimIndex>(); private flags = new Map<string, Set<unknown>>(); readonly problems: string[] = [];
   constructor(private readonly ont: Ontology) {
     for (const [id, d] of Object.entries(ont.dimensions)) if (d.values) this.idx.set(id, this.seed(id, d.values.canonical ?? {}, d.values.normalize?.strip ?? []));
   }
@@ -39,6 +40,14 @@ export class Linker {
         ix.sampled = true;
       } catch (e) { this.problems.push(`value sampling skipped for ${id}: ${(e as Error).message}`); }
     }
+    // yes/no columns, so that "not numbered" is only honoured where the column really holds nothing but yes and no
+    for (const [id, d] of Object.entries(this.ont.dimensions)) {
+      if (!isFlagNamed(d) || this.flags.has(id) || (only && !only.includes(id))) continue;
+      try {
+        const rows = await source.fetch(this.ont.entities[d.entity]!.table, { columns: [d.column], limit: maxRows(this.ont) });
+        this.flags.set(id, new Set(rows.map((r) => r[d.column]).filter((v) => v !== null && v !== undefined && v !== '')));
+      } catch { /* not sampled: a negation of this flag is then reported as not supported */ }
+    }
   }
   has(dim: string): boolean { return this.idx.has(dim); }
   clusters(dim: string): Cluster[] { return this.idx.get(dim)?.clusters ?? []; }
@@ -52,6 +61,12 @@ export class Linker {
     const out = ix.clusters.filter((c) => [...c.raws, c.label].some((r) => { const have = new Set(tokenize(String(r).toLowerCase())); return want.every((w) => have.has(w)); }));
     return out.length > 25 ? [] : out;
   }
+  /** clusters with a spelling that is the WHOLE code (the same letter / digit groups in order; separators and case do not matter), never a part of one */
+  lookupCode(dim: string, code: string): Cluster[] {
+    const want = codeKey(code); return want ? this.clusters(dim).filter((c) => [c.label, ...c.raws].some((r) => codeKey(r) === want)) : [];
+  }
+  /** the distinct stored values of a yes/no-named dimension (sampled with the value spellings); undefined when not sampled */
+  flagValues(dim: string): ReadonlySet<unknown> | undefined { return this.flags.get(dim); }
   byLabel(dim: string, label: string): Cluster | undefined { return this.idx.get(dim)?.clusters.find((c) => c.label === label) ?? this.lookup(dim, label)[0]; }
   /** every raw spelling that belongs to a label (for the pushed-down IN list) */
   rawsFor(dim: string, label: string): string[] { if (this.ont.dimensions[dim]?.values?.sample === false) return [label]; /* enum: stored values ARE the labels; aliases only help mentions */ const c = this.byLabel(dim, label); return c ? [...c.raws] : [label]; }

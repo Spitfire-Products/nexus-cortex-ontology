@@ -41,17 +41,21 @@ describe.runIf(sqlite)('draft quality and honest answers', () => {
     await approveDraft('plant', { env, cwd: dir });
   });
   it('"average springback for 304" answers with an average (no longer: missing a metric definition)', async () => {
-    const a = await ask('What is the average springback for 304 tube?'); expect(a.status).toBe('ok'); expect(a.semanticQuery?.metric).toBe('bend_springback_deg_avg');
+    const a = await ask('What is the average springback for 304?'); expect(a.status).toBe('ok'); expect(a.semanticQuery?.metric).toBe('bend_springback_deg_avg');
     expect(a.semanticQuery?.filters?.some((f) => f.dimension === 'bend.material')).toBe(true);
+    // 0.2.1: "tube" means nothing for bends here (it is a word of the stock items): no figure until it is used
+    const t = await ask('What is the average springback for 304 tube?'); expect(t.status).toBe('unanswerable'); expect(t.droppedWords).toEqual(['tube']); expect(t.rows).toEqual([]);
   });
   it('machine_id (a code column) is value-linked: "M-TB1" filters, and the figure is the real count', async () => {
     const a = await ask('How many bends on M-TB1?'); expect(a.status).toBe('ok'); expect(a.rows[0]!['bend_count']).toBe(25); expect(a.interpretation.join(' ')).toMatch(/machine_id = M-TB1/);
     expect((await ask('how many bends on M-TB2')).rows[0]!['bend_count']).toBe(15);
     const m = await ask('total setup minutes for J103'); expect(m.status).toBe('ok'); expect(Number(Object.values(m.rows[0]!)[0])).toBe(10 + 30 + 50 + 70 + 90);
   });
-  it('a word that is dropped makes the answer PARTIAL, named, with the words — it is no longer a plain [ok]', async () => {
-    const a = await ask('How many bends were stamped on M-TB1?'); expect(a.status).toBe('ok'); expect(a.rows[0]!['bend_count']).toBe(25); expect(a.partial).toBe(true); expect(a.ignored).toContain('stamped'); expect(a.ignored).not.toContain('tb1');
-    expect(a.warnings.join(' ')).toMatch(/not used by any definition: stamped/); const clean = await ask('How many bends on M-TB1?'); expect(clean.partial).toBeUndefined();
+  it('a word that is dropped is not answered (0.2.1); allowPartial gives the figure, marked PARTIAL, with the words', async () => {
+    const a = await ask('How many bends were stamped on M-TB1?'); expect(a.status).toBe('unanswerable'); expect(a.rows).toEqual([]); expect(a.droppedWords).toEqual(['stamped']); expect(a.ignored).not.toContain('tb1');
+    const p = await (await openEngine(undefined, loadConfig(undefined, env, dir), { cwd: dir })).ask('How many bends were stamped on M-TB1?', { allowPartial: true });
+    expect(p.status).toBe('ok'); expect(p.rows[0]!['bend_count']).toBe(25); expect(p.partial).toBe(true); expect(p.ignored).toEqual(['stamped']);
+    expect(p.warnings.join(' ')).toMatch(/not used by any definition: stamped/); const clean = await ask('How many bends on M-TB1?'); expect(clean.partial).toBeUndefined();
   });
   it('a partial value ("304 tube") matches every stock item containing those words, as one IN filter', async () => {
     const a = await ask('How many stock items are 304 tube?'); expect(a.status).toBe('ok'); expect(a.rows[0]!['stock_count']).toBe(2); expect(a.interpretation.join(' ')).toMatch(/"304 tube" -> stock\.item/); expect(a.interpretation.join(' ')).toMatch(/containing/);

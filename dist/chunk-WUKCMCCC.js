@@ -5,19 +5,20 @@ import {
   proposalsFile,
   propose,
   readProposals
-} from "./chunk-U52VQ2XM.js";
+} from "./chunk-PHEKQU46.js";
 import {
   SetupError,
   defaultWho,
   mutateOntology,
   needWritable,
   resolveSource
-} from "./chunk-B5ITUNGE.js";
+} from "./chunk-LSM5PALU.js";
 import {
   FILLER,
   STOP,
   auditFileFor,
   bucketOf,
+  editDistance,
   loadOntology,
   ontologyHash,
   openEngine,
@@ -27,7 +28,7 @@ import {
   revisionsDir,
   stem,
   validateOntology
-} from "./chunk-ZP75UYKB.js";
+} from "./chunk-HEEZMH6T.js";
 
 // src/eval.ts
 import fs from "node:fs";
@@ -157,18 +158,6 @@ var formatCertify = (s) => s.trust === "certified" ? `Certified ${s.kind} ${s.id
 
 // src/learn.ts
 import fs2 from "node:fs";
-function editDistance(a, b) {
-  const m = a.length;
-  const n = b.length;
-  const d = Array.from({ length: m + 1 }, (_, i) => [i, ...new Array(n).fill(0)]);
-  for (let j = 0; j <= n; j++) d[0][j] = j;
-  for (let i = 1; i <= m; i++) for (let j = 1; j <= n; j++) {
-    const c = a[i - 1] === b[j - 1] ? 0 : 1;
-    d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + c);
-    if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
-  }
-  return d[m][n];
-}
 var maxDist = (len) => len >= 8 ? 2 : 1;
 var humanize = (s) => s.replace(/_/g, " ");
 var words = (list) => [...new Set((list ?? []).map((w) => String(w).toLowerCase()).filter((w) => /^[a-z]{3,}$/.test(w) && !STOP.has(w) && !FILLER.has(w)))];
@@ -201,8 +190,9 @@ async function learn(source, o = {}) {
   if (!auditFile || !fs2.existsSync(auditFile)) throw new SetupError("no-audit", `No questions have been recorded for "${src.name}" yet${auditFile ? ` (${auditFile} does not exist)` : " (audit is switched off for this source)"}. Questions are recorded as they are asked (turn it off with ONTOLOGY_NO_AUDIT=1); ask some, then run learn again.`);
   const ont = loadOntology(src.ontologyFile);
   const lines = readJsonl(auditFile).filter((e) => typeof e.question === "string" && e.kind !== "query" && (!e.source || e.source === src.name));
-  const failures = lines.filter((e) => e.status === "unanswerable" && e.reason === "no_metric" || e.status === "ok" && e.ignored?.length);
-  const stats = { lines: lines.length, failures: { noMetric: lines.filter((e) => e.status === "unanswerable" && e.reason === "no_metric").length, partial: lines.filter((e) => e.status === "ok" && e.ignored?.length).length, ambiguous: lines.filter((e) => e.status === "ambiguous").length, otherUnanswerable: lines.filter((e) => e.status === "unanswerable" && e.reason !== "no_metric").length }, considered: failures.length };
+  const unused = (e) => !!e.ignored?.length && (e.status === "ok" || e.status === "unanswerable" && e.reason !== "no_metric");
+  const failures = lines.filter((e) => e.status === "unanswerable" && e.reason === "no_metric" || unused(e));
+  const stats = { lines: lines.length, failures: { noMetric: lines.filter((e) => e.status === "unanswerable" && e.reason === "no_metric").length, partial: lines.filter(unused).length, ambiguous: lines.filter((e) => e.status === "ambiguous").length, otherUnanswerable: lines.filter((e) => e.status === "unanswerable" && e.reason !== "no_metric" && !unused(e)).length }, considered: failures.length };
   const understood = new Set(lines.filter((e) => e.status === "ok" && !e.ignored?.length).flatMap((e) => (e.question ?? "").toLowerCase().match(/[a-z]+/g) ?? []));
   const vocab = vocabulary(ont);
   const vocabTokens = new Set(vocab.map((v) => v.token));
@@ -269,7 +259,7 @@ async function learn(source, o = {}) {
   }
   for (const [w, n] of [...count.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) if (n >= minCount && !covered.has(w) && !understood.has(w)) gaps.push({ word: w, count: n, examples: examples.get(w) ?? [] });
   const other = /* @__PURE__ */ new Map();
-  for (const e of lines.filter((x) => x.status === "unanswerable" && x.reason !== "no_metric")) {
+  for (const e of lines.filter((x) => x.status === "unanswerable" && x.reason !== "no_metric" && !unused(x))) {
     const k = `${e.reason}|${(e.missing ?? []).join(",")}`;
     const g = other.get(k) ?? { n: 0, ex: [], reason: e.reason ?? "unanswerable", missing: e.missing ?? [] };
     g.n++;
@@ -368,7 +358,7 @@ async function replay(source, ref, o = {}) {
   if (!e.now) notes.push('This line records no clock; "last quarter" and the like were resolved against today.');
   const engine = await openEngine(src.name, src.cfg, { cwd: o.cwd ?? process.cwd(), env, audit: false, ...override ? { ontology: override } : {} });
   if (e.now) engine.setNow(new Date(e.now));
-  const answer = e.question !== null ? await engine.ask(e.question, e.choices ? { choices: e.choices } : {}) : await engine.run(e.semanticQuery);
+  const answer = e.question !== null ? await engine.ask(e.question, { ...e.choices ? { choices: e.choices } : {}, ...e.allowPartial ? { allowPartial: true } : {} }) : await engine.run(e.semanticQuery);
   const sameResult = e.resultHash ? resultHashOf(answer) === e.resultHash : null;
   if (sameResult === null) notes.push("This line records no result hash (logged by 0.1.x), so whether the result is the same cannot be said.");
   const revs = `revision ${e.ontologyRevision ?? "?"} -> ${currentRevision}`;
@@ -402,10 +392,9 @@ export {
   certify,
   uncertify,
   formatCertify,
-  editDistance,
   learn,
   formatLearn,
   replay,
   formatReplay
 };
-//# sourceMappingURL=chunk-ZWQXWIUE.js.map
+//# sourceMappingURL=chunk-WUKCMCCC.js.map

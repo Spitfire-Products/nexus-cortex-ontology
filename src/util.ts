@@ -6,13 +6,24 @@ import type { Row, WhereClause } from './types.js';
 export const STOP = new Set(['the', 'a', 'an', 'of', 'in', 'on', 'at', 'for', 'to', 'and', 'or', 'with', 'was', 'were', 'is', 'are', 'be', 'by', 'per', 'what', 'which', 'how', 'much', 'many', 'show', 'me', 'give', 'tell', 'total', 'sum', 'all', 'that', 'those', 'these', 'this', 'than', 'from', 'it', 'our', 'we', 'did', 'do', 'does', 'any', 'have', 'has', 'had', 'there']);
 
 /** Plain filler words that are neither a filter nor part of a definition: never reported as "ignored" (0.1.2: `[ok, partial — not used: done]` on "how many bends were done" had no filter to lose). */
-export const FILLER = new Set(['done', 'made', 'did', 'do', 'does', 'have', 'has', 'had', 'there', 'any', 'all', 'please', 'show', 'give', 'list', 'tell', 'ever', 'so', 'far', 'now', 'currently', 'can', 'could', 'would', 'you', 'we', 'i', 'there', 'been', 'being', 'get', 'got', 'find', 'need', 'want', 'know', 'let']);
+export const FILLER = new Set(['done', 'made', 'did', 'do', 'does', 'have', 'has', 'had', 'there', 'any', 'all', 'please', 'show', 'give', 'list', 'tell', 'ever', 'so', 'far', 'now', 'currently', 'can', 'could', 'would', 'you', 'we', 'i', 'there', 'been', 'being', 'get', 'got', 'find', 'need', 'want', 'know', 'let', 'during', 'within', 'overall', 'altogether', 'will', 'am', 'as', 'its', 'their', 'them', 'they', 'us', 'my', 'also', 'just', 'only', 'exist', 'exists', 'existing', 'hello', 'hi', 'thanks', 'thank', 'make', 'makes', 'making']);
 
 /** "2\"" -> "2 in", "inches" -> "in", thousands separators out. Lower-cased. */
 export function preprocess(q: string): string {
   return q.toLowerCase().replace(/(\d),(?=\d{3}\b)/g, '$1').replace(/(\d)\s*(?:"|”|″|''|inches|inch)(?![a-z])/g, '$1 in ').replace(/(\d)\s*(?:millimeters?|millimetres?)\b/g, '$1 mm ').replace(/\b(inches|inch)\b/g, 'in').replace(/>=/g, ' at least ').replace(/<=/g, ' at most ').replace(/>/g, ' over ').replace(/</g, ' under ');
 }
-export const tokenize = (s: string): string[] => s.match(/[a-z0-9]+(?:\.[0-9]+)?/g) ?? [];
+/** letters and digits of every script (0.2.1: a word such as "Zoë" is one token, not a fragment) */
+export const tokenize = (s: string): string[] => s.match(/[\p{Ll}\p{Lo}\p{Lm}\p{M}\p{N}]+(?:\.[0-9]+)?/gu) ?? [];
+/** Damerau-Levenshtein (optimal string alignment) */
+export function editDistance(a: string, b: string): number {
+  const m = a.length; const n = b.length; const d: number[][] = Array.from({ length: m + 1 }, (_, i) => [i, ...new Array<number>(n).fill(0)]);
+  for (let j = 0; j <= n; j++) d[0]![j] = j;
+  for (let i = 1; i <= m; i++) for (let j = 1; j <= n; j++) {
+    const c = a[i - 1] === b[j - 1] ? 0 : 1; d[i]![j] = Math.min(d[i - 1]![j]! + 1, d[i]![j - 1]! + 1, d[i - 1]![j - 1]! + c);
+    if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i]![j] = Math.min(d[i]![j]!, d[i - 2]![j - 2]! + 1);
+  }
+  return d[m]![n]!;
+}
 export const stem = (t: string): string => (t.length > 3 && t.endsWith('s') && !t.endsWith('ss') ? t.slice(0, -1) : t);
 /** content tokens of a phrase (stop words out, light plural stemming) */
 export const contentTokens = (s: string): string[] => tokenize(s.toLowerCase()).filter((t) => !STOP.has(t)).map(stem);

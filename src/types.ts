@@ -44,6 +44,8 @@ export interface Dimension extends TrustMarks {
 export interface Metric extends TrustMarks {
   label?: string; description?: string; base: string; agg: Agg; expr?: Expr; unit?: string; synonyms: string[];
   joins?: string[]; where?: Array<{ dimension: string; op: 'eq' | 'in'; value: unknown }>; time?: string;
+  /** 0.2.1, written by `connect`: the date dimensions a period could mean when nobody chose. A question whose verb names one ("released this month") uses it, else it asks; delete the list once `time` is right. */
+  timeCandidates?: string[];
 }
 export interface TimeCfg { defaultQuarter?: 'calendar' | 'fiscal'; fiscalYearStartMonth?: number; }
 export interface Governance { excludeTables?: string[]; excludeColumns?: string[]; excludeTerms?: string[]; maxRows?: number; timeoutMs?: number; owner?: string; }
@@ -59,13 +61,15 @@ export interface Ontology {
 }
 
 // ───────────── semantic query (what planners produce) ─────────────
-export type FilterOp = 'eq' | 'in' | 'gt' | 'gte' | 'lt' | 'lte';
+/** `neq` (0.2.1): the value is none of these, a row with no value counts. `empty` (0.2.1): the column has no value. Both are applied in code. */
+export type FilterOp = 'eq' | 'in' | 'gt' | 'gte' | 'lt' | 'lte' | 'neq' | 'empty';
 export interface SemanticFilter { dimension: string; op: FilterOp; value: unknown; /** human text of how it was understood */ note?: string; }
 export interface TimeRange { dimension?: string; /** inclusive start, YYYY-MM-DD */ from: string; /** inclusive end, YYYY-MM-DD */ to: string; kind: string; label: string; }
 export interface SemanticQuery { metric: string; filters?: SemanticFilter[]; groupBy?: string[]; time?: TimeRange; orderBy?: 'value_desc' | 'value_asc' | 'group'; limit?: number; }
 
 // ───────────── plan ─────────────
-export interface FetchStep { kind: 'fetch'; entity: string; table: string; columns: string[]; where: WhereClause[]; limit: number; sql: string; }
+export interface FetchStep { kind: 'fetch'; entity: string; table: string; columns: string[]; where: WhereClause[]; limit: number; sql: string;
+  /** 0.2.1: conditions applied in code after the fetch (`neq`: drop rows holding one of the values; `empty`: keep rows with no value) */ local?: Array<{ col: string; op: 'neq' | 'empty'; values: unknown[] }>; }
 export interface JoinStep { kind: 'join'; join: string; from: string; to: string; on: JoinOn[]; asof?: JoinDef['asof']; text: string; reportUnmatched: boolean; }
 export interface AggStep { kind: 'aggregate'; agg: Agg; expr?: Expr; groupBy: string[]; text: string; }
 export type PlanStep = FetchStep | JoinStep | AggStep;
@@ -93,6 +97,8 @@ export interface Answer {
   unreviewed?: true;
   /** true when words of the question were not used by any definition (they may have been a filter): the figure answers the question WITHOUT them. `ignored` lists them; `warnings` says so. */
   partial?: true; ignored?: string[];
+  /** 0.2.1: the words of the question nothing used. Present on a `status: 'unanswerable'` answer that carries NO figure because of them (reason `dropped_words`, `unknown_value` or `negation_not_supported`); `allowPartial` answers anyway (then `partial` / `ignored`). */
+  droppedWords?: string[];
   /** joins this answer used that the draft PROPOSED and nobody confirmed (`unreviewed: true` on the join); the sentence is in `warnings` */
   unreviewedJoins?: string[];
   /** 0.2.0 (status ok only): the LOWEST trust level among the definitions the answer used. */

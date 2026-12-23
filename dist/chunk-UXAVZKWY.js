@@ -2,7 +2,7 @@ import {
   PROPOSAL_KINDS,
   listProposals,
   propose
-} from "./chunk-U52VQ2XM.js";
+} from "./chunk-PHEKQU46.js";
 import {
   SetupError,
   approveDraft,
@@ -14,15 +14,15 @@ import {
   formatRemove,
   isReadOnly,
   removeSource
-} from "./chunk-B5ITUNGE.js";
+} from "./chunk-LSM5PALU.js";
 import {
   VERSION
-} from "./chunk-A2JTL3QW.js";
+} from "./chunk-66G2JAY2.js";
 import {
   loadConfig,
   openEngine,
   pickSource
-} from "./chunk-ZP75UYKB.js";
+} from "./chunk-HEEZMH6T.js";
 
 // src/mcp.ts
 import fs from "node:fs";
@@ -30,7 +30,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 var json = (v) => ({ content: [{ type: "text", text: typeof v === "string" ? v : JSON.stringify(v, null, 2) }] });
 var fail = (e) => ({ isError: true, content: [{ type: "text", text: e instanceof SetupError ? `${e.message}` : `Failed: ${e?.message ?? String(e)}` }] });
-var filterSchema = z.object({ dimension: z.string(), op: z.enum(["eq", "in", "gt", "gte", "lt", "lte"]), value: z.unknown() });
+var filterSchema = z.object({ dimension: z.string(), op: z.enum(["eq", "in", "gt", "gte", "lt", "lte", "neq", "empty"]), value: z.unknown() });
 var timeSchema = z.object({ from: z.string(), to: z.string(), kind: z.string().default("explicit"), label: z.string().default("explicit range") });
 function noSource(readOnly) {
   return {
@@ -87,20 +87,20 @@ function createOntologyMCP(cfg, open, opts = {}) {
     description: `Say what can be asked of the user's database: its entities, dimensions (with units and synonyms), metrics (with definitions, and whether each is answerable) and time rules. Call it BEFORE data_query when you do not know the metric or dimension names, or the user asks "what data do you have". If the result says unreviewed, the definitions were drafted automatically and the figures are provisional.`,
     inputSchema: { source: z.string().optional() }
   }, async ({ source }) => {
-    if (noSources()) return json(noSource(readOnly));
     try {
+      if (noSources()) return json(noSource(readOnly));
       return json(await (await get(source)).describe());
     } catch (e) {
       return fail(e);
     }
   });
   server.registerTool("data_query", {
-    description: 'Get a NUMBER or table from the user\'s own database by asking in plain language ("how many orders for the west region", "total amount by region last month"): use it for any question about their figures, instead of guessing or writing SQL. Read-only, answered through the semantic layer. Returns status ok|ambiguous|unanswerable|refused, rows, units, the exact queries run (explain), the definitions used and how "last quarter"/ranges were read: quote the figure together with that query/explain so the user can check it. Ambiguity returns clarifications; answer them via `choices` {mention: interpretationId}. When the result carries unreviewed: true, its definitions were drafted automatically and nobody approved them yet: tell the user the figures are provisional. WHAT TO SAY ABOUT TRUST: `trust` (status ok) is the LOWEST level among the definitions used: certified (a person certified them), reviewed, or draft. If it is "draft" (see `draftDefinitions`), say the figure rests on definitions nobody has reviewed; if it is "certified" you may say so. CITE: `sources` ({tables, columns, joins, definitions:[{kind,id,trust}], ontologyRevision, ontologyHash}) is the citation: give it with any number you quote ("from tables \u2026, definition \u2026, revision N"). WHEN THE DEFINITIONS LACK A WORD: if the answer is unanswerable (no metric matched), partial (`ignored` words) or ambiguous only because a synonym, a spelling of a value or a definition is missing, do not guess or work around it: call data_propose with the exact change and tell the user a person must review it. You cannot certify a definition or accept a proposal: those are the user\'s acts (nexus-ontology certify / review, or cortex ontology certify / review). If no database is connected the result says so: offer data_detect, then data_connect.',
-    inputSchema: { question: z.string().min(3), source: z.string().optional(), choices: z.record(z.string(), z.string()).optional() }
-  }, async ({ question, source, choices }) => {
-    if (noSources()) return json(noSource(readOnly));
+    description: 'Get a NUMBER or table from the user\'s own database by asking in plain language ("how many orders for the west region", "total amount by region last month"): use it for any question about their figures, instead of guessing or writing SQL. Read-only, answered through the semantic layer. Returns status ok|ambiguous|unanswerable|refused, rows, units, the exact queries run (explain), the definitions used and how "last quarter"/ranges were read: quote the figure together with that query/explain so the user can check it. Ambiguity returns clarifications; answer them via `choices` {mention: interpretationId}. When the result carries unreviewed: true, its definitions were drafted automatically and nobody approved them yet: tell the user the figures are provisional. WHAT TO SAY ABOUT TRUST: `trust` (status ok) is the LOWEST level among the definitions used: certified (a person certified them), reviewed, or draft. If it is "draft" (see `draftDefinitions`), say the figure rests on definitions nobody has reviewed; if it is "certified" you may say so. CITE: `sources` ({tables, columns, joins, definitions:[{kind,id,trust}], ontologyRevision, ontologyHash}) is the citation: give it with any number you quote ("from tables \u2026, definition \u2026, revision N"). A QUESTION IS ONLY ANSWERED IN FULL: when a word was not used, a named value does not exist or a negation cannot be honoured, the status is unanswerable, `droppedWords` names the words and there is NO figure: rephrase with the definitions and values the summary lists, or tell the user what is missing. Set allowPartial only when the user asks for the figure without those words, and say which words were left out. WHEN THE DEFINITIONS LACK A WORD: if the answer is unanswerable (no metric matched, `droppedWords`) or ambiguous only because a synonym, a spelling of a value or a definition is missing, do not guess or work around it: call data_propose with the exact change and tell the user a person must review it. You cannot certify a definition or accept a proposal: those are the user\'s acts (nexus-ontology certify / review, or cortex ontology certify / review). If no database is connected the result says so: offer data_detect, then data_connect.',
+    inputSchema: { question: z.string().min(3), source: z.string().optional(), choices: z.record(z.string(), z.string()).optional(), allowPartial: z.boolean().optional().describe("Default false. true = answer even though some words of the question were not used (the answer is then marked partial and lists them in `ignored`).") }
+  }, async ({ question, source, choices, allowPartial }) => {
     try {
-      return json(await (await get(source)).ask(question, choices ? { choices } : {}));
+      if (noSources()) return json(noSource(readOnly));
+      return json(await (await get(source)).ask(question, { ...choices ? { choices } : {}, ...allowPartial ? { allowPartial: true } : {} }));
     } catch (e) {
       return fail(e);
     }
@@ -109,8 +109,8 @@ function createOntologyMCP(cfg, open, opts = {}) {
     description: "Run a structured query when you already know the exact metric and dimension names (from data_describe): a SemanticQuery in JSON, NOT SQL: {metric, filters:[{dimension,op,value}], groupBy:[dimension], time:{from,to}, orderBy, limit}. Validated against the ontology; read-only. For a plain-language question use data_query.",
     inputSchema: { semantic_query: z.object({ metric: z.string(), filters: z.array(filterSchema).optional(), groupBy: z.array(z.string()).optional(), time: timeSchema.optional(), orderBy: z.enum(["value_desc", "value_asc", "group"]).optional(), limit: z.number().int().optional() }), source: z.string().optional() }
   }, async ({ semantic_query, source }) => {
-    if (noSources()) return json(noSource(readOnly));
     try {
+      if (noSources()) return json(noSource(readOnly));
       return json(await (await get(source)).run(semantic_query));
     } catch (e) {
       return fail(e);
@@ -120,8 +120,8 @@ function createOntologyMCP(cfg, open, opts = {}) {
     description: "List the changes to the definitions that are waiting for a person to review (or, with status, accepted / rejected / all): id, kind, target, the exact change, the reason and evidence. Read-only. Call it before data_propose so you do not propose what is already waiting; a proposal that was rejected is not raised again. You cannot accept or reject: that is the user's act (nexus-ontology review <source> <id> --accept | --reject; from the harness: cortex ontology review \u2026).",
     inputSchema: { source: z.string().optional(), status: z.enum(["pending", "accepted", "rejected", "all"]).optional() }
   }, async ({ source, status }) => {
-    if (noSources()) return json(noSource(readOnly));
     try {
+      if (noSources()) return json(noSource(readOnly));
       return json(listProposals(source, { env, ...status ? { status } : {} }));
     } catch (e) {
       return fail(e);
@@ -150,8 +150,8 @@ function createOntologyMCP(cfg, open, opts = {}) {
       source: z.string().optional()
     }
   }, async ({ kind, target, change, reason, evidence, source }) => {
-    if (noSources()) return json(noSource(readOnly));
     try {
+      if (noSources()) return json(noSource(readOnly));
       const r = propose(source, { kind, target, change, reason, ...evidence ? { evidence } : {}, by: "agent" }, { env });
       return json({ id: r.id, status: r.state.status, raised: r.raised, file: r.file, message: r.message, notes: r.notes, next: r.raised ? "Tell the user: this proposal is waiting for their review and nothing has changed; the message above gives the exact command they run to accept or reject it." : "Tell the user what the message says. Do not raise it again." });
     } catch (e) {
@@ -206,4 +206,4 @@ function createOntologyMCP(cfg, open, opts = {}) {
 export {
   createOntologyMCP
 };
-//# sourceMappingURL=chunk-IL6ZLFOD.js.map
+//# sourceMappingURL=chunk-UXAVZKWY.js.map

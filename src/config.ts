@@ -30,9 +30,16 @@ export interface OntologyConfig { sources: Record<string, SourceEntry>; default?
 const homeOf = (env: NodeJS.ProcessEnv): string => /* CORTEX_HOME = the parent of .cortex, as in the harness and the librarian */ env['CORTEX_HOME'] || env['HOME'] || os.homedir();
 /** `ONTOLOGY_NO_DEMO=1` (or true): no config means NO sources — the built-in synthetic demo is never offered. The harness sets it for the agent's in-process server. */
 export const isNoDemo = (env: NodeJS.ProcessEnv = process.env): boolean => /^(1|true|yes|on)$/i.test(String(env['ONTOLOGY_NO_DEMO'] ?? '').trim());
-export const configFiles = (env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): string[] => [env['ONTOLOGY_CONFIG'], path.join(cwd, '.cortex', 'ontology.json'), path.join(homeOf(env), '.cortex', 'ontology.json')].filter((x): x is string => !!x);
+/**
+ * The config files that may answer. 0.2.1: with `ONTOLOGY_CONFIG` set it is that file and NO other (a server that keeps two data sets apart must never be answered
+ * from the other one because a path was wrong); the search order (project, then home) applies only when it is not set.
+ */
+export const configFiles = (env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): string[] => (env['ONTOLOGY_CONFIG'] ? [path.resolve(cwd, env['ONTOLOGY_CONFIG'])] : [path.join(cwd, '.cortex', 'ontology.json'), path.join(homeOf(env), '.cortex', 'ontology.json')]);
 export function loadConfig(file?: string, env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): OntologyConfig {
-  for (const f of file ? [file] : configFiles(env, cwd)) {
+  // a file that was NAMED (an argument, --config, ONTOLOGY_CONFIG) has to be there: there is no falling back to another one
+  const named = file ? { path: path.resolve(cwd, file), by: 'the config file given' } : env['ONTOLOGY_CONFIG'] ? { path: path.resolve(cwd, env['ONTOLOGY_CONFIG']), by: 'ONTOLOGY_CONFIG' } : undefined;
+  if (named) { try { if (!fs.statSync(named.path).isFile()) throw new Error('it is not a file'); fs.accessSync(named.path, fs.constants.R_OK); } catch (e) { throw new Error(`${named.by} names ${named.path}, which ${(e as NodeJS.ErrnoException).code === 'ENOENT' ? 'does not exist' : `cannot be read (${(e as NodeJS.ErrnoException).code ?? (e as Error).message})`}. No other config is used in its place: fix the path${file ? '' : ', create it with `nexus-ontology connect`, or unset ONTOLOGY_CONFIG'}.`); } }
+  for (const f of named ? [named.path] : configFiles(env, cwd)) {
     try {
       if (!fs.existsSync(f)) continue; const cfg = JSON.parse(fs.readFileSync(f, 'utf8')) as OntologyConfig;
       for (const e of Object.values(cfg.sources ?? {})) if (e.ontology && !path.isAbsolute(e.ontology)) e.ontology = path.resolve(path.dirname(path.resolve(f)), e.ontology); // relative to the config file

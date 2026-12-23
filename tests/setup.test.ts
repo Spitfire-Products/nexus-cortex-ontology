@@ -219,7 +219,7 @@ describe.runIf(sqlite)('connectSource', () => {
     const w = await world(); fs.mkdirSync(path.dirname(w.cfgFile), { recursive: true }); fs.mkdirSync(`${w.cfgFile}.lock`);   // a directory where the lock file must go: cannot lock
     expect(await codeOf(connectSource({ kind: 'sqlite', path: w.db, env: w.env, cwd: w.proj }))).toBe('write-failed');
     expect(fs.existsSync(path.join(w.home, '.cortex', 'ontology', 'shop.draft.json'))).toBe(false); expect(fs.existsSync(w.cfgFile)).toBe(false);
-  });
+  }, 20_000);   // the lock is waited for 5 s, which is the runner's own default limit
 });
 
 describe('connectSource (stdb, through a stand-in HTTP endpoint)', () => {

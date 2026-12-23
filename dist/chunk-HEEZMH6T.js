@@ -5,11 +5,23 @@ import path3 from "node:path";
 
 // src/util.ts
 var STOP = /* @__PURE__ */ new Set(["the", "a", "an", "of", "in", "on", "at", "for", "to", "and", "or", "with", "was", "were", "is", "are", "be", "by", "per", "what", "which", "how", "much", "many", "show", "me", "give", "tell", "total", "sum", "all", "that", "those", "these", "this", "than", "from", "it", "our", "we", "did", "do", "does", "any", "have", "has", "had", "there"]);
-var FILLER = /* @__PURE__ */ new Set(["done", "made", "did", "do", "does", "have", "has", "had", "there", "any", "all", "please", "show", "give", "list", "tell", "ever", "so", "far", "now", "currently", "can", "could", "would", "you", "we", "i", "there", "been", "being", "get", "got", "find", "need", "want", "know", "let"]);
+var FILLER = /* @__PURE__ */ new Set(["done", "made", "did", "do", "does", "have", "has", "had", "there", "any", "all", "please", "show", "give", "list", "tell", "ever", "so", "far", "now", "currently", "can", "could", "would", "you", "we", "i", "there", "been", "being", "get", "got", "find", "need", "want", "know", "let", "during", "within", "overall", "altogether", "will", "am", "as", "its", "their", "them", "they", "us", "my", "also", "just", "only", "exist", "exists", "existing", "hello", "hi", "thanks", "thank", "make", "makes", "making"]);
 function preprocess(q) {
   return q.toLowerCase().replace(/(\d),(?=\d{3}\b)/g, "$1").replace(/(\d)\s*(?:"|”|″|''|inches|inch)(?![a-z])/g, "$1 in ").replace(/(\d)\s*(?:millimeters?|millimetres?)\b/g, "$1 mm ").replace(/\b(inches|inch)\b/g, "in").replace(/>=/g, " at least ").replace(/<=/g, " at most ").replace(/>/g, " over ").replace(/</g, " under ");
 }
-var tokenize = (s) => s.match(/[a-z0-9]+(?:\.[0-9]+)?/g) ?? [];
+var tokenize = (s) => s.match(/[\p{Ll}\p{Lo}\p{Lm}\p{M}\p{N}]+(?:\.[0-9]+)?/gu) ?? [];
+function editDistance(a, b) {
+  const m = a.length;
+  const n = b.length;
+  const d = Array.from({ length: m + 1 }, (_, i) => [i, ...new Array(n).fill(0)]);
+  for (let j = 0; j <= n; j++) d[0][j] = j;
+  for (let i = 1; i <= m; i++) for (let j = 1; j <= n; j++) {
+    const c = a[i - 1] === b[j - 1] ? 0 : 1;
+    d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + c);
+    if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+  }
+  return d[m][n];
+}
 var stem = (t) => t.length > 3 && t.endsWith("s") && !t.endsWith("ss") ? t.slice(0, -1) : t;
 var contentTokens = (s) => tokenize(s.toLowerCase()).filter((t) => !STOP.has(t)).map(stem);
 function normKey(raw, strip = []) {
@@ -268,6 +280,7 @@ function validateOntology(raw) {
     for (const [i, w] of (Array.isArray(m.where) ? m.where : []).entries()) if (!isObj(dims[String(w.dimension)])) issues.push(`${p}.where[${i}]: unknown dimension "${String(w.dimension)}"`);
     if (m.time !== void 0 && !(isObj(dims[String(m.time)]) && dims[String(m.time)].type === "date")) issues.push(`${p}.time: "${String(m.time)}" must be a date dimension`);
   }
+  for (const [id, m] of Object.entries(mets)) if (isObj(m) && m.timeCandidates !== void 0 && !(Array.isArray(m.timeCandidates) && m.timeCandidates.every((d) => isObj(dims[String(d)]) && dims[String(d)].type === "date"))) issues.push(`metrics.${id}.timeCandidates: must be a list of date dimensions`);
   const t = isObj(raw.time) ? raw.time : {};
   if (t.fiscalYearStartMonth !== void 0 && !(Number.isInteger(t.fiscalYearStartMonth) && t.fiscalYearStartMonth >= 1 && t.fiscalYearStartMonth <= 12)) issues.push("time.fiscalYearStartMonth: integer 1-12");
   if (t.defaultQuarter !== void 0 && !["calendar", "fiscal"].includes(String(t.defaultQuarter))) issues.push("time.defaultQuarter: calendar|fiscal");
@@ -402,6 +415,80 @@ var GuardedSource = class {
   }
 };
 
+// src/language.ts
+var tokOffsets = (s) => [...s.matchAll(/[\p{L}\p{M}\p{N}]+(?:\.[0-9]+)?/gu)].map((m) => ({ t: m[0], start: m.index, end: m.index + m[0].length }));
+var humanize = (s) => s.replace(/_/g, " ");
+var escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function findCodes(s) {
+  const out = [];
+  for (const m of s.matchAll(/(?<![\p{L}\p{N}])[\p{L}\p{N}]+(?:[-_/.][\p{L}\p{N}]+)+(?![\p{L}\p{N}])/gu)) {
+    const t = m[0];
+    if (!new RegExp("\\p{N}", "u").test(t) || !/[-_/]/.test(t)) continue;
+    if (/^\d{4}-\d{2}-\d{2}/.test(t) || /^(?:19|20)\d{2}[-/]\d{1,2}$/.test(t)) continue;
+    if (/^(?:\d{4}-q[1-4]|q[1-4][-/]\d{4}|fy[-/]?\d{2,4})$/.test(t)) continue;
+    if (/^\d+(?:[./]\d+)?[-/]?(?:in|mm|cm|ft|days?|weeks?|months?|years?|quarters?|st|nd|rd|th|s)$/.test(t)) continue;
+    if (/^(?:non|top|bottom)-/.test(t)) continue;
+    if (!new RegExp("\\p{L}", "u").test(t) && !t.split(/[-_/.]/).some((x) => x.length >= 3)) continue;
+    out.push({ text: t, start: m.index, end: m.index + t.length });
+  }
+  return out;
+}
+var codeKey = (s) => tokenize(String(s).toLowerCase()).join(" ");
+var NEGATORS = /* @__PURE__ */ new Set(["not", "no", "without", "never", "except", "excluding", "exclude", "non", "nor", "neither", "cannot", "arent", "isnt", "dont", "doesnt", "didnt", "hasnt", "havent", "hadnt", "wasnt", "werent", "wont", "wouldnt", "shouldnt", "couldnt", "cant"]);
+var CONTRACTED = /* @__PURE__ */ new Set(["aren", "isn", "don", "doesn", "didn", "hasn", "haven", "hadn", "wasn", "weren", "won", "wouldn", "shouldn", "couldn", "can"]);
+function negationsIn(s, toks) {
+  const out = /* @__PURE__ */ new Map();
+  for (let i = 0; i < toks.length; i++) {
+    const a = toks[i];
+    const b = toks[i + 1];
+    if (NEGATORS.has(a.t)) out.set(i, i);
+    else if (CONTRACTED.has(a.t) && b?.t === "t" && /^['’]$/.test(s.slice(a.end, b.start))) {
+      out.set(i, i + 1);
+      i++;
+    } else if (a.t === "other" && b?.t === "than") {
+      out.set(i, i + 1);
+      i++;
+    }
+  }
+  return out;
+}
+var skippable = (t) => STOP.has(t) || FILLER.has(t) || ["yet", "single", "one", "also", "even"].includes(t);
+var NOT_VALUE = /* @__PURE__ */ new Set(["most", "least", "top", "bottom", "biggest", "largest", "smallest", "highest", "lowest", "else", "common", "main", "best", "worst", "first", "last", "next", "previous", "other", "another", "same", "different", "new", "old", "latest", "oldest", "newest", "each", "every", "which", "what", "who", "whose", "when", "where", "why", "whole", "entire", "only", "exactly", "exact", "some", "many", "more", "less", "fewer", "anyone", "anybody", "someone", "somebody", "nobody", "anything", "nothing", "empty", "blank", "missing", "none", "null", "several", "given", "certain", "particular", "specific", "average", "mean", "total", "number", "count"]);
+function dimWords(ont, id) {
+  const d = ont.dimensions[id];
+  return [...d.synonyms ?? [], ...d.bands ? [] : [humanize(d.column).replace(/ (in|mm|cm|ft)$/, "")]].map((x) => x.toLowerCase());
+}
+var entityWordsOf = (ont, id) => {
+  const e = ont.entities[id];
+  return contentTokens([humanize(id), e.table, ...e.synonyms ?? []].join(" ").replace(/_/g, " "));
+};
+function cuePhrases(ont, linked) {
+  const m = /* @__PURE__ */ new Map();
+  for (const [id, d] of Object.entries(ont.dimensions)) {
+    if (d.type !== "string" || d.bands || !linked(id)) continue;
+    for (const w of new Set(dimWords(ont, id))) {
+      if (/^(which|what) /.test(w) || w.length < 2) continue;
+      const a = m.get(w) ?? [];
+      a.push(id);
+      m.set(w, a);
+    }
+  }
+  return [...m.entries()].map(([phrase, dims]) => ({ phrase, dims, suffix: !/ (by|with|for|to)$/.test(phrase) })).sort((a, b) => b.phrase.length - a.phrase.length);
+}
+var dimLabel = (ont, id) => (ont.dimensions[id].synonyms?.[0] ?? humanize(ont.dimensions[id].column)).toLowerCase();
+var isFlagNamed = (d) => d.type === "number" && (/^(is|has|was|can|needs?|should)_|_flag$/i.test(d.column) || (d.synonyms ?? []).some((x) => / flag$/i.test(x)));
+function flagPhrases(ont, id) {
+  const out = /* @__PURE__ */ new Set();
+  for (const w of dimWords(ont, id)) {
+    const p = w.replace(/^(is|has|was) /, "").replace(/ flag$/, "").trim();
+    if (p) out.add(p);
+  }
+  return [...out].map((p) => contentTokens(p)).filter((x) => x.length).sort((a, b) => b.length - a.length);
+}
+var DATE_WORDS = /* @__PURE__ */ new Set(["date", "at", "on", "time", "ts", "timestamp", "day", "ms"]);
+var verbRoot = (w) => w.length > 4 ? w.replace(/(?:ing|ed|es|e|s)$/, "") : w;
+var dateColumnWords = (column) => column.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase().split("_").filter((w) => w.length > 2 && !DATE_WORDS.has(w));
+
 // src/linker.ts
 var Linker = class {
   constructor(ont) {
@@ -409,6 +496,7 @@ var Linker = class {
     for (const [id, d] of Object.entries(ont.dimensions)) if (d.values) this.idx.set(id, this.seed(id, d.values.canonical ?? {}, d.values.normalize?.strip ?? []));
   }
   idx = /* @__PURE__ */ new Map();
+  flags = /* @__PURE__ */ new Map();
   problems = [];
   seed(dim, canon2, strip) {
     const ix = { strip, byKey: /* @__PURE__ */ new Map(), clusters: [], sampled: false };
@@ -452,6 +540,14 @@ var Linker = class {
         this.problems.push(`value sampling skipped for ${id}: ${e.message}`);
       }
     }
+    for (const [id, d] of Object.entries(this.ont.dimensions)) {
+      if (!isFlagNamed(d) || this.flags.has(id) || only && !only.includes(id)) continue;
+      try {
+        const rows = await source.fetch(this.ont.entities[d.entity].table, { columns: [d.column], limit: maxRows(this.ont) });
+        this.flags.set(id, new Set(rows.map((r) => r[d.column]).filter((v) => v !== null && v !== void 0 && v !== "")));
+      } catch {
+      }
+    }
   }
   has(dim) {
     return this.idx.has(dim);
@@ -478,6 +574,15 @@ var Linker = class {
       return want.every((w) => have.has(w));
     }));
     return out.length > 25 ? [] : out;
+  }
+  /** clusters with a spelling that is the WHOLE code (the same letter / digit groups in order; separators and case do not matter), never a part of one */
+  lookupCode(dim, code) {
+    const want = codeKey(code);
+    return want ? this.clusters(dim).filter((c) => [c.label, ...c.raws].some((r) => codeKey(r) === want)) : [];
+  }
+  /** the distinct stored values of a yes/no-named dimension (sampled with the value spellings); undefined when not sampled */
+  flagValues(dim) {
+    return this.flags.get(dim);
   }
   byLabel(dim, label) {
     return this.idx.get(dim)?.clusters.find((c) => c.label === label) ?? this.lookup(dim, label)[0];
@@ -692,6 +797,29 @@ function parseTime(q, cfg, now) {
 }
 var exclusiveEnd = (r) => addDaysIso(r.to, 1);
 
+// src/nearest.ts
+function nearest(ont, linker, words, base) {
+  const phrases = [];
+  for (const [id, m] of Object.entries(ont.metrics)) for (const p of [...m.synonyms, humanize(id)]) phrases.push({ what: `metric "${m.synonyms[0] ?? humanize(id)}"`, text: p });
+  for (const id of Object.keys(ont.dimensions)) {
+    for (const p of dimWords(ont, id)) phrases.push({ what: `dimension "${dimLabel(ont, id)}"`, text: p });
+    if (linker.has(id)) for (const c of linker.clusters(id).slice(0, 200)) phrases.push({ what: `${dimLabel(ont, id)} "${c.label}"`, text: c.label });
+  }
+  const close = /* @__PURE__ */ new Set();
+  for (const w of words) {
+    if (w.length < 4 || /\d/.test(w)) continue;
+    const root = stem(w.toLowerCase());
+    for (const p of phrases) if (tokenize(p.text.toLowerCase()).some((t) => !STOP.has(t) && t.length >= 4 && (stem(t) === root || t[0] === root[0] && editDistance(stem(t), root) <= (root.length >= 8 ? 2 : 1)))) {
+      close.add(p.what);
+      if (close.size >= 6) break;
+    }
+    if (close.size >= 6) break;
+  }
+  if (close.size) return [`Closest definitions: ${[...close].join(", ")}.`];
+  const dims = [...new Set(Object.entries(ont.dimensions).filter(([, d]) => d.entity === base).map(([id]) => dimLabel(ont, id)))];
+  return dims.length ? [`Definitions on ${humanize(base)}: ${dims.slice(0, 12).join(", ")}${dims.length > 12 ? ", \u2026" : ""}.`] : [];
+}
+
 // src/resolver.ts
 var WRITE_PATTERNS = [
   /\b(drop|truncate|alter|create)\s+(table|database|schema|index|view|column|user|role)\b/i,
@@ -711,8 +839,6 @@ function checkRefusal(q, ont) {
   }
   return void 0;
 }
-var tokOffsets = (s) => [...s.matchAll(/[a-z0-9]+(?:\.[0-9]+)?/g)].map((m) => ({ t: m[0], start: m.index, end: m.index + m[0].length }));
-var humanize = (s) => s.replace(/_/g, " ");
 var UNIT_M = { in: 0.0254, mm: 1e-3, cm: 0.01, ft: 0.3048 };
 var CMP = [
   ["between", "between", false],
@@ -743,11 +869,6 @@ var CMP = [
   ["maximum", "lte", false],
   ["max", "lte", false]
 ];
-var escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-function dimWords(ont, id) {
-  const d = ont.dimensions[id];
-  return [...d.synonyms ?? [], ...d.bands ? [] : [humanize(d.column).replace(/ (in|mm|cm|ft)$/, "")]].map((x) => x.toLowerCase());
-}
 var QTY = /(^|_)(qty|quantity|on_?hand|onhand|amount|stock|balance)($|_)|count_on_hand/i;
 var LOC = /(^|_)(location|bin|warehouse|site|rack|shelf|area|region|zone|territory|city|county|country|plant|store|depot|branch)s?($|_)/i;
 function howMuch(ont, countId, q, choices) {
@@ -789,6 +910,7 @@ function whereOf(ont, base, q, choices) {
   if (loc.length > 1) return { clarification: { kind: "dimension", mention: "where", question: `"where" could mean more than one column of ${base}. Group by which?`, interpretations: loc.map((d) => ({ id: d, label: d })) } };
   return { note: `"where" was not used: ${base} has no location-like column (location, region, site, warehouse, bin, rack, shelf, area, zone, city, country, plant, store, depot, branch) to group by` };
 }
+var BY = "grouped by|group by|split by|broken down by|broken out by|for each|for every|by each|by which|by what|by|per|each|every";
 function resolve(question, ont, linker, opts) {
   const out = { status: "resolved", clarifications: [], missing: [], interpretation: [], definitions: [], ignored: [] };
   const ref = checkRefusal(question, ont);
@@ -798,7 +920,11 @@ function resolve(question, ont, linker, opts) {
   const consume = (a, b) => {
     for (let i = Math.max(0, a); i < Math.min(s.length, b); i++) mask[i] = true;
   };
-  const view = () => [...s].map((c, i) => mask[i] ? " " : c).join("");
+  const view = () => s.split("").map((c, i) => mask[i] ? " " : c).join("");
+  const free = (a, b) => {
+    for (let i = a; i < b; i++) if (mask[i]) return false;
+    return true;
+  };
   const choices = opts.choices ?? {};
   const dt = opts.defaultTrust ?? "reviewed";
   const moreTrusted = (xs, kind, id, word) => {
@@ -808,25 +934,90 @@ function resolve(question, ont, linker, opts) {
     if (top2.length < xs.length) out.interpretation.push(`"${word}" fits ${xs.map((x) => `${kind} ${id(x)} (${trustOf(ont, kind, id(x), dt)})`).join(" and ")}: the more trusted ${top2.length === 1 ? "definition was" : "definitions were"} used (certified > reviewed > draft)`);
     return top2;
   };
+  const allToks = tokOffsets(s);
+  const original = (text) => {
+    const m = new RegExp(escRe(text), "i").exec(question);
+    return m ? m[0] : text;
+  };
+  const phrasesOfOntology = [...Object.values(ont.metrics).flatMap((m) => m.synonyms), ...Object.values(ont.dimensions).flatMap((d) => d.synonyms ?? [])].map((x) => x.toLowerCase());
+  const codes = findCodes(s).filter((c) => !phrasesOfOntology.some((p) => p.includes(c.text)));
+  for (const c of codes) consume(c.start, c.end);
   let time;
+  let timeText = "";
   {
     const v = view();
     const tm = parseTime(v, ont.time, opts.now);
     if (tm) {
       const i = v.indexOf(tm.matched);
-      consume(i, i + tm.matched.length);
+      const lead = /(?<![a-z0-9])(?:over|during|within|throughout|across|in|for|from)\s+(?:the\s+)?$/.exec(v.slice(0, i));
+      consume(lead ? lead.index : i, i + tm.matched.length);
       time = tm.range;
+      timeText = tm.matched;
     }
   }
+  const everyNoun = [.../* @__PURE__ */ new Set([...Object.keys(ont.dimensions).flatMap((id) => dimWords(ont, id)), ...Object.entries(ont.entities).flatMap(([id, e]) => [humanize(id), ...e.synonyms ?? []].map((x) => x.toLowerCase()))])].sort((a, b) => b.length - a.length);
+  for (const m of view().matchAll(new RegExp(`(?<![a-z0-9])(?:across|in|for|from|of)\\s+all\\s+(?:(?:the|our)\\s+)?(?:${everyNoun.map(escRe).join("|")})(?:e?s)?(?![a-z0-9])`, "g"))) consume(m.index, m.index + m[0].length);
   const toks0 = tokOffsets(view());
   const stems = toks0.map((t) => STOP.has(t.t) ? "" : stem(t.t));
-  const cands = [];
+  const negs0 = negationsIn(s, toks0);
+  const contracted = [...negs0].filter(([a, b]) => toks0[b].t === "t" && a !== b).map(([, b]) => b);
+  const inGroup = /* @__PURE__ */ new Set();
+  {
+    const words = [.../* @__PURE__ */ new Set([...Object.keys(ont.dimensions).flatMap((id) => ont.dimensions[id].type === "date" ? [] : dimWords(ont, id)), ...Object.entries(ont.entities).flatMap(([id, e]) => [humanize(id), ...e.synonyms ?? []].map((x) => x.toLowerCase()))])].sort((a, b) => b.length - a.length);
+    const mark = (a, b) => {
+      toks0.forEach((t, i) => {
+        if (t.start >= a && t.start < b) inGroup.add(i);
+      });
+    };
+    if (words.length) for (const m of view().matchAll(new RegExp(`(?<![a-z0-9])(?:${BY})\\s+(?:(?:the|a|an)\\s+)?(${words.map(escRe).join("|")})(?![a-z0-9])`, "g"))) {
+      let end = m.index + m[0].length;
+      mark(end - m[1].length, end);
+      for (; ; ) {
+        const next = new RegExp(`^\\s*(?:(?:,\\s*)?and\\s+|,\\s*)(${words.map(escRe).join("|")})(?![a-z0-9])`).exec(view().slice(end));
+        if (!next) break;
+        end += next[0].length;
+        mark(end - next[1].length, end);
+      }
+    }
+  }
+  {
+    const nouns = [...new Set(Object.entries(ont.entities).flatMap(([id, e]) => [humanize(id), ...e.synonyms ?? []].map((x) => x.toLowerCase())))].sort((a, b) => b.length - a.length);
+    if (nouns.length) for (const m of view().matchAll(new RegExp(`(?<![a-z0-9])(?:in|for|from|at|within|under|except|excluding|other than)\\s+(?:(?:the|a|an)\\s+)?(?:[^\\s]+\\s+){0,3}?(${nouns.map(escRe).join("|")})(?![a-z0-9])`, "g"))) {
+      const from = m.index + m[0].length - m[1].length;
+      toks0.forEach((t, i) => {
+        if (t.start >= from && t.start < m.index + m[0].length) inGroup.add(i);
+      });
+    }
+  }
+  {
+    const s0 = view();
+    const words0 = tokOffsets(s0);
+    for (const [i, t] of toks0.entries()) {
+      const dims = Object.keys(ont.dimensions).filter((id) => linker.has(id) && dimWords(ont, id).some((w) => stem(w) === stem(t.t)));
+      if (!dims.length) continue;
+      const k = words0.findIndex((w) => w.start === t.start);
+      for (let n = 3; n >= 1; n--) {
+        if (k - n < 0) continue;
+        const text = words0.slice(k - n, k).map((w) => w.t).join(" ");
+        if (dims.some((d) => linker.lookup(d, text).length)) {
+          inGroup.add(i);
+          break;
+        }
+      }
+    }
+  }
+  const nextMeant = (i) => {
+    let j = i + 1;
+    while (j < toks0.length && skippable(toks0[j].t)) j++;
+    return j;
+  };
+  let cands = [];
   for (const [id, m] of Object.entries(ont.metrics)) {
     let best;
     for (const syn of [...m.synonyms, humanize(id), ...m.label ? [m.label] : []]) {
       const ct = contentTokens(syn);
       if (!ct.length) continue;
-      const pos = ct.map((c) => stems.flatMap((x, i) => x === c ? [i] : []));
+      const pos = ct.map((c) => [...stems.flatMap((x, i) => x === c ? [i] : []), ...c === "not" ? contracted : []]);
       if (pos.some((p) => !p.length)) continue;
       for (const a of pos[0]) {
         const used = /* @__PURE__ */ new Set([a]);
@@ -844,15 +1035,19 @@ function resolve(question, ont, linker, opts) {
         if (!ok) continue;
         const span = Math.max(...idx) - Math.min(...idx) + 1;
         if (span > ct.length + 3) continue;
-        const c = { id, score: ct.length, span, idx };
-        if (!best || c.score > best.score || c.score === best.score && c.span < best.span) best = c;
+        if (ct.some((c2, k) => NEGATORS.has(c2) && k < ct.length - 1 && !idx.includes(nextMeant(idx[k])))) continue;
+        const c = { id, score: ct.length, span, idx, outside: idx.filter((i) => !inGroup.has(i)).length };
+        if (!best || c.score > best.score || c.score === best.score && (c.outside > best.outside || c.outside === best.outside && c.span < best.span)) best = c;
       }
     }
     if (best) cands.push(best);
   }
+  if (cands.some((c) => c.outside > 0)) cands = cands.filter((c) => c.outside > 0);
   const top = Math.max(0, ...cands.map((c) => c.score));
-  const tiedAll = cands.filter((c) => c.score === top);
-  const unmatched = [...new Set(toks0.map((t) => t.t).filter((t) => !STOP.has(t) && !/^\d/.test(t) && !["tube", "tubes", "part", "parts", "what", "was", "were"].includes(t)))];
+  const leading = cands.filter((c) => c.score === top);
+  const fewest = Math.min(...leading.map((c) => c.idx.length - c.outside));
+  const tiedAll = leading.filter((c) => c.idx.length - c.outside === fewest);
+  const unmatched = [.../* @__PURE__ */ new Set([...toks0.map((t) => t.t).filter((t) => !STOP.has(t) && !/^\d/.test(t)), ...codes.map((c) => c.text)])];
   if (!tiedAll.length) return { ...out, ignored: unmatched.filter((t) => !FILLER.has(t)), status: "unanswerable", reason: "no_metric", missing: [`a metric definition for ${unmatched.length ? unmatched.map((w) => `"${w}"`).join(" ") : "this question"}`], interpretation: [`Known metrics: ${Object.entries(ont.metrics).map(([id, m]) => `${id} (${m.synonyms[0]})`).join("; ")}`] };
   const mention = [...new Set(tiedAll.flatMap((c) => c.idx))].sort((a, b) => a - b).map((i) => toks0[i].t).join(" ");
   const pick = tiedAll.length > 1 ? choices[mention] ?? choices["metric"] : void 0;
@@ -876,6 +1071,7 @@ function resolve(question, ont, linker, opts) {
     if (hm.where?.clarification) return { ...out, status: "ambiguous", reason: "ambiguous_where", clarifications: [hm.where.clarification], interpretation: out.interpretation };
     if (hm.where?.dimension) whereGroup = hm.where.dimension;
     else if (hm.where?.note) out.interpretation.push(hm.where.note);
+    for (const m of view().matchAll(/(?<![a-z0-9])(?:in stock|on hand)(?![a-z0-9])/g)) consume(m.index, m.index + m[0].length);
   } else if (/(?<![a-z0-9])how much(?![a-z0-9])/.test(s) && !/(?<![a-z0-9])how many(?![a-z0-9])/.test(s)) {
     const w = whereOf(ont, metric.base, s, choices);
     if (w?.clarification) return { ...out, status: "ambiguous", reason: "ambiguous_where", clarifications: [w.clarification], interpretation: out.interpretation };
@@ -883,10 +1079,15 @@ function resolve(question, ont, linker, opts) {
     else if (w?.note) out.interpretation.push(w.note);
   }
   for (const i of chosen.idx) consume(toks0[i].start, toks0[i].end);
+  for (const [a, b] of negs0) if (a !== b && chosen.idx.includes(b)) consume(toks0[a].start, toks0[a].end);
   out.definitions.push({ id: metricId, kind: "metric", definition: metricText(ont, metricId) });
   if (picked) out.interpretation.push(`"${mention}" interpreted as metric ${metricId} (your choice)`);
   const others = cands.filter((c) => c.id !== metricId && !tiedAll.some((t) => t.id === c.id));
   if (others.length) out.interpretation.push(`also matched but not used (one metric per question): ${others.map((c) => c.id).join(", ")}`);
+  if (metric.agg === "count" || metric.agg === "count_distinct" || metric.agg === "sum") for (const m of view().matchAll(/(?<![a-z0-9])(?:number|count|amount|quantity)\s+of(?![a-z0-9])/g)) {
+    const before = tokOffsets(s.slice(0, m.index)).pop()?.t;
+    if (!before || STOP.has(before) || FILLER.has(before)) consume(m.index, m.index + m[0].length);
+  }
   const reach = reachableDimensions(ont, metricId);
   const dimOf = (id) => ont.dimensions[id];
   const sure = new Set(reachableDimensions(ont, metricId, { reviewedOnly: true }));
@@ -896,6 +1097,18 @@ function resolve(question, ont, linker, opts) {
   };
   const filters = [];
   const groupBy = [];
+  const problems = [];
+  const loose = [];
+  const lose = (a, b) => {
+    const inCode = codes.filter((c) => c.start >= a && c.end <= b);
+    for (const c of inCode) loose.push({ start: c.start, word: c.text });
+    for (const t of allToks) if (t.start >= a && t.end <= b && !STOP.has(t.t) && !inCode.some((c) => t.start >= c.start && t.end <= c.end)) loose.push({ start: t.start, word: t.t });
+    consume(a, b);
+  };
+  const problem = (kind, message, a, b) => {
+    problems.push({ kind, message });
+    lose(a, b);
+  };
   if (whereGroup) {
     groupBy.push(whereGroup);
     const wi = s.search(/(?<![a-z0-9])where(?![a-z0-9])/);
@@ -904,9 +1117,23 @@ function resolve(question, ont, linker, opts) {
     out.definitions.push({ id: whereGroup, kind: "dimension", definition: `${dimOf(whereGroup).entity}.${dimOf(whereGroup).column}` });
   }
   if (time) {
-    if (!metric.time) return { ...out, status: "unanswerable", reason: "no_time_dimension", missing: [`a time dimension for metric ${metricId} (its source has no date column)`], interpretation: out.interpretation };
-    time = { ...time, dimension: metric.time };
-    out.definitions.push({ id: "time", kind: "time", definition: `${time.label}: ${time.from} to ${time.to} inclusive on ${metric.time}` });
+    let timeDim = metric.time;
+    const several = (metric.timeCandidates ?? []).filter((d) => ont.dimensions[d]?.type === "date");
+    if (several.length > 1) {
+      const entityWords = new Set(Object.keys(ont.entities).flatMap((e) => entityWordsOf(ont, e)));
+      const said = allToks.filter((t) => !STOP.has(t.t) && (/ed$/.test(t.t) || !entityWords.has(stem(t.t))));
+      const spoken = several.map((d) => ({ d, toks: said.filter((t) => dateColumnWords(dimOf(d).column).some((w) => verbRoot(w) === verbRoot(t.t))) })).filter((x) => x.toks.length);
+      const chosenDate = choices["time"] ?? choices[timeText];
+      if (chosenDate && several.includes(chosenDate)) timeDim = chosenDate;
+      else if (spoken.length === 1) {
+        timeDim = spoken[0].d;
+        for (const t of spoken[0].toks) consume(t.start, t.end);
+        out.interpretation.push(`"${spoken[0].toks[0].t}" -> the period is applied to ${timeDim}`);
+      } else return { ...out, status: "ambiguous", reason: "ambiguous_time", clarifications: [{ kind: "dimension", mention: "time", question: `Which date does "${timeText}" mean?`, interpretations: several.map((d) => ({ id: d, label: d })) }] };
+    }
+    if (!timeDim) return { ...out, status: "unanswerable", reason: "no_time_dimension", missing: [`a time dimension for metric ${metricId} (its source has no date column)`], interpretation: out.interpretation };
+    time = { ...time, dimension: timeDim };
+    out.definitions.push({ id: "time", kind: "time", definition: `${time.label}: ${time.from} to ${time.to} inclusive on ${timeDim}` });
     out.interpretation.push(`time "${time.kind}" -> ${time.from}..${time.to} (inclusive), resolved by code from now=${opts.now.toISOString().slice(0, 10)}${ont.time?.defaultQuarter ? `; quarters default to ${ont.time.defaultQuarter}` : ""}`);
   }
   const numDims = reach.filter((id) => dimOf(id).type === "number");
@@ -1006,30 +1233,266 @@ function resolve(question, ont, linker, opts) {
     if (!out.definitions.some((d) => d.id === col)) out.definitions.push({ id: col, kind: "dimension", definition: `${dimOf(col).entity}.${dimOf(col).column}${du ? ` [${du}]` : ""}` });
   }
   for (const c of cons) consume(c.start, c.end);
+  const addGroup = (g) => {
+    if (!groupBy.includes(g)) {
+      groupBy.push(g);
+      out.interpretation.push(`grouped by ${g}`);
+      out.definitions.push({ id: g, kind: "dimension", definition: `${dimOf(g).entity}.${dimOf(g).column}` });
+    }
+  };
+  const groupSpans = [];
   {
     const gdims = reach.filter((id) => dimOf(id).type !== "date");
     const gwords = new Map(gdims.map((id) => [id, dimWords(ont, id)]));
     const all = [...new Set([...gwords.values()].flat())].sort((a, b) => b.length - a.length);
     if (all.length) {
       const v = view();
-      const re = new RegExp(`(?<![a-z0-9])(?:grouped by|group by|split by|broken down by|broken out by|for each|for every|by each|by|per|each|every)\\s+(${all.map(escRe).join("|")})(?![a-z0-9])`, "g");
+      const re = new RegExp(`(?<![a-z0-9])(?:${BY})\\s+(?:(?:the|a|an)\\s+)?(${all.map(escRe).join("|")})(?![a-z0-9])`, "g");
       for (const m of v.matchAll(re)) {
         const hits = moreTrusted(prefer(gdims.filter((id) => gwords.get(id).includes(m[1])), (x) => x), "dimension", (x) => x, m[1]);
         consume(m.index, m.index + m[0].length);
-        let g = hits.length === 1 ? hits[0] : hits.find((d) => d === (choices[m[1]] ?? choices[`by ${m[1]}`]));
+        groupSpans.push([m.index, m.index + m[0].length]);
+        const g = hits.length === 1 ? hits[0] : hits.find((d) => d === (choices[m[1]] ?? choices[`by ${m[1]}`]));
         if (!g) {
           out.clarifications.push({ kind: "dimension", mention: `by ${m[1]}`, question: `Group by which "${m[1]}"?`, interpretations: hits.map((d) => ({ id: d, label: d })) });
           continue;
         }
-        if (!groupBy.includes(g)) {
-          groupBy.push(g);
-          out.interpretation.push(`grouped by ${g}`);
-          out.definitions.push({ id: g, kind: "dimension", definition: `${dimOf(g).entity}.${dimOf(g).column}` });
+        addGroup(g);
+        for (let end = m.index + m[0].length; ; ) {
+          const next = new RegExp(`^\\s*(?:(?:,\\s*)?and\\s+(?:then\\s+)?(?:(?:by|per)\\s+)?|,\\s*)(?:(?:the|a|an)\\s+)?(${all.map(escRe).join("|")})(?![a-z0-9])`).exec(view().slice(end));
+          if (!next) break;
+          const more = moreTrusted(prefer(gdims.filter((id) => gwords.get(id).includes(next[1])), (x) => x), "dimension", (x) => x, next[1]);
+          const h = more.length === 1 ? more[0] : more.find((d) => d === (choices[next[1]] ?? choices[`by ${next[1]}`]));
+          consume(end, end + next[0].length);
+          groupSpans.push([end, end + next[0].length]);
+          end += next[0].length;
+          if (h) addGroup(h);
+          else out.clarifications.push({ kind: "dimension", mention: `by ${next[1]}`, question: `Group by which "${next[1]}"?`, interpretations: more.map((d) => ({ id: d, label: d })) });
         }
+      }
+    }
+    const entWords = [...new Set(Object.entries(ont.entities).flatMap(([id, e]) => [humanize(id), ...e.synonyms ?? []].map((x) => x.toLowerCase())))].sort((a, b) => b.length - a.length);
+    if (entWords.length) for (const m of view().matchAll(new RegExp(`(?<![a-z0-9])(?:${BY})\\s+(?:(?:the|a|an)\\s+)?(${entWords.map(escRe).join("|")})(?![a-z0-9])`, "g"))) {
+      const ents = Object.entries(ont.entities).filter(([id, e]) => [humanize(id), ...e.synonyms ?? []].some((x) => x.toLowerCase() === m[1])).map(([id]) => id);
+      const names = prefer(gdims.filter((id) => ents.includes(dimOf(id).entity) && dimOf(id).type === "string" && /(^|_)(name|title|label)$/i.test(dimOf(id).column)), (x) => x);
+      const from = m.index + m[0].length - m[1].length;
+      if (names.length === 1) {
+        addGroup(names[0]);
+        consume(m.index, m.index + m[0].length);
+        groupSpans.push([m.index, m.index + m[0].length]);
+      } else {
+        for (const t of allToks) if (t.start >= from && t.end <= m.index + m[0].length) loose.push({ start: t.start, word: t.t });
+        consume(m.index, m.index + m[0].length);
       }
     }
   }
   const valueDims = reach.filter((id) => linker.has(id));
+  const linkedAll = Object.keys(ont.dimensions).filter((id) => linker.has(id) && dimOf(id).type !== "date");
+  const mentions = [];
+  const byTrust = (hs, text) => new Set(hs.map((h) => h.d)).size > 1 ? moreTrusted(hs, "dimension", (h) => h.d, text) : hs;
+  const exactHits = (dims, text) => {
+    const hit = (t) => dims.flatMap((d) => linker.lookup(d, t).map((cl) => ({ d, cl })));
+    const as = hit(text);
+    const last = text.split(" ").pop();
+    return as.length || stem(last) === last ? as : hit(text.slice(0, -1));
+  };
+  const partialHits = (dims, text) => dims.flatMap((d) => linker.lookupPartial(d, text).map((cl) => ({ d, cl })));
+  const codeHits = (dims, text) => dims.flatMap((d) => linker.lookupCode(d, text).map((cl) => ({ d, cl })));
+  const siblings = (dims) => linkedAll.filter((x) => !dims.includes(x) && dims.some((d) => dimOf(d).column === dimOf(x).column || (dimOf(d).synonyms ?? []).some((w) => (dimOf(x).synonyms ?? []).includes(w))));
+  const otherSpellings = (cl) => [...cl.raws].filter((r) => r !== cl.label).length ? ` (also stored as: ${[...cl.raws].filter((r) => r !== cl.label).slice(0, 6).join(", ")})` : "";
+  const addExact = (hits, text, start, end, cueStart) => {
+    const pick2 = hits.length === 1 ? hits[0] : hits.find((h) => `${h.d}=${h.cl.label}` === choices[text]);
+    if (!pick2) {
+      out.clarifications.push({ kind: "value", mention: text, question: `"${text}" matches more than one value. Which do you mean?`, interpretations: hits.map((h) => ({ id: `${h.d}=${h.cl.label}`, label: `${h.cl.label} (${h.d})` })) });
+      return void 0;
+    }
+    out.interpretation.push(`"${text}" -> ${pick2.d} = ${pick2.cl.label}${otherSpellings(pick2.cl)}`);
+    const def = { id: `${pick2.d}=${pick2.cl.label}`, kind: "value", definition: `${pick2.d} IN [${[...pick2.cl.raws].slice(0, 8).join(", ")}]` };
+    out.definitions.push(def);
+    const m = { start, end, ...cueStart !== void 0 ? { cueStart } : {}, dim: pick2.d, labels: [pick2.cl.label], text, def };
+    mentions.push(m);
+    return m;
+  };
+  const addPartial = (part, text, words, start, end, cueStart) => {
+    const d = part[0].d;
+    const labels = [...new Set(part.map((h) => h.cl.label))];
+    out.interpretation.push(`"${text}" -> ${d} in [${labels.slice(0, 6).join(", ")}${labels.length > 6 ? ", \u2026" : ""}] (${labels.length} value${labels.length === 1 ? "" : "s"} containing ${words > 1 ? "all of these words" : "this word"}, not an exact match)`);
+    const def = { id: `${d}~${text}`, kind: "value", definition: `${d} values containing "${text}": ${labels.slice(0, 8).join(", ")}` };
+    out.definitions.push(def);
+    mentions.push({ start, end, ...cueStart !== void 0 ? { cueStart } : {}, dim: d, labels, text, def });
+  };
+  const listValues = (dims) => {
+    const all = [...new Set(dims.flatMap((d) => linker.clusters(d).map((c) => c.label)))].sort();
+    return all.length ? `${all.slice(0, 12).join(", ")}${all.length > 12 ? `, \u2026 (${all.length} in all)` : ""}` : "(no values in the data)";
+  };
+  const noSuch = (label, value, dims) => `no such ${label}: "${original(value)}" (no definition or value for it)${dims.length ? `; known ${label} values: ${listValues(dims)}` : ""}`;
+  const exactWordAt = /* @__PURE__ */ new Set();
+  for (const [i, t] of allToks.entries()) if ((t.t === "exactly" || t.t === "exact") && free(t.start, t.end)) {
+    let j = i + 1;
+    while (allToks[j] && skippable(allToks[j].t)) j++;
+    if (allToks[j]) exactWordAt.add(allToks[j].start);
+  }
+  const cues = cuePhrases(ont, (d) => linker.has(d));
+  const codeDims = valueDims.length ? valueDims : [];
+  for (const c of codes) {
+    const before = s.slice(0, c.start);
+    const cue = cues.map((q) => ({ q, m: new RegExp(`(?<![a-z0-9])${escRe(q.phrase)}\\s+(?:(?:is|=|:)\\s*)?$`).exec(before) })).find((x) => x.m && x.q.dims.some((d) => valueDims.includes(d)));
+    const dims = cue ? cue.q.dims.filter((d) => valueDims.includes(d)) : codeDims;
+    const start = cue ? cue.m.index : c.start;
+    const hits = byTrust(prefer(codeHits(dims, c.text), (h) => h.d), c.text);
+    if (hits.length) {
+      if (cue) consume(start, c.start);
+      addExact(hits, c.text, c.start, c.end, cue ? start : void 0);
+      continue;
+    }
+    const side = codeHits(siblings(dims), c.text);
+    const target = side.length ? dims.find((d) => siblings([side[0].d]).includes(d)) : void 0;
+    if (target) {
+      if (cue) consume(start, c.start);
+      out.interpretation.push(`"${c.text}" is a value of ${side[0].d}; ${target} has no row with it`);
+      addExact([{ d: target, cl: side[0].cl }], c.text, c.start, c.end, cue ? start : void 0);
+      continue;
+    }
+    const codeLike = dims.filter((d) => linker.clusters(d).some((x) => [...x.raws].some((r) => findCodes(r.toLowerCase()).length)));
+    const near = codeLike.filter((d) => linker.clusters(d).some((x) => codeKey(x.label).split(" ")[0] === codeKey(c.text).split(" ")[0]));
+    const named = cue ? dims : near.length ? near : codeLike;
+    const label = cue ? dimLabel(ont, dims[0]) : named.length ? [...new Set(named.map((d) => dimLabel(ont, d)))].join(" or ") : "value";
+    const elsewhere = codeHits(linkedAll.filter((d) => !valueDims.includes(d)), c.text)[0];
+    problem("value", elsewhere && !cue ? `"${original(c.text)}" is a value of ${elsewhere.d}, which metric ${metricId} does not reach` : `no such ${label}: "${original(c.text)}" (a code matches a stored value whole, never in part${named.length ? "" : "; no value-linked definition holds it"})`, start, c.end);
+  }
+  const claimed = [];
+  const entityWordsAll = new Set(Object.keys(ont.entities).flatMap((e) => entityWordsOf(ont, e)));
+  const dimWordsAll = new Set(Object.keys(ont.dimensions).flatMap((id) => contentTokens(dimWords(ont, id).join(" "))));
+  const gap = /^[\s\-/,&()'’.]*$/;
+  const wordOfValue = (t) => !STOP.has(t.t) && !FILLER.has(t.t) && !NEGATORS.has(t.t) && !entityWordsAll.has(stem(t.t)) && !dimWordsAll.has(stem(t.t));
+  const plausible = (run) => !!run[0] && wordOfValue(run[0]) && run.some((t) => wordOfValue(t) && !NOT_VALUE.has(t.t));
+  const inner = /* @__PURE__ */ new Set(["and", "of"]);
+  if (linkedAll.length) for (const cue of cues) for (const m of s.matchAll(new RegExp(`(?<![a-z0-9])${escRe(cue.phrase)}(?![a-z0-9])`, "g"))) {
+    const cStart = m.index;
+    const cEnd = cStart + cue.phrase.length;
+    if (claimed.some(([a, b]) => cStart < b && cEnd > a) || groupSpans.some(([a, b]) => cStart < b && cEnd > a)) continue;
+    const here = prefer(cue.dims.filter((d) => valueDims.includes(d)), (x) => x);
+    const dims = here.length ? here : cue.dims;
+    const lead = /^\s*(?:(?:is|=|:|equals|equal to)\s+|[=:]\s*)?(?:the\s+)?/.exec(s.slice(cEnd))[0].length;
+    let ai = allToks.findIndex((t) => t.start >= cEnd + lead);
+    if (ai >= 0 && (allToks[ai].t === "a" || allToks[ai].t === "an")) {
+      const nx = allToks[ai + 1];
+      if (nx && !STOP.has(nx.t) && free(nx.start, nx.end)) ai++;
+    }
+    const after = [];
+    if (ai >= 0) for (let k = ai; k < allToks.length && after.length < 6; k++) {
+      const t = allToks[k];
+      const prev = after[after.length - 1];
+      if (!free(t.start, t.end) || NEGATORS.has(t.t) || !gap.test(s.slice(prev ? prev.end : k === ai ? t.start : cEnd, t.start))) break;
+      if (STOP.has(t.t) && !inner.has(t.t) && !(!prev && t.t.length === 1)) break;
+      after.push(t);
+    }
+    const back = [];
+    if (cue.suffix) for (let k = allToks.length - 1; k >= 0 && back.length < 6; k--) {
+      const t = allToks[k];
+      if (t.end > cStart) continue;
+      const next = back[0];
+      if (!free(t.start, t.end) || NEGATORS.has(t.t) || !gap.test(s.slice(t.end, next ? next.start : cStart))) break;
+      if (STOP.has(t.t) && !inner.has(t.t)) break;
+      back.unshift(t);
+    }
+    const text = (ws) => ws.map((w) => w.t).join(" ");
+    const ends = (ws) => !STOP.has(ws[ws.length - 1].t) || ws.length === 1;
+    const wins = [];
+    for (let n = after.length; n >= 1; n--) {
+      const w = after.slice(0, n);
+      if (ends(w)) wins.push({ toks: w, from: cStart, to: w[n - 1].end, side: "after" });
+    }
+    for (let n = back.length; n >= 1; n--) {
+      const w = back.slice(back.length - n);
+      if (!STOP.has(w[0].t)) wins.push({ toks: w, from: w[0].start, to: cEnd, side: "before" });
+    }
+    if (!wins.length) continue;
+    const take = (w) => {
+      consume(w.from, w.to);
+      claimed.push([w.from, w.to]);
+    };
+    const at = (w) => w.side === "after" ? { start: w.toks[0].start, cueStart: cStart } : { start: w.from };
+    let done = false;
+    if (here.length) {
+      for (const w of wins) {
+        const hits = byTrust(prefer(exactHits(here, text(w.toks)), (h) => h.d), text(w.toks));
+        if (!hits.length) continue;
+        take(w);
+        const p = at(w);
+        const first = addExact(hits, text(w.toks), p.start, w.to, p.cueStart);
+        done = true;
+        if (first && w.side === "after") for (let end = w.to; ; ) {
+          const link = /^\s*(?:,\s*)?(?:(?:or|and|nor)\s+|,\s*)(?:the\s+)?/.exec(s.slice(end));
+          if (!link) break;
+          const from2 = end + link[0].length;
+          const rest = allToks.filter((t) => t.start >= from2 && free(t.start, t.end)).slice(0, 4);
+          let found = false;
+          for (let n = rest.length; n >= 1 && !found; n--) {
+            const r = rest.slice(0, n);
+            if (r[0].start !== from2 || r.some((t, i) => i > 0 && !gap.test(s.slice(r[i - 1].end, t.start)))) continue;
+            const own = linker.lookup(first.dim, text(r));
+            const more = own.length ? own : exactHits(siblings([first.dim]), text(r)).map((h) => h.cl).slice(0, 1);
+            if (more.length !== 1) continue;
+            first.labels.push(more[0].label);
+            end = r[n - 1].end;
+            first.end = end;
+            consume(from2, end);
+            claimed.push([from2, end]);
+            out.interpretation.push(`"${text(r)}" -> ${first.dim} = ${more[0].label}${own.length ? otherSpellings(more[0]) : " (no row here has it)"}`);
+            found = true;
+          }
+          if (!found) break;
+        }
+        break;
+      }
+      if (!done) for (const w of wins) {
+        if (exactWordAt.has(w.toks[0].start) || w.toks.every((t) => STOP.has(t.t) || FILLER.has(t.t) || entityWordsAll.has(stem(t.t)) || dimWordsAll.has(stem(t.t)))) continue;
+        const part = byTrust(prefer(partialHits(here, text(w.toks)), (h) => h.d), text(w.toks));
+        if (!part.length || new Set(part.map((h) => h.d)).size !== 1) continue;
+        take(w);
+        const p = at(w);
+        addPartial(part, text(w.toks), w.toks.length, p.start, w.to, p.cueStart);
+        done = true;
+        break;
+      }
+      if (!done) for (const w of wins) {
+        const side = exactHits(siblings(here), text(w.toks));
+        if (!side.length) continue;
+        const target = here.find((d) => siblings([side[0].d]).includes(d));
+        if (!target) continue;
+        take(w);
+        const p = at(w);
+        out.interpretation.push(`"${text(w.toks)}" is a value of ${side[0].d}; ${target} has no row with it`);
+        addExact([{ d: target, cl: side[0].cl }], text(w.toks), p.start, w.to, p.cueStart);
+        done = true;
+        break;
+      }
+    }
+    if (done) continue;
+    const run = plausible(after) ? after : plausible([...back].reverse()) ? back : void 0;
+    if (!run) continue;
+    let value;
+    if (run === after) {
+      const stop = run.findIndex((t, i) => i > 0 && STOP.has(t.t));
+      value = stop < 0 ? run : run.slice(0, stop);
+    } else {
+      let i = run.length - 1;
+      while (i > 0 && wordOfValue(run[i - 1])) i--;
+      value = run.slice(i);
+    }
+    if (!value.some((t) => !NOT_VALUE.has(t.t))) continue;
+    const known = exactHits(linkedAll, text(value));
+    if (!here.length) {
+      if (known.some((h) => dims.includes(h.d))) problem("value", `"${text(value)}" is a value of ${known[0].d}, which metric ${metricId} does not reach`, run === after ? cStart : value[0].start, run === after ? value[value.length - 1].end : cEnd);
+      continue;
+    }
+    if (known.some((h) => valueDims.includes(h.d) && !here.includes(h.d)) && cue.phrase === "name") continue;
+    const from = run === after ? cStart : value[0].start;
+    const to = run === after ? value[value.length - 1].end : cEnd;
+    problem("value", noSuch(dimLabel(ont, here[0]), text(value), here), from, to);
+    claimed.push([from, to]);
+  }
   if (valueDims.length) {
     const toks = tokOffsets(view());
     const taken = new Array(toks.length).fill(false);
@@ -1037,56 +1500,206 @@ function resolve(question, ont, linker, opts) {
       if (taken.slice(i, i + n).some(Boolean)) continue;
       const win = toks.slice(i, i + n);
       if (win.every((w) => STOP.has(w.t))) continue;
+      if (win.every((w) => NEGATORS.has(w.t) || w.t === "t")) continue;
       if (win.some((w, k) => k > 0 && /\S/.test(s.slice(win[k - 1].end, w.start).replace(/[\s\-/,]/g, "")))) continue;
       const text = win.map((w) => w.t).join(" ");
-      const byTrust = (hs) => new Set(hs.map((h) => h.d)).size > 1 ? moreTrusted(hs, "dimension", (h) => h.d, text) : hs;
-      let hits = byTrust(prefer(valueDims.flatMap((d) => linker.lookup(d, text).map((cl) => ({ d, cl }))), (h) => h.d));
-      if (!hits.length) {
-        const part = byTrust(prefer(valueDims.flatMap((d) => linker.lookupPartial(d, text).map((cl) => ({ d, cl }))), (h) => h.d));
-        if (!part.length) continue;
-        if (new Set(part.map((h) => h.d)).size === 1) {
-          const d = part[0].d;
-          const labels = [...new Set(part.map((h) => h.cl.label))];
-          for (let k = i; k < i + n; k++) taken[k] = true;
-          consume(win[0].start, win[n - 1].end);
-          const f2 = filters.find((x) => x.dimension === d && (x.op === "eq" || x.op === "in") && typeof (Array.isArray(x.value) ? x.value[0] : x.value) === "string");
-          if (f2) {
-            f2.value = [.../* @__PURE__ */ new Set([...Array.isArray(f2.value) ? f2.value : [f2.value], ...labels])];
-            f2.op = "in";
-          } else filters.push({ dimension: d, op: labels.length === 1 ? "eq" : "in", value: labels.length === 1 ? labels[0] : labels });
-          out.interpretation.push(`"${text}" -> ${d} in [${labels.slice(0, 6).join(", ")}${labels.length > 6 ? ", \u2026" : ""}] (${labels.length} value${labels.length === 1 ? "" : "s"} containing ${win.length > 1 ? "all of these words" : "this word"}, not an exact match)`);
-          out.definitions.push({ id: `${d}~${text}`, kind: "value", definition: `${d} values containing "${text}": ${labels.slice(0, 8).join(", ")}` });
-          continue;
-        }
-        hits = part;
-      }
-      for (let k = i; k < i + n; k++) taken[k] = true;
-      consume(win[0].start, win[n - 1].end);
-      let pick2 = hits.length === 1 ? hits[0] : hits.find((h) => `${h.d}=${h.cl.label}` === choices[text]);
-      if (!pick2) {
-        out.clarifications.push({ kind: "value", mention: text, question: `"${text}" matches more than one value. Which do you mean?`, interpretations: hits.map((h) => ({ id: `${h.d}=${h.cl.label}`, label: `${h.cl.label} (${h.d})` })) });
+      const hits = byTrust(prefer(exactHits(valueDims, text), (h) => h.d), text);
+      if (hits.length) {
+        for (let k = i; k < i + n; k++) taken[k] = true;
+        consume(win[0].start, win[n - 1].end);
+        addExact(hits, text, win[0].start, win[n - 1].end);
         continue;
       }
-      const f = filters.find((x) => x.dimension === pick2.d && (x.op === "eq" || x.op === "in") && typeof (Array.isArray(x.value) ? x.value[0] : x.value) === "string");
-      if (f) {
-        f.value = [.../* @__PURE__ */ new Set([...Array.isArray(f.value) ? f.value : [f.value], pick2.cl.label])];
-        f.op = "in";
-      } else filters.push({ dimension: pick2.d, op: "eq", value: pick2.cl.label });
-      out.interpretation.push(`"${text}" -> ${pick2.d} = ${pick2.cl.label}${[...pick2.cl.raws].filter((r) => r !== pick2.cl.label).length ? ` (also stored as: ${[...pick2.cl.raws].filter((r) => r !== pick2.cl.label).slice(0, 6).join(", ")})` : ""}`);
-      out.definitions.push({ id: `${pick2.d}=${pick2.cl.label}`, kind: "value", definition: `${pick2.d} IN [${[...pick2.cl.raws].slice(0, 8).join(", ")}]` });
+      if (exactWordAt.has(win[0].start) || win.some((w) => NEGATORS.has(w.t)) || win.every((w) => STOP.has(w.t) || FILLER.has(w.t))) continue;
+      const part = byTrust(prefer(partialHits(valueDims, text), (h) => h.d), text);
+      if (!part.length) continue;
+      for (let k = i; k < i + n; k++) taken[k] = true;
+      consume(win[0].start, win[n - 1].end);
+      if (new Set(part.map((h) => h.d)).size === 1) addPartial(part, text, win.length, win[0].start, win[n - 1].end);
+      else addExact(part, text, win[0].start, win[n - 1].end);
     }
   }
+  for (const t of allToks) if ((t.t === "exactly" || t.t === "exact") && free(t.start, t.end)) {
+    let j = allToks.indexOf(t) + 1;
+    while (allToks[j] && skippable(allToks[j].t)) j++;
+    if (allToks[j] && (mentions.some((m) => m.start === allToks[j].start) || cons.some((c) => c.start <= allToks[j].start && c.end > allToks[j].start))) consume(t.start, t.end);
+  }
+  const flags = [];
+  const empties = [];
+  {
+    const toks = tokOffsets(view());
+    const negs = negationsIn(s, toks);
+    const seq = (at, words) => {
+      let k = at;
+      let end = -1;
+      for (const w of words) {
+        while (allToks[k] && end >= 0 && ["a", "an", "the"].includes(allToks[k].t)) k++;
+        const t = allToks[k];
+        if (!t || !free(t.start, t.end) || stem(t.t) !== w) return -1;
+        end = t.end;
+        k++;
+      }
+      return end;
+    };
+    const flagAt = (k) => {
+      for (const d of reach.filter((id) => isFlagNamed(dimOf(id)))) {
+        const values = linker.flagValues(d);
+        if (!values?.size) continue;
+        const list = [...values];
+        const numeric = list.every((v) => v === 0 || v === 1);
+        const bool = list.every((v) => typeof v === "boolean");
+        if (!numeric && !bool) continue;
+        for (const p of flagPhrases(ont, d)) {
+          const end = seq(k, p);
+          if (end >= 0) return { dim: d, end, filter: numeric ? { dimension: d, op: "eq", value: 0 } : { dimension: d, op: "neq", value: true } };
+        }
+      }
+      return void 0;
+    };
+    const nounAt = (k) => {
+      let end = -1;
+      const dims = [];
+      for (const d of reach) {
+        if (isFlagNamed(dimOf(d))) continue;
+        for (const w of dimWords(ont, d)) {
+          const p = contentTokens(w);
+          if (!p.length) continue;
+          const e = seq(k, p);
+          if (e < 0) continue;
+          if (e > end) {
+            end = e;
+            dims.length = 0;
+          }
+          if (e === end && !dims.includes(d)) dims.push(d);
+        }
+      }
+      return end < 0 ? void 0 : { dims, end };
+    };
+    for (const [a, b] of negs) {
+      const first = toks[a];
+      const last = toks[b];
+      if (!free(first.start, last.end)) continue;
+      const word = s.slice(first.start, last.end);
+      let k = allToks.findIndex((t) => t.start >= last.end);
+      let had = false;
+      let handled = false;
+      for (; k >= 0 && k < allToks.length; k++) {
+        const t = allToks[k];
+        const m = mentions.find((x) => !x.negated && (x.start === t.start || x.cueStart === t.start));
+        if (m) {
+          m.negated = true;
+          handled = true;
+          for (let end = m.end; ; ) {
+            const nx = mentions.find((x) => !x.negated && x.dim === m.dim && x.start >= end && /^\s*(?:,\s*)?(?:(?:or|and|nor)\s+|,\s*)(?:(?:in|the|by)\s+)*$/.test(s.slice(end, x.start)));
+            if (!nx) break;
+            nx.negated = true;
+            consume(end, nx.start);
+            end = nx.end;
+          }
+          break;
+        }
+        const f = flagAt(k);
+        if (f) {
+          flags.push(f.filter);
+          consume(t.start, f.end);
+          handled = true;
+          out.interpretation.push(`"${word} ${s.slice(t.start, f.end)}" -> ${f.dim} is false`);
+          out.definitions.push({ id: f.dim, kind: "dimension", definition: `${dimOf(f.dim).entity}.${dimOf(f.dim).column}` });
+          break;
+        }
+        const absent = first.t === "no" || first.t === "without" || first.t === "nor" || had;
+        const noun = absent ? nounAt(k) : void 0;
+        if (noun && !mentions.some((x) => x.cueStart !== void 0 && x.cueStart === t.start)) {
+          const own = noun.dims.filter((d) => dimOf(d).entity === metric.base);
+          const pool = prefer(own.length ? own : noun.dims, (x) => x);
+          const columns = [...new Set(pool.map((d) => `${dimOf(d).entity}.${dimOf(d).column}`))];
+          const words = s.slice(t.start, noun.end);
+          if (pool.every((d) => dimOf(d).entity !== metric.base)) break;
+          const dim = columns.length === 1 ? pool[0] : pool.find((d) => d === choices[words]);
+          if (!dim) out.clarifications.push({ kind: "dimension", mention: words, question: `"${word} ${words}" could be about more than one column. Which one is empty?`, interpretations: pool.map((d) => ({ id: d, label: d })) });
+          else {
+            empties.push(dim);
+            out.interpretation.push(`"${word} ${words}" -> ${dim} is empty`);
+            out.definitions.push({ id: dim, kind: "dimension", definition: `${dimOf(dim).entity}.${dimOf(dim).column}` });
+          }
+          consume(t.start, noun.end);
+          handled = true;
+          break;
+        }
+        if (t.t === "have" || t.t === "has") had = true;
+        if (NEGATORS.has(t.t) || !free(t.start, t.end) || !skippable(t.t)) break;
+      }
+      if (handled) {
+        consume(first.start, last.end);
+        continue;
+      }
+      const next = k >= 0 ? allToks[k] : void 0;
+      problem("negation", `the negation "${word}" is not supported here${next ? ` (before "${next.t}")` : ""}: it can be honoured before a value, a yes/no definition, or as "no <definition>"; a definition can also carry the negative phrase itself`, first.start, last.end);
+      if (next) loose.push({ start: next.start, word: next.t });
+    }
+    for (const m of mentions.filter((x) => x.negated)) {
+      m.def.definition = `${m.dim} NOT IN [${m.labels.slice(0, 8).join(", ")}]`;
+      out.interpretation.push(`"not" -> ${m.dim} is none of [${m.labels.join(", ")}] (rows with no value are counted)`);
+    }
+  }
+  for (const t of tokOffsets(view())) {
+    if (t.t !== "or") continue;
+    const sides = [...mentions.map((m) => ({ start: m.start, end: m.end, dim: m.dim })), ...cons.map((c) => ({ start: c.start, end: c.end, dim: `number ${c.start}` }))];
+    const l = sides.filter((x) => x.end <= t.start).sort((a, b) => b.end - a.end)[0];
+    const r = sides.filter((x) => x.start >= t.end).sort((a, b) => a.start - b.start)[0];
+    if (l && r && l.dim !== r.dim) {
+      problems.push({ kind: "or", message: '"or" between two different definitions is not supported (both would have to hold)' });
+      loose.push({ start: t.start, word: "or" });
+      consume(t.start, t.end);
+    }
+  }
+  const asList = (v) => Array.isArray(v) ? v : [v];
+  for (const m of mentions) {
+    const op = m.negated ? "neq" : m.labels.length === 1 ? "eq" : "in";
+    const f = filters.find((x) => x.dimension === m.dim && (m.negated ? x.op === "neq" : x.op === "eq" || x.op === "in") && typeof asList(x.value)[0] === "string");
+    if (f) {
+      const all = [.../* @__PURE__ */ new Set([...asList(f.value), ...m.labels])];
+      f.value = all;
+      if (!m.negated) f.op = "in";
+    } else filters.push({ dimension: m.dim, op, value: m.labels.length === 1 ? m.labels[0] : m.labels });
+  }
+  filters.push(...flags, ...empties.map((d) => ({ dimension: d, op: "empty", value: null })));
   if (out.clarifications.length) return { ...out, status: "ambiguous", reason: "ambiguous_" + out.clarifications[0].kind };
-  const entityWords = new Set(Object.values(ont.entities).flatMap((e) => contentTokens([e.table, ...e.synonyms ?? []].join(" "))));
-  const dimWordSet = new Set(Object.keys(ont.dimensions).flatMap((id) => contentTokens(dimWords(ont, id).join(" "))));
-  out.ignored = [...new Set(tokOffsets(view()).map((t) => t.t).filter((t) => !STOP.has(t) && !/^\d/.test(t) && !FILLER.has(t) && !entityWords.has(stem(t)) && !dimWordSet.has(stem(t)) && !["tube", "tubes", "part", "parts", "cost", "costs"].includes(t)))];
-  if (out.ignored.length) out.interpretation.push(`ignored words (not part of any definition): ${out.ignored.join(", ")}`);
+  const usedDims = /* @__PURE__ */ new Set([...filters.map((f) => f.dimension), ...groupBy, ...time?.dimension ? [time.dimension] : []]);
+  for (const r of exprRefs(metric.expr)) for (const [id, d] of Object.entries(ont.dimensions)) if (`${d.entity}.${d.column}` === r) usedDims.add(id);
+  const usedEntities = /* @__PURE__ */ new Set([metric.base, ...[...usedDims, ...(metric.where ?? []).map((w) => w.dimension)].map((d) => dimOf(d).entity)]);
+  for (const jn of joinPath(ont, metricId, new Set(usedEntities)).joins) {
+    usedEntities.add(ont.joins[jn].from);
+    usedEntities.add(ont.joins[jn].to);
+  }
+  const usedWords = /* @__PURE__ */ new Set([...[...usedDims].flatMap((id) => contentTokens(dimWords(ont, id).join(" "))), ...[...usedEntities].flatMap((e) => entityWordsOf(ont, e))]);
+  const usedRoots = new Set([...usedDims].flatMap((id) => dateColumnWords(dimOf(id).column).filter((w) => /ed$/.test(w)).map(verbRoot)));
+  for (const t of tokOffsets(view())) if (t.t === "where") {
+    let j = allToks.findIndex((x) => x.start === t.start) + 1;
+    while (allToks[j] && free(allToks[j].start, allToks[j].end) && (skippable(allToks[j].t) || usedWords.has(stem(allToks[j].t)))) j++;
+    const n = allToks[j];
+    if (n && (mentions.some((m) => m.start === n.start || m.cueStart === n.start) || cons.some((c) => c.start <= n.start && c.end > n.start))) consume(t.start, t.end);
+  }
+  const rowNouns = new Set(Object.values(ont.dimensions).filter((d) => d.entity === metric.base && /^(item|record|entry)$/i.test(d.column)).map((d) => d.column.toLowerCase()));
+  const baseWords = new Set(entityWordsOf(ont, metric.base));
+  const rowNoun = (t) => {
+    if (!rowNouns.has(stem(t.t))) return false;
+    const i = allToks.findIndex((x) => x.start === t.start);
+    return i > 0 && baseWords.has(stem(allToks[i - 1].t));
+  };
+  const left = [...tokOffsets(view()).filter((t) => !STOP.has(t.t) && !FILLER.has(t.t) && !usedWords.has(stem(t.t)) && !usedRoots.has(verbRoot(t.t)) && !rowNoun(t)).map((t) => ({ start: t.start, word: t.t })), ...loose].sort((a, b) => a.start - b.start);
+  out.ignored = [...new Set(left.map((x) => x.word))];
+  if (out.ignored.length) {
+    out.interpretation.push(`ignored words (not part of any definition): ${out.ignored.join(", ")}`);
+    if (problems.length) out.problems = problems;
+    out.suggestions = nearest(ont, linker, out.ignored, metric.base);
+  }
   out.query = { metric: metricId, ...filters.length ? { filters } : {}, ...groupBy.length ? { groupBy } : {}, ...time ? { time } : {} };
   return out;
 }
 
 // src/planner.ts
-var OPS = ["eq", "in", "gt", "gte", "lt", "lte"];
+var OPS = ["eq", "in", "gt", "gte", "lt", "lte", "neq", "empty"];
 var DATE = /^\d{4}-\d{2}-\d{2}$/;
 function validateSemanticQuery(ont, q) {
   const issues = [];
@@ -1103,9 +1716,10 @@ function validateSemanticQuery(ont, q) {
     }
     if (!reach.has(f.dimension)) issues.push(`filters[${i}]: dimension ${f.dimension} is not reachable from metric ${sq.metric}`);
     if (!OPS.includes(f.op)) issues.push(`filters[${i}]: bad operator "${String(f.op)}"`);
-    const vals = f.op === "in" ? Array.isArray(f.value) ? f.value : [NaN] : [f.value];
-    for (const v of vals) if (d.type === "number" ? typeof v !== "number" || !Number.isFinite(v) : d.type === "string" ? typeof v !== "string" : typeof v !== "string" && typeof v !== "number") issues.push(`filters[${i}]: value ${JSON.stringify(v)} does not fit ${d.type} dimension ${f.dimension}`);
-    if (d.type === "string" && f.op !== "eq" && f.op !== "in") issues.push(`filters[${i}]: only eq/in on string dimension ${f.dimension}`);
+    if (f.op === "empty") continue;
+    const vals = f.op === "in" ? Array.isArray(f.value) ? f.value : [NaN] : f.op === "neq" && Array.isArray(f.value) ? f.value : [f.value];
+    for (const v of vals) if (d.type === "number" ? f.op === "neq" && typeof v === "boolean" ? false : typeof v !== "number" || !Number.isFinite(v) : d.type === "string" ? typeof v !== "string" : typeof v !== "string" && typeof v !== "number") issues.push(`filters[${i}]: value ${JSON.stringify(v)} does not fit ${d.type} dimension ${f.dimension}`);
+    if (d.type === "string" && f.op !== "eq" && f.op !== "in" && f.op !== "neq") issues.push(`filters[${i}]: only eq/in on string dimension ${f.dimension}`);
   }
   for (const g of sq.groupBy ?? []) {
     const d = ont.dimensions[g];
@@ -1114,6 +1728,7 @@ function validateSemanticQuery(ont, q) {
     else if (d.type === "date") issues.push(`groupBy: date dimension ${g} is not supported`);
   }
   if (sq.time) {
+    if (sq.time.dimension !== void 0 && m.timeCandidates?.length && !m.timeCandidates.includes(sq.time.dimension)) issues.push(`time.dimension: ${sq.time.dimension} is not one of ${m.timeCandidates.join(", ")}`);
     if (!m.time) issues.push(`metric ${sq.metric} has no time dimension`);
     if (!DATE.test(sq.time.from) || !DATE.test(sq.time.to) || sq.time.from > sq.time.to) issues.push("time: from/to must be YYYY-MM-DD with from <= to");
   }
@@ -1201,7 +1816,8 @@ async function compile(ont, sq, source, linker) {
   const filterDims = (sq.filters ?? []).map((f) => f.dimension);
   const groupBy = sq.groupBy ?? [];
   const metricWhere = m.where ?? [];
-  const extra = new Set([...filterDims, ...groupBy, ...metricWhere.map((w) => w.dimension), ...sq.time && m.time ? [m.time] : []].map((d) => dim(d).entity));
+  const timeDim = sq.time?.dimension && m.timeCandidates?.includes(sq.time.dimension) ? sq.time.dimension : m.time;
+  const extra = new Set([...filterDims, ...groupBy, ...metricWhere.map((w) => w.dimension), ...sq.time && timeDim ? [timeDim] : []].map((d) => dim(d).entity));
   const { joins, unreachable } = joinPath(ont, sq.metric, extra);
   if (unreachable.length) throw new PlanRefusal("refused", "unreachable_entity", unreachable, `no join path from ${m.base} to ${unreachable.join(", ")}`);
   const order = [m.base];
@@ -1219,7 +1835,7 @@ async function compile(ont, sq, source, linker) {
     need(e, c);
   };
   for (const r of exprRefs(m.expr)) needRef(r);
-  for (const d of [...filterDims, ...groupBy, ...metricWhere.map((w) => w.dimension), ...sq.time && m.time ? [m.time] : []]) need(dim(d).entity, dim(d).column);
+  for (const d of [...filterDims, ...groupBy, ...metricWhere.map((w) => w.dimension), ...sq.time && timeDim ? [timeDim] : []]) need(dim(d).entity, dim(d).column);
   for (const jn of joins) {
     const j = ont.joins[jn];
     for (const o of j.on) {
@@ -1250,7 +1866,14 @@ async function compile(ont, sq, source, linker) {
   const push = (d, w) => {
     where.get(dim(d).entity).push({ col: dim(d).column, ...w });
   };
+  const local = /* @__PURE__ */ new Map();
   const expand = (d, op, value) => {
+    if (op === "neq" || op === "empty") {
+      const list = op === "empty" ? [] : Array.isArray(value) ? value : [value];
+      const values = linker.has(d) ? [...new Set(list.map(String).flatMap((l) => linker.rawsFor(d, l)))] : list;
+      local.set(dim(d).entity, [...local.get(dim(d).entity) ?? [], { col: dim(d).column, op, values }]);
+      return;
+    }
     if ((op === "eq" || op === "in") && linker.has(d)) {
       const labels = (op === "in" ? value : [value]).map(String);
       const raws = [...new Set(labels.flatMap((l) => linker.rawsFor(d, l)))];
@@ -1259,12 +1882,12 @@ async function compile(ont, sq, source, linker) {
   };
   for (const w of metricWhere) expand(w.dimension, w.op, w.value);
   for (const f of sq.filters ?? []) expand(f.dimension, f.op, f.value);
-  if (sq.time && m.time) {
-    const fmt = dim(m.time).format ?? "iso";
+  if (sq.time && timeDim) {
+    const fmt = dim(timeDim).format ?? "iso";
     const lo = fmt === "epoch_ms" ? toMs(sq.time.from) : sq.time.from;
     const hi = fmt === "epoch_ms" ? toMs(exclusiveEnd(sq.time)) : exclusiveEnd(sq.time);
-    push(m.time, { op: "gte", value: lo });
-    push(m.time, { op: "lt", value: hi });
+    push(timeDim, { op: "gte", value: lo });
+    push(timeDim, { op: "lt", value: hi });
   }
   const cap = maxRows(ont) + 1;
   const steps = [];
@@ -1274,8 +1897,10 @@ async function compile(ont, sq, source, linker) {
     const columns = [...cols.get(e)].sort();
     const w = where.get(e);
     const sql = renderSelect(table, columns, w, cap);
-    steps.push({ kind: "fetch", entity: e, table, columns, where: w, limit: cap, sql });
+    const after = local.get(e);
+    steps.push({ kind: "fetch", entity: e, table, columns, where: w, limit: cap, sql, ...after ? { local: after } : {} });
     explain.push(`${explain.length + 1}. [pushed down] ${sql}`);
+    for (const l of after ?? []) explain.push(`${explain.length + 1}. [in code, after the joins] ${l.op === "empty" ? `keep rows where ${table}.${l.col} has no value` : `drop rows where ${table}.${l.col} is one of ${l.values.map((v) => JSON.stringify(v)).join(", ")} (rows with no value are kept)`}`);
   };
   fetchStep(m.base);
   for (const jn of joins) {
@@ -1298,7 +1923,7 @@ function validatePlan(ont, plan) {
   for (const s of plan.steps) if (s.kind === "fetch") {
     if (!tables.has(s.table)) issues.push(`table ${s.table} is not in the ontology`);
     if (!s.columns.length) issues.push(`fetch of ${s.table} names no columns`);
-    for (const c of [...s.columns, ...s.where.map((w) => w.col)]) if (isExcluded(ont, s.table, c)) issues.push(`excluded column ${s.table}.${c}`);
+    for (const c of [...s.columns, ...s.where.map((w) => w.col), ...(s.local ?? []).map((l) => l.col)]) if (isExcluded(ont, s.table, c)) issues.push(`excluded column ${s.table}.${c}`);
     if (s.limit > maxRows(ont) + 1) issues.push(`limit ${s.limit} exceeds the row cap`);
     if (!/^SELECT /.test(s.sql)) issues.push("statement is not a SELECT");
   }
@@ -1435,11 +2060,14 @@ async function execute(ont, plan, source, linker) {
     const pending = /* @__PURE__ */ new Map();
     let rows = [];
     let joined = 0;
+    const later = [];
+    const blank = (v) => v === null || v === void 0 || v === "";
     for (const s of plan.steps) {
       if (s.kind === "fetch") {
         const raw = await source.fetch(s.table, { columns: s.columns, where: s.where, limit: s.limit, signal: ctl.signal });
         if (raw.length > maxRows(ont)) throw new PlanRefusal("refused", "row_cap", [s.table], `${s.table} returned more than the ${maxRows(ont)}-row cap; add filters`);
         fetched[s.table] = raw.length;
+        for (const l of s.local ?? []) later.push({ ...l, col: `${s.entity}.${l.col}` });
         const pre = raw.map((r) => {
           const o = {};
           for (const c of s.columns) o[`${s.entity}.${c}`] = r[c];
@@ -1454,9 +2082,13 @@ async function execute(ont, plan, source, linker) {
         if (r.unmatched && s.reportUnmatched) warnings.push(`${r.unmatched} ${s.from} row(s) had no matching ${s.to} row (join dropped them) - check the ${s.to} data for gaps`);
         else if (r.unmatched && s.asof) warnings.push(`${r.unmatched} ${s.from} row(s) had no ${s.to} row effective on or before their date`);
       } else {
+        if (later.length) {
+          rows = rows.filter((r) => later.every((l) => l.op === "empty" ? blank(r[l.col]) : blank(r[l.col]) || !l.values.some((v) => String(v) === String(r[l.col]))));
+          if (joined) joined = rows.length;
+        }
         const a = aggregate(rows, s, linker, ont);
         if (a.nullSkipped) warnings.push(`${a.nullSkipped} row(s) had a missing/non-numeric value in the metric expression and were skipped`);
-        return { groups: a.groups, warnings, fetched, rowsJoined: joined || rows.length };
+        return { groups: a.groups, warnings, fetched, rowsJoined: later.length ? rows.length : joined || rows.length };
       }
     }
     throw new Error("plan has no aggregate step");
@@ -1533,7 +2165,7 @@ function definitionsOfPlan(ont, plan, sq, fallback) {
   const m = ont.metrics[sq.metric];
   for (const s of plan.steps) if (s.kind === "fetch") add("entity", s.entity);
   add("metric", sq.metric);
-  const dims = [...(sq.filters ?? []).map((f) => f.dimension), ...sq.groupBy ?? [], ...(m.where ?? []).map((w) => w.dimension), ...sq.time && m.time ? [m.time] : []];
+  const dims = [...(sq.filters ?? []).map((f) => f.dimension), ...sq.groupBy ?? [], ...(m.where ?? []).map((w) => w.dimension), ...sq.time && m.time ? [sq.time.dimension && m.timeCandidates?.includes(sq.time.dimension) ? sq.time.dimension : m.time] : []];
   const joinsUsed = plan.steps.filter((s) => s.kind === "join").map((s) => s.join);
   for (const jn of joinsUsed) for (const o of ont.joins[jn].on) if (o.normalize) dims.push(o.normalize);
   for (const d of dims) if (ont.dimensions[d]) add("dimension", d);
@@ -1560,6 +2192,13 @@ function formatValue(v, unit) {
   if (v === null) return "no data";
   if (unit === "USD") return money(v);
   return `${Number.isInteger(v) ? v.toLocaleString("en-US") : v.toLocaleString("en-US", { maximumFractionDigits: fractionDigits(v) })}${unit ? " " + unit : ""}`;
+}
+function droppedAnswer(r) {
+  const problems = r.problems ?? [];
+  const reason = problems.some((p) => p.kind === "value") ? "unknown_value" : problems.some((p) => p.kind === "negation") ? "negation_not_supported" : "dropped_words";
+  const missing = problems.length ? problems.map((p) => p.message) : [`a definition for ${r.ignored.map((w) => `"${w}"`).join(", ")}`];
+  const summary = `Cannot answer: ${problems.length ? problems.map((p) => p.message).join("; ") : `no definition for ${r.ignored.map((w) => `"${w}"`).join(", ")}`}. Not used: ${r.ignored.join(", ")}. No figure is given, because it would answer a different question.${r.suggestions?.length ? " " + r.suggestions.join(" ") : ""}`;
+  return { status: "unanswerable", reason, missing, droppedWords: [...r.ignored], partial: true, ignored: [...r.ignored], summary };
 }
 var OntologyEngine = class {
   constructor(o) {
@@ -1635,7 +2274,7 @@ var OntologyEngine = class {
       const t = this.trustOfUsed(d);
       if (t) d.trust = t;
       else if (d.kind === "time" && a.semanticQuery?.metric) {
-        const td = this.ontology.metrics[a.semanticQuery.metric]?.time;
+        const td = a.semanticQuery.time?.dimension ?? this.ontology.metrics[a.semanticQuery.metric]?.time;
         if (td && this.ontology.dimensions[td]) d.trust = trustOf(this.ontology, "dimension", td, this.fallbackTrust);
       }
     }
@@ -1660,6 +2299,7 @@ var OntologyEngine = class {
       ...this.o.sourceName ? { source: this.o.sourceName } : {},
       kind: ctx.kind ?? (question === null ? "query" : "ask"),
       ...ctx.choices && Object.keys(ctx.choices).length ? { choices: ctx.choices } : {},
+      ...ctx.allowPartial ? { allowPartial: true } : {},
       now: this.now().toISOString(),
       ...a.semanticQuery ? { semanticQuery: a.semanticQuery } : {},
       ontologyRevision: this.revision,
@@ -1680,9 +2320,10 @@ var OntologyEngine = class {
     }
     return a;
   }
+  /** `allowPartial` (0.2.1, default off): answer even though words of the question were not used (`partial` / `ignored` name them), as 0.2.0 did */
   async ask(question, opts = {}) {
     const before = this.guarded.log.length;
-    const cx = { ...opts.choices ? { choices: opts.choices } : {}, kind: "ask" };
+    const cx = { ...opts.choices ? { choices: opts.choices } : {}, ...opts.allowPartial ? { allowPartial: true } : {}, kind: "ask" };
     try {
       await this.init();
     } catch (e) {
@@ -1693,6 +2334,7 @@ var OntologyEngine = class {
     if (r.status === "refused") return this.record(question, { ...base, status: "refused", reason: r.reason ?? "refused", summary: `Refused: ${r.interpretation[0] ?? "this question cannot be run"}` }, before, cx);
     if (r.status === "ambiguous") return this.record(question, { ...base, status: "ambiguous", reason: r.reason ?? "ambiguous", clarifications: r.clarifications, summary: r.clarifications.map((c) => `${c.question} ${c.interpretations.map((i) => `[${i.id}] ${i.label}`).join(" | ")}`).join(" ") }, before, cx);
     if (r.status === "unanswerable") return this.record(question, { ...base, status: "unanswerable", reason: r.reason ?? "unanswerable", missing: r.missing, ...r.reason === "no_metric" && r.ignored.length ? { unmatchedWords: r.ignored } : {}, summary: `Cannot answer: missing ${r.missing.join("; ")}.${r.interpretation[0] ? " " + r.interpretation[0] : ""}` }, before, cx);
+    if (r.ignored.length && !opts.allowPartial) return this.record(question, { ...base, ...droppedAnswer(r) }, before, cx);
     let sq;
     try {
       sq = await this.planner.plan({ question, resolution: r, ontology: this.ontology, linker: this.linker });
@@ -1759,7 +2401,7 @@ var OntologyEngine = class {
       });
       if (sq.time) base.interpretedTime = { from: sq.time.from, to: sq.time.to, kind: sq.time.kind, label: sq.time.label };
       const label = m.label ?? sq.metric.replace(/_/g, " ");
-      const flt = (sq.filters ?? []).map((f) => `${f.dimension} ${{ eq: "=", in: "in", gt: ">", gte: ">=", lt: "<", lte: "<=" }[f.op]} ${JSON.stringify(f.value)}`).join(", ");
+      const flt = (sq.filters ?? []).map((f) => f.op === "empty" ? `${f.dimension} is empty` : `${f.dimension} ${{ eq: "=", in: "in", gt: ">", gte: ">=", lt: "<", lte: "<=", neq: "!=" }[f.op]} ${JSON.stringify(f.value)}`).join(", ");
       const scope = `${flt ? ` where ${flt}` : ""}${sq.time ? ` during ${sq.time.from}..${sq.time.to} (${sq.time.kind})` : ""}`;
       base.summary = gdims.length ? `${label}${scope}, by ${gdims.join(", ")}: ${base.rows.length} group(s)${base.rows[0] ? `; highest ${gdims.map((d) => String(base.rows[0][d])).join(" / ")} = ${formatValue(groups[0].value, unit)}` : ""}.` : `${label}${scope} = ${formatValue(groups[0]?.value ?? null, unit)} (from ${res.rowsJoined} row(s)).`;
       if (r.ignored.length) {
@@ -2271,9 +2913,18 @@ var homeOf = (env) => (
   env["CORTEX_HOME"] || env["HOME"] || os2.homedir()
 );
 var isNoDemo = (env = process.env) => /^(1|true|yes|on)$/i.test(String(env["ONTOLOGY_NO_DEMO"] ?? "").trim());
-var configFiles = (env = process.env, cwd = process.cwd()) => [env["ONTOLOGY_CONFIG"], path3.join(cwd, ".cortex", "ontology.json"), path3.join(homeOf(env), ".cortex", "ontology.json")].filter((x) => !!x);
+var configFiles = (env = process.env, cwd = process.cwd()) => env["ONTOLOGY_CONFIG"] ? [path3.resolve(cwd, env["ONTOLOGY_CONFIG"])] : [path3.join(cwd, ".cortex", "ontology.json"), path3.join(homeOf(env), ".cortex", "ontology.json")];
 function loadConfig(file, env = process.env, cwd = process.cwd()) {
-  for (const f of file ? [file] : configFiles(env, cwd)) {
+  const named = file ? { path: path3.resolve(cwd, file), by: "the config file given" } : env["ONTOLOGY_CONFIG"] ? { path: path3.resolve(cwd, env["ONTOLOGY_CONFIG"]), by: "ONTOLOGY_CONFIG" } : void 0;
+  if (named) {
+    try {
+      if (!fs5.statSync(named.path).isFile()) throw new Error("it is not a file");
+      fs5.accessSync(named.path, fs5.constants.R_OK);
+    } catch (e) {
+      throw new Error(`${named.by} names ${named.path}, which ${e.code === "ENOENT" ? "does not exist" : `cannot be read (${e.code ?? e.message})`}. No other config is used in its place: fix the path${file ? "" : ", create it with `nexus-ontology connect`, or unset ONTOLOGY_CONFIG"}.`);
+    }
+  }
+  for (const f of named ? [named.path] : configFiles(env, cwd)) {
     try {
       if (!fs5.existsSync(f)) continue;
       const cfg = JSON.parse(fs5.readFileSync(f, "utf8"));
@@ -2338,7 +2989,7 @@ async function openEngine(name, cfg = loadConfig(), o = {}) {
   const id = name ?? pickSource(cfg, o.cwd).name;
   const entry = id ? cfg.sources[id] : void 0;
   if (!id || !entry) throw new Error(`unknown data source "${name ?? ""}"; configured: ${Object.keys(cfg.sources).join(", ") || "(none)"}${Object.keys(cfg.sources).length ? "" : " \u2014 connect one with: nexus-ontology connect --sqlite <file> | --stdb <database>"}`);
-  const stale = typeof entry.reviewed === "boolean" && entry.ontology ? await (await import("./setup-H5LGXT5V.js")).refreshStaleDraft(id, entry, { env: o.env ?? process.env, ...o.cwd ? { cwd: o.cwd } : {} }) : {};
+  const stale = typeof entry.reviewed === "boolean" && entry.ontology ? await (await import("./setup-W6F4G3DV.js")).refreshStaleDraft(id, entry, { env: o.env ?? process.env, ...o.cwd ? { cwd: o.cwd } : {} }) : {};
   const src = await openSource(entry.source);
   const ontology = o.ontology ?? (entry.ontology ? loadOntology(entry.ontology) : src.ontology);
   if (!ontology) throw new Error(`source "${id}" needs an "ontology" file`);
@@ -2363,6 +3014,7 @@ export {
   metricText,
   STOP,
   FILLER,
+  editDistance,
   stem,
   contentTokens,
   unreviewedWarning,
@@ -2416,4 +3068,4 @@ export {
   plannerFromConfig,
   openEngine
 };
-//# sourceMappingURL=chunk-ZP75UYKB.js.map
+//# sourceMappingURL=chunk-HEEZMH6T.js.map

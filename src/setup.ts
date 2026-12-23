@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { configFiles, isNoDemo, loadConfig, openSource, pickSource, type OntologyConfig, type SourceEntry, type SourceSpec } from './config.js';
-import { introspect, schemaFromSource, type SchemaInfo } from './introspect.js';
+import { SCHEMA_ROWS, introspect, schemaFromSource, type SchemaInfo } from './introspect.js';
 import { OntologyError, loadOntology, validateOntology } from './ontology.js';
 import { SqliteSource, planSqliteOpen, readSqliteHeader, sqliteAvailable } from './sqlite.js';
 import { assertSelectOnly } from './stdb.js';
@@ -358,6 +358,23 @@ export async function markCategoricalDimensions(source: DataSource, ont: Ontolog
   }
 }
 
+/** A drafted join whose key values never meet in the data is a guess that is probably wrong: it is marked unreviewed, so an answer that uses it says so (exported for tests). */
+export async function markUnmatchedJoins(source: DataSource, ont: Ontology, notes: string[]): Promise<void> {
+  const values = async (entity: string, column: string): Promise<Set<string>> => {
+    const rows = await source.fetch(ont.entities[entity]!.table, { columns: [column], limit: SCHEMA_ROWS });
+    return new Set(rows.map((r) => r[column]).filter((v) => v !== null && v !== undefined && v !== '').map(String));
+  };
+  for (const [id, j] of Object.entries(ont.joins ?? {})) {
+    if (j.unreviewed || j.on.length !== 1) continue;
+    try {
+      const { left, right } = j.on[0]!; const l = await values(j.from, left); if (!l.size) continue; const r = await values(j.to, right); if (!r.size) continue;
+      if ([...l].some((v) => r.has(v))) continue;
+      j.unreviewed = true; j.description = `${j.description ?? id}. UNREVIEWED: no value of ${j.from}.${left} is found in ${j.to}.${right}, so this join matches no row. Fix or delete it; when it is right, delete the line "unreviewed": true.`;
+      notes.push(`${id}: no value of ${j.from}.${left} is found in ${j.to}.${right} (0 rows match): the join is marked "unreviewed": true`);
+    } catch { /* a column that cannot be read: the join stays as drafted */ }
+  }
+}
+
 const cleanTable = (s: SchemaInfo, notes: string[]): SchemaInfo => {
   const out: SchemaInfo = { tables: [] };
   for (const t of s.tables) {
@@ -435,13 +452,14 @@ export async function connectSource(o: ConnectOptions): Promise<ConnectResult> {
     if (only) for (const t of only) if (!all.includes(t)) notes.push(`table "${t}" was asked for but does not exist in the source`);
     if (chosen.length > MAX_TABLES) throw new SetupError('too-large', `The source has ${chosen.length} tables (limit ${MAX_TABLES}). Name the tables to include (tables: ["orders", "customers"]) so the draft stays reviewable.`);
     if (!chosen.length) throw new SetupError('bad-argument', only ? 'None of the named tables exists in the source.' : 'The source has no tables to describe.');
-    try { schema = cleanTable(await schemaFromSource(source, 25, chosen), notes); } catch (e) { throw new SetupError('source-error', `Could not read the schema: ${(e as Error).message}`); }
+    try { schema = cleanTable(await schemaFromSource(source, undefined, chosen), notes); } catch (e) { throw new SetupError('source-error', `Could not read the schema: ${(e as Error).message}`); }
     if (!schema.tables.length) throw new SetupError('bad-argument', 'No table has a name and columns the engine can use.');
     drafted = introspect(schema, { name });
     // Value words ("orders for the WEST region"): a drafted dimension knows its column, not the values in it, so "west" was dropped as an
     // ignored word and the answer covered every row. Mark the string columns that hold a SMALL set of values (categories, statuses,
     // regions, customers) for value sampling; ids, free text and anything large stay unmarked. Bounded: 30 columns, 2,000 rows each.
     await markCategoricalDimensions(source, drafted.ontology, drafted.report.reviewNotes);
+    await markUnmatchedJoins(source, drafted.ontology, drafted.report.reviewNotes);
     try { validateOntology(JSON.parse(JSON.stringify(drafted.ontology))); } catch (e) { throw new SetupError('source-error', `The drafted ontology did not validate (${(e as Error).message}); nothing was written.`); }
     if (!Object.keys(drafted.ontology.entities).length) throw new SetupError('source-error', 'No table could be described (every table was skipped); nothing was written.');
     // ---- the read-only proof
@@ -461,9 +479,11 @@ export async function connectSource(o: ConnectOptions): Promise<ConnectResult> {
   // ---- default?
   const cur = existing?.default; const curEntry = cur ? sources[cur] : undefined;
   const becomesDefault = !existing || !cur || !curEntry || curEntry.source?.type === 'fixture';
-  const effective = configFiles(env, cwd).find((f) => { try { return fs.statSync(f).isFile(); } catch { return false; } });
-  if (effective && !same(canon(effective), canon(configFile))) notes.push(`NOTE: ${effective} is read before ${configFile} and replaces it while you work here (the package reads the first config file it finds); this source is not visible from there until it is added to that file.`);
-  if (scope === 'project') notes.push(`NOTE: a project config replaces the global one while you work in ${canon(cwd)} (the package reads the first config file it finds).`);
+  // the file that answers from here AFTER this connect has written its own (the one being written counts as there)
+  const real = (f: string): string => path.join(canon(path.dirname(f)), path.basename(f));
+  const effective = configFiles(env, cwd).find((f) => { if (same(real(f), real(configFile))) return true; try { return fs.statSync(f).isFile(); } catch { return false; } });
+  if (effective && !same(real(effective), real(configFile))) notes.push(`NOTE: ${effective} is read before ${configFile} and replaces it while you work here (the package reads the first config file it finds); this source is not visible from there until it is added to that file.`);
+  if (scope === 'project' && !env['ONTOLOGY_CONFIG']) notes.push(`NOTE: a project config replaces the global one while you work in ${canon(cwd)} (the package reads the first config file it finds).`);
 
   const summary: ConnectSummary = {
     name, kind: o.kind, where, scope, dryRun: o.dryRun === true, configFile, draftFile,
@@ -499,6 +519,8 @@ export function isOlderVersion(v: string | null | undefined, cur: string = DRAFT
   for (let i = 0; i < 3; i++) if (a[i]! !== b[i]!) return a[i]! < b[i]!;
   return false;
 }
+/** a draft from before `draftedBy` existed (0.1.0 / 0.1.1): it carries the sentence `introspect` writes into the description */
+function looksDrafted(file: string): boolean { try { return String((JSON.parse(fs.readFileSync(file, 'utf8')) as { description?: unknown }).description ?? '').startsWith('DRAFT generated by nexus-ontology'); } catch { return false; } }
 /** The package version recorded in a draft file (`draftedBy`), null when the file has none or cannot be read. */
 export function draftedByOf(file: string): string | null { try { const j = JSON.parse(fs.readFileSync(file, 'utf8')) as { draftedBy?: unknown }; return typeof j.draftedBy === 'string' ? j.draftedBy : null; } catch { return null; } }
 const draftedText = (by: string | null): string => (by ? `version ${by}` : 'an earlier version (the file records none)');
@@ -509,8 +531,8 @@ export const staleDraftNotice = (name: string, by: string | null): string => `Th
 export async function draftOntologyFrom(source: DataSource, name: string, only?: readonly string[]): Promise<Ontology> {
   const all = await source.tables(); const chosen = only?.length ? all.filter((t) => only.includes(t)) : all.filter((t) => !t.startsWith('sqlite_'));
   if (!chosen.length) throw new Error('the source has no tables to describe');
-  const schema = cleanTable(await schemaFromSource(source, 25, chosen), []);
-  const drafted = introspect(schema, { name }); await markCategoricalDimensions(source, drafted.ontology, drafted.report.reviewNotes);
+  const schema = cleanTable(await schemaFromSource(source, undefined, chosen), []);
+  const drafted = introspect(schema, { name }); await markCategoricalDimensions(source, drafted.ontology, drafted.report.reviewNotes); await markUnmatchedJoins(source, drafted.ontology, drafted.report.reviewNotes);
   validateOntology(JSON.parse(JSON.stringify(drafted.ontology))); if (!Object.keys(drafted.ontology.entities).length) throw new Error('no table could be described');
   return drafted.ontology;
 }
@@ -529,6 +551,8 @@ export async function refreshStaleDraft(name: string, entry: SourceEntry, o: Com
   const by = draftedByOf(file); if (!isOlderVersion(by)) return {};
   const env = o.env ?? process.env;
   if (entry.reviewed === true) return { notice: staleDraftNotice(name, by) };
+  // 0.2.1: a file with no `draftedBy` that does not read like a draft of 0.1.0 / 0.1.1 was written by a person: it is NEVER re-drafted over
+  if (by === null && !looksDrafted(file)) return { notice: `"${name}" is marked "reviewed": false, but ${file} records no "draftedBy" and does not look like a draft this package wrote, so it was NOT re-drafted. If you wrote it by hand, remove "reviewed" from the source's entry in the config (or run: nexus-ontology approve ${name}). If it is an old draft and you want a new one, add "draftedBy": "0.1.0" to the file.` };
   // 0.2.0: a draft a person has changed (an accepted proposal, a certification: `revision` > 0) is never re-drafted over their work
   try { if ((JSON.parse(fs.readFileSync(file, 'utf8')) as { revision?: number }).revision) return { notice: staleDraftNotice(name, by) }; } catch { /* fall through to the normal path */ }
   if (isReadOnly(env)) return { notice: `The unreviewed draft for "${name}" was made by ${draftedText(by)}; this is ${VERSION}, but the package is read-only here (ONTOLOGY_READONLY), so it was not re-drafted. Run any question from your own terminal (nexus-ontology ask "…") and it is re-drafted, or: nexus-ontology remove ${name} --delete-draft, then connect again.` };
@@ -622,7 +646,7 @@ export function listSources(o: Common = {}): SourcesResult {
   const sources: SourceListing[] = Object.entries(cfg.sources ?? {}).map(([name, e]) => ({
     name, kind: e.source?.type ?? '?', where: whereOf(e.source), reviewed: typeof e.reviewed === 'boolean' ? e.reviewed : null, default: cfg.default === name, readOnly: true,
     inScope: !!e.root && inside(canon(e.root), here), ...(e.root ? { root: e.root } : {}), ...(e.addedAt ? { addedAt: e.addedAt } : {}), ...(e.ontology ? { ontology: e.ontology } : {}),
-    ...(typeof e.reviewed === 'boolean' && e.ontology ? (() => { const by = draftedByOf(e.ontology); return { draftedBy: by, ...(isOlderVersion(by) ? { definitionsNote: e.reviewed ? staleDraftNotice(name, by) : `The unreviewed draft was made by ${draftedText(by)}; this is ${VERSION}. It is re-drafted from the live source on the next question (the old file is kept as a .bak beside it).` } : {}) }; })() : {}),
+    ...(typeof e.reviewed === 'boolean' && e.ontology ? (() => { const by = draftedByOf(e.ontology); return { draftedBy: by, ...(isOlderVersion(by) && (by !== null || e.reviewed || looksDrafted(e.ontology!)) ? { definitionsNote: e.reviewed ? staleDraftNotice(name, by) : `The unreviewed draft was made by ${draftedText(by)}; this is ${VERSION}. It is re-drafted from the live source on the next question (the old file is kept as a .bak beside it).` } : {}) }; })() : {}),
   }));
   const demo = !file && !isNoDemo(env);
   const message = !sources.length ? (demo ? 'No data source is configured.' : 'No data source is connected yet.')

@@ -1,7 +1,6 @@
 import {
   certify,
   checkCase,
-  editDistance,
   formatCertify,
   formatLearn,
   formatReplay,
@@ -13,10 +12,10 @@ import {
   runEval,
   sourcesMatchGuard,
   uncertify
-} from "./chunk-ZWQXWIUE.js";
+} from "./chunk-WUKCMCCC.js";
 import {
   createOntologyMCP
-} from "./chunk-IL6ZLFOD.js";
+} from "./chunk-UXAVZKWY.js";
 import {
   PROPOSAL_KINDS,
   acceptAll,
@@ -29,7 +28,7 @@ import {
   propose,
   readProposals,
   reviewProposal
-} from "./chunk-U52VQ2XM.js";
+} from "./chunk-PHEKQU46.js";
 import {
   CATEGORICAL_MAX_VALUES,
   DETECT_MAX_DEPTH,
@@ -55,6 +54,7 @@ import {
   listSources,
   locate,
   markCategoricalDimensions,
+  markUnmatchedJoins,
   mutateOntology,
   needWritable,
   refreshStaleDraft,
@@ -65,12 +65,12 @@ import {
   validateDir,
   withLock,
   writeAtomic
-} from "./chunk-B5ITUNGE.js";
+} from "./chunk-LSM5PALU.js";
 import {
   VERSION,
   introspect,
   schemaFromSource
-} from "./chunk-A2JTL3QW.js";
+} from "./chunk-66G2JAY2.js";
 import {
   FIXTURE_NOW,
   GuardedSource,
@@ -99,6 +99,7 @@ import {
   decodeResult,
   decodeValue,
   defaultTrust,
+  editDistance,
   effectiveTrust,
   execute,
   formatValue,
@@ -132,7 +133,7 @@ import {
   validateOntology,
   validatePlan,
   validateSemanticQuery
-} from "./chunk-ZP75UYKB.js";
+} from "./chunk-HEEZMH6T.js";
 export {
   CATEGORICAL_MAX_VALUES,
   DETECT_MAX_DEPTH,
@@ -213,6 +214,7 @@ export {
   locate,
   lowestTrust,
   markCategoricalDimensions,
+  markUnmatchedJoins,
   metricText,
   mutateOntology,
   needWritable,

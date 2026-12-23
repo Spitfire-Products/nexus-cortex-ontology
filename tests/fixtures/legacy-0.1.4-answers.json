@@ -270,12 +270,9 @@
       "time \"calendar_quarter\" -> 2026-07-01..2026-09-30 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar",
       "part.od_in > 2 in (strict: \"over\" excludes the boundary value)",
       "part.od_in < 4 in (strict: \"under\" excludes the boundary value)",
-      "\"aisi 4130 chromoly\" -> part.material = 4130 (also stored as: AISI 4130, 4130 CrMo, 4130 chromoly)",
-      "ignored words (not part of any definition): during"
+      "\"aisi 4130 chromoly\" -> part.material = 4130 (also stored as: AISI 4130, 4130 CrMo, 4130 chromoly)"
      ],
-     "warnings": [
-      "PARTIAL: these words of the question were not used by any definition: during. The figure answers the question without them; rephrase, or check the interpretation."
-     ],
+     "warnings": [],
      "status": "ok",
      "question": "total waste cost of AISI 4130 chromoly tubes over 2 in OD and under 4 in OD during the last calendar quarter",
      "semanticQuery": {
@@ -311,11 +308,7 @@
       "to": "2026-09-30",
       "kind": "calendar_quarter",
       "label": "calendar quarter jul 2026 - sep 2026"
-     },
-     "partial": true,
-     "ignored": [
-      "during"
-     ]
+     }
     }
    },
    {
@@ -1825,12 +1818,10 @@
       "time \"calendar_quarter\" -> 2026-07-01..2026-09-30 (inclusive), resolved by code from now=2026-12-06; quarters default to calendar",
       "part.od_in > 2 in (strict: \"over\" excludes the boundary value)",
       "part.od_in < 4 in (strict: \"under\" excludes the boundary value)",
-      "\"aisi 4130 chromoly\" -> part.material = 4130 (also stored as: AISI 4130, 4130 CrMo, 4130 chromoly)",
-      "ignored words (not part of any definition): during"
+      "\"aisi 4130 chromoly\" -> part.material = 4130 (also stored as: AISI 4130, 4130 CrMo, 4130 chromoly)"
      ],
      "warnings": [
-      "These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve plant).",
-      "PARTIAL: these words of the question were not used by any definition: during. The figure answers the question without them; rephrase, or check the interpretation."
+      "These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve plant)."
      ],
      "status": "ok",
      "question": "total waste cost of AISI 4130 chromoly tubes over 2 in OD and under 4 in OD during the last calendar quarter",
@@ -1868,10 +1859,6 @@
       "kind": "calendar_quarter",
       "label": "calendar quarter jul 2026 - sep 2026"
      },
-     "partial": true,
-     "ignored": [
-      "during"
-     ],
      "unreviewed": true
     }
    },

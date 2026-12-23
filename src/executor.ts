@@ -67,19 +67,23 @@ export async function execute(ont: Ontology, plan: import('./types.js').Executio
   const timeout = new Promise<never>((_, rej) => { timer = setTimeout(() => { ctl.abort(); rej(new PlanRefusal('refused', 'timeout', [], `query exceeded the ${limit} ms statement timeout`)); }, limit); });
   const run = async (): Promise<ExecResult> => {
     const warnings: string[] = []; const fetched: Record<string, number> = {}; const pending = new Map<string, Row[]>(); let rows: Row[] = []; let joined = 0;
+    // "is none of" / "has no value": applied to the joined rows, so that the join's own report of unmatched rows stays about the data
+    const later: Array<{ col: string; op: 'neq' | 'empty'; values: unknown[] }> = []; const blank = (v: unknown): boolean => v === null || v === undefined || v === '';
     for (const s of plan.steps) {
       if (s.kind === 'fetch') {
         const raw = await source.fetch(s.table, { columns: s.columns, where: s.where, limit: s.limit, signal: ctl.signal });
         if (raw.length > maxRows(ont)) throw new PlanRefusal('refused', 'row_cap', [s.table], `${s.table} returned more than the ${maxRows(ont)}-row cap; add filters`);
-        fetched[s.table] = raw.length; const pre = raw.map((r) => { const o: Row = {}; for (const c of s.columns) o[`${s.entity}.${c}`] = r[c]; return o; });
+        fetched[s.table] = raw.length; for (const l of s.local ?? []) later.push({ ...l, col: `${s.entity}.${l.col}` });
+        const pre = raw.map((r) => { const o: Row = {}; for (const c of s.columns) o[`${s.entity}.${c}`] = r[c]; return o; });
         if (s.entity === plan.base) rows = pre; else pending.set(s.entity, pre);
       } else if (s.kind === 'join') {
         const r = join(rows, pending.get(s.to) ?? [], s, linker); rows = r.rows; joined = rows.length;
         if (r.unmatched && s.reportUnmatched) warnings.push(`${r.unmatched} ${s.from} row(s) had no matching ${s.to} row (join dropped them) - check the ${s.to} data for gaps`);
         else if (r.unmatched && s.asof) warnings.push(`${r.unmatched} ${s.from} row(s) had no ${s.to} row effective on or before their date`);
       } else {
+        if (later.length) { rows = rows.filter((r) => later.every((l) => (l.op === 'empty' ? blank(r[l.col]) : blank(r[l.col]) || !l.values.some((v) => String(v) === String(r[l.col]))))); if (joined) joined = rows.length; }
         const a = aggregate(rows, s, linker, ont); if (a.nullSkipped) warnings.push(`${a.nullSkipped} row(s) had a missing/non-numeric value in the metric expression and were skipped`);
-        return { groups: a.groups, warnings, fetched, rowsJoined: joined || rows.length };
+        return { groups: a.groups, warnings, fetched, rowsJoined: later.length ? rows.length : joined || rows.length };
       }
     }
     throw new Error('plan has no aggregate step');
