@@ -4,7 +4,7 @@
  * The words of a question, as the resolver reads them: tokens, identifier-like codes, negation words, the words that may stand for a value,
  * the cue phrases that say which dimension a value belongs to, and yes/no (flag) dimensions. Deterministic, no model, no data access.
  */
-import type { Dimension, Ontology } from './types.js';
+import type { Dimension, Ontology, SemanticFilter } from './types.js';
 import { FILLER, STOP, contentTokens, stem, tokenize } from './util.js';
 
 export interface Tok { t: string; start: number; end: number; }
@@ -71,6 +71,24 @@ export function cuePhrases(ont: Ontology, linked: (dim: string) => boolean): Arr
 }
 /** the words that can name a grouping: the dimension's words, and for a yes/no name also what it says ("by pdf copy") */
 export function groupWords(ont: Ontology, id: string): string[] { return [...new Set([...dimWords(ont, id), ...(hasFlagName(ont.dimensions[id]!) ? dimWords(ont, id).map((w) => w.replace(/^(is|has|was) /, '').replace(/ flag$/, '').trim()).filter(Boolean) : [])])]; }
+/**
+ * 0.2.7: "<noun> that are not <definition>" = the rows of the count the question's noun names (`baseId`, from the plan: `nounCount`) but those of the
+ * definition `id`. `extra` = how many conditions of the definition the base does not carry; with exactly one, `filter` is that condition negated (a row with
+ * no value is counted). Undefined: the two cannot be compared (another table or counted expression, a join the base lacks, or a condition with no "not").
+ */
+export function complementOf(ont: Ontology, baseId: string, id: string): { extra: number; filter?: SemanticFilter } | undefined {
+  const b = ont.metrics[baseId]; const m = ont.metrics[id];
+  const key = (x: unknown): string => JSON.stringify(x);
+  if (!b || !m || b.agg !== 'count' || m.agg !== 'count' || b.base !== m.base || key(b.expr) !== key(m.expr)) return undefined;
+  const joins = b.joins ?? []; if (!(m.joins ?? []).every((j) => joins.includes(j))) return undefined;
+  const mine = (b.where ?? []).map(key); const extra = (m.where ?? []).filter((w) => !mine.includes(key(w)));
+  if (extra.length !== 1) return { extra: extra.length };
+  const w = extra[0]!; const d = ont.dimensions[w.dimension];
+  if ((w.op !== 'eq' && w.op !== 'in') || w.value === null || w.value === undefined || !d || d.type === 'date') return undefined;
+  // (a condition on another table needs the base's own join to it, one row for each of the base's: else it is a join the base lacks)
+  if (d.entity !== m.base && !joins.some((j) => { const x = ont.joins?.[j]; return x?.to === d.entity && x.cardinality !== 'one_to_many'; })) return undefined;
+  return { extra: 1, filter: { dimension: w.dimension, op: 'neq', value: w.value as SemanticFilter['value'] } };
+}
 /** what a person calls a dimension in a message: its first synonym, else its column name */
 export const dimLabel = (ont: Ontology, id: string): string => (ont.dimensions[id]!.synonyms?.[0] ?? humanize(ont.dimensions[id]!.column)).toLowerCase();
 

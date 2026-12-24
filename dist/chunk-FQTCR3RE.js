@@ -500,6 +500,25 @@ function cuePhrases(ont, linked) {
 function groupWords(ont, id) {
   return [.../* @__PURE__ */ new Set([...dimWords(ont, id), ...hasFlagName(ont.dimensions[id]) ? dimWords(ont, id).map((w) => w.replace(/^(is|has|was) /, "").replace(/ flag$/, "").trim()).filter(Boolean) : []])];
 }
+function complementOf(ont, baseId, id) {
+  const b = ont.metrics[baseId];
+  const m = ont.metrics[id];
+  const key = (x) => JSON.stringify(x);
+  if (!b || !m || b.agg !== "count" || m.agg !== "count" || b.base !== m.base || key(b.expr) !== key(m.expr)) return void 0;
+  const joins = b.joins ?? [];
+  if (!(m.joins ?? []).every((j) => joins.includes(j))) return void 0;
+  const mine = (b.where ?? []).map(key);
+  const extra = (m.where ?? []).filter((w2) => !mine.includes(key(w2)));
+  if (extra.length !== 1) return { extra: extra.length };
+  const w = extra[0];
+  const d = ont.dimensions[w.dimension];
+  if (w.op !== "eq" && w.op !== "in" || w.value === null || w.value === void 0 || !d || d.type === "date") return void 0;
+  if (d.entity !== m.base && !joins.some((j) => {
+    const x = ont.joins?.[j];
+    return x?.to === d.entity && x.cardinality !== "one_to_many";
+  })) return void 0;
+  return { extra: 1, filter: { dimension: w.dimension, op: "neq", value: w.value } };
+}
 var dimLabel = (ont, id) => (ont.dimensions[id].synonyms?.[0] ?? humanize(ont.dimensions[id].column)).toLowerCase();
 var hasFlagName = (d) => /^(is|has|was|can|needs?|should)_|_flag$/i.test(d.column) || (d.synonyms ?? []).some((x) => / flag$/i.test(x));
 var isFlagNamed = (d) => d.type === "number" && hasFlagName(d);
@@ -747,6 +766,7 @@ function joinPath(ont, metricId, extra = []) {
   }
   return { joins: order, unreachable };
 }
+var ownJoins = (ont, metricId) => joinPath(ont, metricId, (ont.metrics[metricId].where ?? []).map((w) => ont.dimensions[w.dimension].entity)).joins;
 function reachableEntities(ont, metricId, o = {}) {
   const m = ont.metrics[metricId];
   const out = /* @__PURE__ */ new Set([m.base]);
@@ -1307,7 +1327,7 @@ function howMuch(ont, countId, q, choices) {
   };
   const pick = choices["how much"] ?? choices["metric"];
   const options = qty.map(([id]) => ({ dim: id, metric: sumOf(id) })).filter((x) => !!x.metric);
-  if (pick && (pick === countId || options.some((o) => o.metric === pick))) {
+  if (pick && (pick === countId || options.some((o) => o.metric === pick) || !qty.length && ont.metrics[pick]?.agg === "sum" && ont.metrics[pick].base === base)) {
     if (pick !== countId) out.metric = pick;
   } else if (qty.length === 1 && options.length === 1) out.metric = options[0].metric;
   else if (qty.length === 1) out.unanswerable = `a metric that sums ${base}.${ont.dimensions[qty[0][0]].column} (the one quantity column of ${base}); add a sum metric to the definitions, or ask "how many" for a row count`;
@@ -1337,6 +1357,28 @@ function whereOf(ont, base, q, choices) {
 }
 var SUBJECT_END = /* @__PURE__ */ new Set(["with", "without", "in", "on", "at", "of", "from", "by", "per", "for", "that", "which", "where", "who", "whose", "handled", "have", "has", "had", "having", "are", "is", "was", "were", "not", "no", "excluding", "except", "missing", "and", "or", "since", "before", "after", "during", "within", "under", "over", "than", "to"]);
 var BY = "grouped by|group by|split by|broken down by|broken out by|for each|for every|by each|by which|by what|by|per|each|every";
+function nounCount(text, start, end, entity, ont, linker, opts) {
+  const toks = tokOffsets(text);
+  const stems = toks.map((t) => stem(t.t));
+  const e = ont.entities[entity];
+  const phrases = [humanize(entity), ...e.synonyms ?? []].map((x) => tokenize(x.toLowerCase()).map(stem)).filter((p) => p.length);
+  const nouns = phrases.flatMap((p) => stems.flatMap((_, i) => p.every((w, k) => stems[i + k] === w) ? [{ a: toks[i].start, b: toks[i + p.length - 1].end }] : []));
+  const outside = nouns.some((n) => n.b <= start || n.a >= end);
+  const inside2 = nouns.filter((n) => n.a >= start && n.b <= end).sort((x, y) => y.b - x.b || x.a - y.a)[0];
+  const noun = inside2 ? text.slice(inside2.a, inside2.b) : e.synonyms?.find((x) => x.endsWith("s")) ?? humanize(entity);
+  const read = (q) => {
+    const r = resolve(q, ont, linker, opts);
+    const more = { ...r.need ? { need: r.need } : {}, ...r.probe ? { probe: r.probe } : {} };
+    if (r.query?.exists) return more;
+    const metric = r.query?.metric ?? r.definitions.find((d) => d.kind === "metric")?.id;
+    if (metric) return { metric, ...more };
+    return r.reason === "ambiguous_metric" && r.clarifications[0] ? { clarification: r.clarifications[0], ...more } : more;
+  };
+  const around = (kept) => `${text.slice(0, start)} ${kept} ${text.slice(end)}`;
+  let got = read(around(""));
+  for (const q of outside ? [] : [around(noun), `how many ${noun}`]) if (!got.metric && !got.clarification) got = read(q);
+  return got;
+}
 function resolve(question, ont, linker, opts) {
   const out = { status: "resolved", clarifications: [], missing: [], interpretation: [], definitions: [], ignored: [] };
   const ref = checkRefusal(question, ont);
@@ -1579,7 +1621,8 @@ function resolve(question, ont, linker, opts) {
         }
         if (!joined2) break;
         k = j;
-        while (!chosenItem(k) && ["a", "an", "the", "any", ...excluding ? ["both", "either", "then"] : ["also"]].includes(allToks[k]?.t ?? "")) k++;
+        const inToo = !excluding && ["or", "nor"].includes(allToks[j - 1].t) && !isStored("in");
+        while (!chosenItem(k) && ["a", "an", "the", "any", ...inToo ? ["in"] : [], ...excluding ? ["both", "either", "then"] : ["also"]].includes(allToks[k]?.t ?? "")) k++;
         item = itemAt(k);
         if (!item && excluding) {
           const w = unwrap(k);
@@ -1952,6 +1995,29 @@ function resolve(question, ont, linker, opts) {
     const whole = tiedAll.filter((c) => exact.some((f) => f.id === c.id && c.idx.every((i) => inPhrase(f, toks0[i]))));
     if (whole.length === 1 && tiedAll.every((c) => exact.some((f) => f.id === whole[0].id && c.idx.every((i) => inPhrase(f, toks0[i]))))) tiedAll = whole;
   }
+  const baseFor = (a, b, entity) => {
+    const got = nounCount(s, a, b, entity, ont, linker, opts);
+    if (got.need) out.need = [.../* @__PURE__ */ new Set([...out.need ?? [], ...got.need])];
+    if (got.probe) out.probe = [.../* @__PURE__ */ new Set([...out.probe ?? [], ...got.probe])];
+    return got;
+  };
+  const askNoun = (c) => ({ ...out, status: "ambiguous", reason: "ambiguous_metric", clarifications: [c] });
+  if (!tiedAll.length && pinned.size) for (const [id, m] of Object.entries(ont.metrics)) {
+    if (tiedAll.length || m.agg !== "count" || !m.where?.length) continue;
+    let span;
+    for (const x of m.synonyms) {
+      const want = tokenize(x.toLowerCase()).map(stem);
+      const i = allToks.findIndex((_, i2) => i2 > 0 && NEGATORS.has(allToks[i2 - 1].t) && want.length > 0 && want.every((w, k) => !!allToks[i2 + k] && pinned.has(allToks[i2 + k].start) && stem(allToks[i2 + k].t) === w));
+      if (i > 0) {
+        span = [allToks[i - 1].start, allToks[i + want.length - 1].end];
+        break;
+      }
+    }
+    if (!span) continue;
+    const base = baseFor(span[0], span[1], m.base);
+    if (base.clarification) return askNoun(base.clarification);
+    if (base.metric && complementOf(ont, base.metric, id)?.filter) tiedAll = [stand(base.metric)];
+  }
   const unmatched = [.../* @__PURE__ */ new Set([...toks0.map((t) => t.t).filter((t) => !STOP.has(t) && !/^\d/.test(t)), ...codes.map((c) => c.text)])];
   if (!tiedAll.length) return { ...out, ignored: unmatched.filter((t) => !FILLER.has(t)), status: "unanswerable", reason: "no_metric", missing: [`a metric definition for ${unmatched.length ? unmatched.map((w) => `"${w}"`).join(" ") : "this question"}`], interpretation: [`Known metrics: ${Object.entries(ont.metrics).map(([id, m]) => `${id} (${m.synonyms[0]})`).join("; ")}`] };
   const mention = [...new Set(tiedAll.flatMap((c) => c.idx))].sort((a, b) => a - b).map((i) => toks0[i].t).join(" ");
@@ -1986,7 +2052,44 @@ function resolve(question, ont, linker, opts) {
   for (const i of chosen.idx) consume(toks0[i].start, toks0[i].end);
   for (const [a, b] of negs0) if (a !== b && chosen.idx.includes(b)) consume(toks0[a].start, toks0[a].end);
   if (exists) consume(subject.start, subject.end);
-  const metricToks = chosen.idx.map((i) => toks0[i]);
+  let metricToks = chosen.idx.map((i) => toks0[i]);
+  let complemented;
+  let noRest;
+  {
+    const idx = [...chosen.idx].sort((a, b) => a - b);
+    const lo = idx[0];
+    const hi = idx[idx.length - 1];
+    if (metric.agg === "count" && metric.where?.length && !exists && !whereGroup && !howMuchAsked && lo !== void 0 && hi !== void 0 && hi - lo === idx.length - 1 && (!subject || subject.entity === metric.base) && !allToks.some((t) => t.t === "and" || t.t === "or" || t.t === "nor") && !s.includes(",")) {
+      const said = idx.map((i) => stem(toks0[i].t)).join(" ");
+      const exactly = [...metric.synonyms, ...metric.label ? [metric.label] : []].some((x) => tokenize(x.toLowerCase()).map(stem).join(" ") === said);
+      const column = idx.some((i) => namedBy(toks0[i].t).length > 0);
+      let k = lo - 1;
+      while (k >= 0 && ["a", "an", "the", "any"].includes(toks0[k].t)) k--;
+      const neg = [...negs0].find(([, b]) => b === k);
+      const word2 = neg ? toks0[neg[0]].t : "";
+      if (exactly && !column && neg && negs0.size === 1 && (["not", "no", "without", "except", "excluding", "other"].includes(word2) || toks0[neg[1]].t === "t")) {
+        const start = toks0[neg[0]].start;
+        const end = toks0[hi].end;
+        const phrase = s.slice(start, end);
+        const got = baseFor(start, end, metric.base);
+        if (got.clarification) return askNoun(got.clarification);
+        const c = got.metric ? complementOf(ont, got.metric, metricId) : void 0;
+        const name = (id) => ont.metrics[id].label ?? humanize(id);
+        if (c?.filter && (!time || ont.metrics[got.metric].time === metric.time)) {
+          complemented = { id: metricId, filter: c.filter, start, end };
+          const was = metricId;
+          metricId = got.metric;
+          metric = ont.metrics[metricId];
+          metricToks = [];
+          consume(start, end);
+          for (const t of allToks) if (t.start >= start && t.end <= end) words2.content.delete(t.start);
+          const values = (Array.isArray(c.filter.value) ? c.filter.value : [c.filter.value]).join(", ");
+          out.interpretation.push(`"${phrase}" -> the rows of "${name(metricId)}" but those of "${name(was)}": ${c.filter.dimension} is not ${values} (rows with no value are counted)`);
+        } else if (c?.extra === 0) noRest = { start, end, message: got.metric === metricId ? `"${phrase}" leaves nothing to count: "${name(metricId)}" is the very count the question asks about` : `"${phrase}" leaves nothing to count: every row of "${name(got.metric)}" already meets "${name(metricId)}"` };
+        else if (c && c.extra > 1) noRest = { start, end, message: `the negation "${toks0[neg[0]].t}" is not supported before "${name(metricId)}": that definition has ${c.extra} conditions of its own beyond "${name(got.metric)}", and "not" is applied to one condition only` };
+      }
+    }
+  }
   let phraseAtom;
   if (allToks.some((t) => t.t === "or" && free(t.start, t.end)) && metric.where?.length && isCount(metricId)) {
     const same2 = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -2001,6 +2104,7 @@ function resolve(question, ont, linker, opts) {
     }
   }
   out.definitions.push({ id: metricId, kind: "metric", definition: metricText(ont, metricId) });
+  if (complemented) out.definitions.push({ id: complemented.id, kind: "metric", definition: `not (${metricText(ont, complemented.id)})` });
   const held = exact.filter((f) => f.id === metricId && metricToks.some((t) => inPhrase(f, t)));
   const heldAt = /* @__PURE__ */ new Set();
   for (const f of held) {
@@ -2039,6 +2143,7 @@ function resolve(question, ont, linker, opts) {
     lose(a, b);
   };
   let whereSpan;
+  if (noRest) problem("negation", noRest.message, noRest.start, noRest.end);
   if (whereGroup) {
     groupBy.push(whereGroup);
     const wi = s.search(/(?<![a-z0-9])where(?![a-z0-9])/);
@@ -2125,6 +2230,7 @@ function resolve(question, ont, linker, opts) {
     problem("operator", `"${c.word} ${c.a}" names no measurement to compare with (a count condition is not supported)`, c.start, c.end);
   }
   const consAtoms = [];
+  if (complemented) consAtoms.push({ start: complemented.start, end: complemented.end, filters: [complemented.filter] });
   for (const c of cons) if (c.dimWord) c.dims = moreTrusted(prefer(numDims.filter((id) => wordsOf.get(id).includes(c.dimWord)), (x) => x), "dimension", (x) => x, c.dimWord);
   const unreachableWord = (w) => numDimsAll.find((id) => !numDims.includes(id) && wordsOf.get(id).includes(w));
   for (const [i, c] of cons.entries()) {
@@ -2245,6 +2351,20 @@ function resolve(question, ont, linker, opts) {
     const as = hit(text);
     const last = text.split(" ").pop();
     return as.length || stem(last) === last ? as : hit(text.slice(0, -1));
+  };
+  const chosenValue = (dims, text) => {
+    const id = choices[text];
+    const at = id?.indexOf("=") ?? -1;
+    if (!id || at < 0 || id.startsWith("not:")) return void 0;
+    const d = id.slice(0, at);
+    const label = id.slice(at + 1);
+    if (!dims.includes(d)) return void 0;
+    const last = text.split(" ").pop();
+    for (const t of [text, ...stem(last) === last ? [] : [text.slice(0, -1)], `${text}s`]) {
+      const cl = linker.lookup(d, t).find((x) => x.label === label && asWritten(x, t));
+      if (cl) return { d, cl };
+    }
+    return void 0;
   };
   const partialHits = (dims, text) => dims.flatMap((d) => linker.lookupPartial(d, text).map((cl) => ({ d, cl })));
   const codeHits = (dims, text) => dims.flatMap((d) => linker.lookupCode(d, text).map((cl) => ({ d, cl })));
@@ -2602,7 +2722,8 @@ function resolve(question, ont, linker, opts) {
       if (win.some((w) => w.t === "other" && allToks[allToks.findIndex((x) => x.start === w.start) + 1]?.t === "than")) continue;
       if (win.some((w, k) => k > 0 && /\S/.test(s.slice(win[k - 1].end, w.start).replace(/[\s\-/,]/g, "")))) continue;
       const text = win.map((w) => w.t).join(" ");
-      const hits = byTrust(prefer(exactHits(valueDims2, text), (h) => h.d), text);
+      const said = chosenValue(valueDims2, text);
+      const hits = said ? [said] : byTrust(prefer(exactHits(valueDims2, text), (h) => h.d), text);
       if (hits.length) {
         for (let k = i; k < i + n; k++) taken[k] = true;
         consume(win[0].start, win[n - 1].end);
@@ -2781,6 +2902,17 @@ function resolve(question, ont, linker, opts) {
       if (r === "done") consume(start, end);
       else unread(r === "no" ? "this wording is not supported" : r.why, start, end);
     }
+    const goesOn = (m, from) => {
+      for (let end = m.end; ; ) {
+        const nx = mentions.find((x) => !x.negated && !required(x.start) && x.dim === m.dim && x.start >= end && /^\s*(?:,\s*)?(?:(?:or|nor)\s+(?:in\s+)?(?:(?:the|a|an)\s+)?|(?:and\s+|,\s*)(?:the\s+)?)$/.test(s.slice(end, x.start)) && x.cueStart === void 0);
+        if (!nx) break;
+        nx.negated = true;
+        nx.from = from;
+        consume(end, nx.start);
+        end = nx.end;
+      }
+    };
+    for (const m of mentions) if (m.negated && m.from !== void 0 && pinned.has(m.start)) goesOn(m, m.from);
     const toks = tokOffsets(view());
     const negs = negationsIn(s, toks);
     for (const [a, b] of negs) {
@@ -2817,14 +2949,7 @@ function resolve(question, ont, linker, opts) {
           m.negated = true;
           m.from = first.start;
           handled = true;
-          for (let end = m.end; ; ) {
-            const nx = mentions.find((x) => !x.negated && !required(x.start) && x.dim === m.dim && x.start >= end && /^\s*(?:,\s*)?(?:(?:or|and|nor)\s+|,\s*)(?:the\s+)?$/.test(s.slice(end, x.start)) && x.cueStart === void 0);
-            if (!nx) break;
-            nx.negated = true;
-            nx.from = first.start;
-            consume(end, nx.start);
-            end = nx.end;
-          }
+          goesOn(m, first.start);
           break;
         }
         if (t.t === "have" || t.t === "has") had = true;
@@ -2932,7 +3057,7 @@ function resolve(question, ont, linker, opts) {
         if (at >= 0) out.interpretation.splice(at, 1);
       }
       m.def.definition = `${m.dim} NOT IN [${m.labels.slice(0, 8).join(", ")}]`;
-      out.interpretation.push(`"not ${m.text}" -> ${m.dim} is none of [${m.labels.join(", ")}] (rows with no value are counted${dimOf(m.dim).entity !== metric.base ? `, and rows with no ${dimOf(m.dim).entity}` : ""})`);
+      out.interpretation.push(`"not ${m.text}" -> ${m.dim} is none of [${m.labels.join(", ")}] (rows with no value are counted${dimOf(m.dim).entity !== metric.base && !ownJoins(ont, metricId).some((j) => ont.joins[j].to === dimOf(m.dim).entity) ? `, and rows with no ${dimOf(m.dim).entity}` : ""})`);
     }
   }
   if (need.size) out.need = [...need];
@@ -2971,7 +3096,7 @@ function resolve(question, ont, linker, opts) {
     for (const g of lists) {
       const members = g.map((i) => atoms[i]);
       if (members.every((x) => x.mention && !x.negated && x.dim === members[0].dim)) continue;
-      const why = lists.length > 1 || g.length !== atoms.length ? '"or" beside another condition can be read two ways; ask one of them at a time' : time ? '"or" together with a period can be read two ways' : members.some((x) => x.filters.length !== 1) ? '"or" with a "between" is not supported' : members.every((x) => x.negated) || members.some((x, i) => x.negated && members.slice(i + 1).some((y) => !y.negated && y.dim === x.dim)) ? 'a negated list joined by "or" can be read two ways (say "not A or B" for neither)' : members.some((x, i) => i > 0 && /(?<![a-z0-9])and(?![a-z0-9])/.test(s.slice(members[i - 1].end, x.start))) ? '"or" mixed with "and" can be read two ways' : "";
+      const why = lists.length > 1 || g.length !== atoms.length ? '"or" beside another condition can be read two ways; ask one of them at a time' : time ? '"or" together with a period can be read two ways' : members.some((x) => x.filters.length !== 1) ? '"or" with a "between" is not supported' : members.every((x) => x.negated) || members.some((x, i) => x.negated && members.slice(i + 1).some((y) => !y.negated && y.dim === x.dim)) ? 'a negated list joined by "or" can be read two ways (say "not A and not B" for neither)' : members.some((x, i) => i > 0 && /(?<![a-z0-9])and(?![a-z0-9])/.test(s.slice(members[i - 1].end, x.start))) ? '"or" mixed with "and" can be read two ways' : "";
       if (why) {
         problem("or", why, members[0].end, members[members.length - 1].start);
         loose.push({ start: members[0].end, word: "or" });
@@ -3065,7 +3190,7 @@ function resolve(question, ont, linker, opts) {
       const w = op.word;
       const prev = allToks[allToks.findIndex((t) => t.start === op.start) - 1]?.t;
       const next = allToks[allToks.findIndex((t) => t.end === op.end) + 1];
-      const ok = op.tokens.some((t) => words2.content.has(t.start)) ? false : w === "total" || w === "sum" ? metric.agg === "sum" || metric.agg === "count" || metric.agg === "count_distinct" : w === "average" || w === "mean" ? metric.agg === "avg" : w === "only" || w === "just" ? !exists && prev !== "not" && !!next && !/^\d/.test(next.t) && startsCondition(op.end) : w === "within" ? !!next && startsCondition(op.end) : op.tokens.every((t) => syn.has(t.t)) && near(op.start);
+      const ok = op.tokens.some((t) => words2.content.has(t.start)) ? false : w === "total" || w === "sum" ? metric.agg === "sum" || metric.agg === "count" || metric.agg === "count_distinct" : w === "average" || w === "mean" ? metric.agg === "avg" : w === "only" || w === "just" ? !exists && prev !== "not" && (!!next && !/^\d/.test(next.t) && startsCondition(op.end) || !next && atoms.length + (time ? 1 : 0) > 0 && !allToks.some((t) => NEGATORS.has(t.t))) : w === "within" ? !!next && startsCondition(op.end) : op.tokens.every((t) => syn.has(t.t)) && near(op.start);
       if (ok) {
         for (const t of op.tokens) consume(t.start, t.end);
         continue;
@@ -3189,6 +3314,11 @@ function claimsOf(question, ont, linker, at = {}) {
       if (ont.dimensions[d].type === "number" && /^[\d. ]+$/.test(t)) continue;
       let hits = linker.lookup(d, t);
       if (!hits.length && stem(last) !== last) hits = linker.lookup(d, t.slice(0, -1));
+      if (!hits.length) {
+        let k = a - 1;
+        while (k >= 0 && ["a", "an", "the", "any"].includes(toks[k].t)) k--;
+        if (NEGATORS.has(toks[k]?.t ?? "") && dims.some((o) => o !== d && linker.lookup(o, t).length > 0)) hits = linker.lookup(d, `${t}s`);
+      }
       for (const cl of hits) {
         const spellings = [cl.label, ...cl.raws];
         let optional = false;
@@ -3304,8 +3434,9 @@ function negatedLists(lower, toks, claims, picked, every) {
         j++;
       }
       if (!joined) break;
+      const inToo = !excluding && ["or", "nor"].includes(word2(j - 1)) && !code(j) && !claims.some((c) => c.kind === "value" && c.from === j && c.to === j + 1);
       k = j;
-      while (!chosenItem(k) && ["a", "an", "the", "any", ...excluding ? ["both", "either", "then"] : ["also"]].includes(word2(k))) k++;
+      while (!chosenItem(k) && ["a", "an", "the", "any", ...inToo ? ["in"] : [], ...excluding ? ["both", "either", "then"] : ["also"]].includes(word2(k))) k++;
       item = itemAt(k);
       if (!item || item.cued && !excluding || k + 1 < item.to && ["by", "to", "for", "with"].includes(word2(k + 1))) break;
       items.push({ from: k, to: item.to });
@@ -3384,7 +3515,19 @@ function account(input) {
   const choices = input.choices ?? {};
   const { toks, lower } = words(question);
   const all = claimsOf(question, ont, linker, { ...input.now ? { now: input.now } : {}, ...input.zone ? { zone: input.zone } : {} });
-  const phrases = definitionReadings(lower, toks, all, ont, choices).filter((f) => f.id === sq.metric || f.id === sq.exists?.metric);
+  const excludedDefinitions = all.filter((d) => {
+    if (d.kind !== "definition" || sq.exists || ont.metrics[d.id].agg !== "count" || !ont.metrics[d.id].where?.length) return false;
+    let k = d.from - 1;
+    while (k >= 0 && ["a", "an", "the", "any"].includes(toks[k].t)) k--;
+    const negator = all.find((g) => g.kind === "negator" && g.to === k + 1);
+    if (!negator) return false;
+    const base = nounCount(lower, toks[negator.from].start, toks[d.to - 1].end, ont.metrics[d.id].base, ont, linker, { now: input.now ?? /* @__PURE__ */ new Date(), ...input.zone ? { zone: input.zone } : {}, ...input.defaultTrust ? { defaultTrust: input.defaultTrust } : {}, choices }).metric;
+    const c = base === sq.metric ? complementOf(ont, base, d.id)?.filter : void 0;
+    if (!c) return false;
+    return flat(sq.filters).some((f) => f.op === "neq" && f.dimension === c.dimension && JSON.stringify(arr(f.value)) === JSON.stringify(arr(c.value)));
+  });
+  const byName = (d) => d.to - d.from > 1 || Object.values(choices).includes(d.id);
+  const phrases = [...definitionReadings(lower, toks, all, ont, choices).filter((f) => f.id === sq.metric || f.id === sq.exists?.metric), ...excludedDefinitions.filter(byName)];
   const claims = all.filter((c) => !((c.kind === "value" || c.kind === "negator" || c.kind === "operator") && phrases.some((f) => covers(f, c))));
   const values = claims.filter((c) => c.kind === "value");
   const names = claims.filter((c) => c.kind === "name");
@@ -3404,8 +3547,9 @@ function account(input) {
   const couldBeFlag = (d) => dimOf(d).type !== "date" && (!linker.columnKind(d) || flagColumn(d));
   const tied = (a, b) => Object.values(ont.joins ?? {}).some((j) => j.on.some((o) => j.from === dimOf(a).entity && j.to === dimOf(b).entity && o.left === dimOf(a).column && o.right === dimOf(b).column || j.from === dimOf(b).entity && j.to === dimOf(a).entity && o.left === dimOf(b).column && o.right === dimOf(a).column));
   const negationBefore = (a) => {
+    const between2 = ["been", "being", "be", "yet", "even", "ever", ...NEGATORS.has(toks[a]?.t ?? "") ? [] : ["a", "an", "the", "any", "in", "from", "at", "on", "of", "for", "with"]];
     let k = a - 1;
-    while (k >= 0 && ["been", "being", "be", "yet", "even", "ever"].includes(toks[k].t)) k--;
+    while (k >= 0 && between2.includes(toks[k].t)) k--;
     return claims.some((c) => c.kind === "negator" && c.to === k + 1);
   };
   const cuesAt = (a, b) => {
@@ -3456,7 +3600,7 @@ function account(input) {
     if (ont.metrics[id]) {
       const at_2 = toks.flatMap((t, i) => k.includes(t.t) ? [{ from: i, to: i + 1 }] : []);
       if (!at_2.length) continue;
-      if (!metrics.includes(id)) return mismatch(`the chosen definition ${id} is not the one the query counts`, at_2);
+      if (!metrics.includes(id) && !excludedDefinitions.some((d) => d.id === id)) return mismatch(`the chosen definition ${id} is not the one the query counts`, at_2);
       settled.push(...at_2);
       continue;
     }
@@ -3477,9 +3621,10 @@ function account(input) {
     }
     const m2 = /^(not:)?([^=]+)=(.*)$/.exec(id);
     if (!m2 || !ont.dimensions[m2[2]]) continue;
+    const goesOn = lists.some((l) => scopeOf(l) === "own" && l.items.some((x, n) => n > 0 && x.from === span.from && l.items.slice(0, n).every((y) => values.some((v) => v.dim === m2[2] && v.from === y.from && v.to === y.to))));
     const dim = m2[2];
     const label = m2[3];
-    const negated = !!m2[1] || negationBefore(span.from) || inExcluded(span.from) || (excludingWord(toks)?.to ?? Infinity) <= span.from;
+    const negated = !!m2[1] || goesOn || negationBefore(span.from) || inExcluded(span.from) || (excludingWord(toks)?.to ?? Infinity) <= span.from;
     const flag = (label === "yes" || label === "no") && couldBeFlag(dim) && !values.some((v) => v.dim === dim && v.from === span.from && v.to === span.to);
     const want = flag ? label === "yes" !== negated : void 0;
     const has = conditions.some((f) => {
@@ -3498,7 +3643,7 @@ function account(input) {
   for (const f of conditions) {
     const negated = f.op === "neq" || f.op === "empty" || f.op === "unlinked";
     const need = { filter: f, negated, per: [] };
-    const asDefinition = defs.filter((d2) => (ont.metrics[d2.id].where ?? []).some((w) => w.dimension === f.dimension && JSON.stringify(arr(w.value)) === JSON.stringify(arr(f.value))));
+    const asDefinition = defs.filter((d2) => (ont.metrics[d2.id].where ?? []).some((w) => w.dimension === f.dimension && JSON.stringify(arr(w.value)) === JSON.stringify(arr(f.value)) && (f.op !== "neq" || w.op === "neq" || excludedDefinitions.includes(d2))));
     if (f.op === "linked" || f.op === "unlinked") {
       const to = ont.joins[f.join].to;
       need.per.push({ value: to, spans: nouns.filter((n) => n.id === to) });
@@ -3601,8 +3746,8 @@ function account(input) {
   const groupSpans = [];
   for (const g of groups) {
     const gw = groupWords(ont, g).map((w) => tokenize(w).map(stem));
-    const byName = /(^|_)(name|title|label)$/i.test(dimOf(g).column) || dimOf(g).column === dimOf(g).entity;
-    const found = [...names.filter((n) => n.dim === g), ...byName ? nouns.filter((n) => n.id === dimOf(g).entity) : []];
+    const byName2 = /(^|_)(name|title|label)$/i.test(dimOf(g).column) || dimOf(g).column === dimOf(g).entity;
+    const found = [...names.filter((n) => n.dim === g), ...byName2 ? nouns.filter((n) => n.id === dimOf(g).entity) : []];
     for (const w of gw) for (let i = 0; i + w.length <= toks.length; i++) if (w.every((x, k) => stem(toks[i + k].t) === x)) found.push({ kind: "name", from: i, to: i + w.length, text: spanText(i, i + w.length), dim: g });
     const where = toks.findIndex((t) => t.t === "where");
     if (where >= 0) found.push({ kind: "name", from: where, to: where + 1, text: "where", dim: g });
@@ -3783,8 +3928,11 @@ function account(input) {
     for (let k = 1; k < members.length; k++) {
       const first = members[0];
       const later = members[k];
-      if (!first.negated || later.negated || toks[later.span.from - 1]?.t !== "or" || !claims.some((c) => c.kind === "negator" && c.to <= first.span.from)) continue;
-      return unknown({ from: first.span.from, to: later.span.to }, "after a negation can be read two ways (the negation may reach both or only the first)");
+      let or = later.span.from - 1;
+      while (["a", "an", "the", "any", "in"].includes(toks[or]?.t ?? "")) or--;
+      if (!first.negated || later.negated || toks[or]?.t !== "or" || !claims.some((c) => c.kind === "negator" && c.to <= first.span.from)) continue;
+      const [a, b] = [orig(first.span.from, first.span.to), orig(later.span.from, later.span.to)];
+      return { ok: false, kind: "unknown_value", words: [orig(first.span.from, later.span.to)], message: `"${orig(first.span.from, later.span.to)}" after a negation can be read two ways (the negation may reach both or only the first). Say "not ${a} and not ${b}" to leave out both` };
     }
   }
   const negators = claims.filter((c) => c.kind === "negator");
@@ -4064,7 +4212,7 @@ async function compile(ont, sq, source, linker, keep = [], zone = "UTC") {
   const groupBy = sq.groupBy ?? [];
   const metricWhere = m.where ?? [];
   const timeDim = sq.time?.dimension && m.timeCandidates?.includes(sq.time.dimension) ? sq.time.dimension : m.time;
-  const extra = /* @__PURE__ */ new Set([...[...filterDims, ...groupBy, ...metricWhere.map((w) => w.dimension), ...sq.time && timeDim ? [timeDim] : []].map((d) => dim(d).entity), ...linked.map((j) => all[j].to)]);
+  const extra = /* @__PURE__ */ new Set([...[...metricWhere.map((w) => w.dimension), ...filterDims, ...groupBy, ...sq.time && timeDim ? [timeDim] : []].map((d) => dim(d).entity), ...linked.map((j) => all[j].to)]);
   const { joins, unreachable } = joinPath(ont, sq.metric, extra);
   if (unreachable.length) throw new PlanRefusal("refused", "unreachable_entity", unreachable, `no join path from ${m.base} to ${unreachable.join(", ")}`);
   for (const j of linked) if (!joins.includes(j)) joins.push(j);
@@ -4083,20 +4231,18 @@ async function compile(ont, sq, source, linker, keep = [], zone = "UTC") {
   absent.delete(m.base);
   optional.delete(m.base);
   const outer = /* @__PURE__ */ new Set();
-  const loosen = (want, declaredToo) => {
-    for (let grew = true; grew; ) {
-      grew = false;
-      for (const jn of joins) {
-        const j = all[jn];
-        if (!outer.has(jn) && (declaredToo || !m.joins?.includes(jn)) && (want.has(j.to) || joins.some((o) => outer.has(o) && all[o].from === j.to))) {
-          outer.add(jn);
-          grew = true;
-        }
+  const own = new Set(ownJoins(ont, sq.metric));
+  const want = /* @__PURE__ */ new Set([...absent, ...optional]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const jn of joins) {
+      const j = all[jn];
+      if (!outer.has(jn) && !own.has(jn) && (want.has(j.to) || joins.some((o) => outer.has(o) && all[o].from === j.to))) {
+        outer.add(jn);
+        grew = true;
       }
     }
-  };
-  loosen(absent, true);
-  loosen(optional, false);
+  }
   const loose = new Set([...outer].map((jn) => all[jn].to));
   const cols = new Map(order.map((e) => [e, /* @__PURE__ */ new Set()]));
   const need = (e, c) => {
@@ -4133,13 +4279,13 @@ async function compile(ont, sq, source, linker, keep = [], zone = "UTC") {
   const missing = [];
   for (const e of order) {
     const t = ont.entities[e].table;
-    const want = [...cols.get(e)];
+    const want2 = [...cols.get(e)];
     if (!have.has(t)) {
-      missing.push(t, ...want.map((c) => `${t}.${c}`));
+      missing.push(t, ...want2.map((c) => `${t}.${c}`));
       continue;
     }
     const present = new Set(await source.columns(t));
-    for (const c of want) if (!present.has(c)) missing.push(`${t}.${c}`);
+    for (const c of want2) if (!present.has(c)) missing.push(`${t}.${c}`);
   }
   if (missing.length) throw new PlanRefusal("unanswerable", "missing_schema", missing, `metric ${sq.metric} needs ${missing.join(", ")}, which this source does not have`);
   for (const e of order) for (const c of cols.get(e)) if (isExcluded(ont, ont.entities[e].table, c)) throw new PlanRefusal("refused", "excluded_column", [`${ont.entities[e].table}.${c}`]);
@@ -4582,6 +4728,10 @@ function formatValue(v, unit) {
   if (unit === "USD") return money(v);
   return `${Number.isInteger(v) ? v.toLocaleString("en-US") : v.toLocaleString("en-US", { maximumFractionDigits: fractionDigits(v) })}${unit ? " " + unit : ""}`;
 }
+var choiceKey = (choices) => JSON.stringify(Object.entries(choices).sort());
+var isScope = (c) => c.interpretations.every((i) => i.id.startsWith("scope:"));
+var NO_DATA = /* @__PURE__ */ new Set(["no_time_dimension", "dimension_not_reachable", "dimension_unknown", "no_sum_metric"]);
+var DATA_ONLY = "further:data";
 function vetoAnswer(v) {
   if (v.kind === "ambiguous") return { status: "ambiguous", reason: "ambiguous_value", clarifications: [v.clarification], summary: "" };
   if (v.kind === "internal_mismatch") return { status: "refused", reason: "internal_mismatch", summary: `Internal mismatch: ${v.message}. No figure is given. Rephrase the question (name the column: "with <column> <value>"), and please report this one.` };
@@ -4770,8 +4920,99 @@ var OntologyEngine = class {
     return JSON.stringify([sq.metric, list(sq.filters), sq.exists ? [sq.exists.metric, sq.exists.join, list(sq.exists.filters)] : null, [...sq.groupBy ?? []].sort(), sq.time ?? null]);
   }
   /**
+   * 0.2.7: the plans a question can still lead to with these choices, a further question answered every way. An empty set = it can only be refused; `further:data`
+   * alone = refused because the DATA cannot answer that definition (no date column, a column it does not reach, a missing table), not because of the words.
+   */
+  async reach(question, choices, allowPartial, seen, asksOn, depth = 0) {
+    const key = choiceKey(choices);
+    const known = seen.get(key);
+    if (known) return known;
+    const found = /* @__PURE__ */ new Set();
+    seen.set(key, found);
+    try {
+      const r = await this.read(question, choices);
+      let next = r.status === "ambiguous" ? r.clarifications[0] : void 0;
+      if (!next) {
+        if (r.status === "unanswerable" && NO_DATA.has(r.reason ?? "")) {
+          found.add(DATA_ONLY);
+          return found;
+        }
+        if (r.status !== "resolved" || !r.query || r.ignored.length && (!allowPartial || r.problems?.some((p) => p.kind !== "value" && p.kind !== "reading"))) return found;
+        const v = await this.vet(question, r.query, choices, allowPartial ? r.ignored : void 0);
+        if (!v.ok) {
+          if (v.kind !== "ambiguous") return found;
+          next = v.clarification;
+        } else {
+          try {
+            await compile(this.ontology, r.query, this.guarded, this.linker, [], this.zone);
+          } catch (e) {
+            if (e instanceof PlanRefusal) {
+              found.add(DATA_ONLY);
+              return found;
+            }
+          }
+          found.add(this.planKey(r.query));
+          return found;
+        }
+      }
+      if (choices[next.mention] !== void 0) return found;
+      asksOn.add(key);
+      const both = r.status !== "ambiguous" && isScope(next);
+      if (depth >= 3) {
+        found.add(`further:${key}`);
+        return found;
+      }
+      for (const i of next.interpretations) {
+        const more = await this.reach(question, { ...choices, [next.mention]: i.id }, allowPartial, seen, asksOn, depth + 1);
+        if (both && !more.size) {
+          found.clear();
+          return found;
+        }
+        for (const p of more) found.add(p);
+      }
+    } catch {
+    }
+    return found;
+  }
+  /**
+   * 0.2.7: what to do with a question that has more than one reading. A choice that can only be refused is not offered, and two that lead to the same
+   * figure are one. A figure is never given for a reading the person did not choose while another reading could not be counted: the one that can is then
+   * asked for, said in words. It is taken without asking only (`take`) where the choices are one reading (the same figure), or where taking it gives no
+   * figure yet but the next question. With no choice left the question is refused (`dead`).
+   */
+  async sift(question, list, choices, given2, allowPartial, fromCheck = false) {
+    const out = [];
+    const seen = /* @__PURE__ */ new Map();
+    const asksOn = /* @__PURE__ */ new Set();
+    const bare = (label) => label.replace(/; (ask: .*|answer with choices)$/, "");
+    for (const c of list) {
+      const all = [];
+      for (const i of c.interpretations) {
+        const with_ = { ...choices, [c.mention]: i.id };
+        all.push({ i, plans: await this.reach(question, with_, allowPartial, seen, asksOn), key: choiceKey(with_) });
+      }
+      const noData = all.filter((x) => x.plans.size === 1 && x.plans.has(DATA_ONLY));
+      const live = all.filter((x) => x.plans.size && !noData.includes(x));
+      const dead = all.filter((x) => !x.plans.size);
+      const holds = (a, b) => [...b].every((p) => a.has(p));
+      const kept = live.filter((x, k) => !live.some((y, j) => j !== k && holds(y.plans, x.plans) && (y.plans.size > x.plans.size ? c.kind === "metric" : j < k)));
+      if (!kept.length && !noData.length || fromCheck && isScope(c) && dead.length) return { list: [], dead: c };
+      const only = kept.length === 1 && !noData.length ? kept[0] : void 0;
+      if (only && c.kind !== "dimension" && given2[c.mention] === void 0 && choices[c.mention] === void 0 && (!dead.length || asksOn.has(only.key)))
+        return { list: [], take: { mention: c.mention, id: only.i.id, dropped: dead.map((x) => bare(x.i.label)) } };
+      const offered = all.filter((x) => kept.includes(x) || noData.includes(x)).map((x) => x.i);
+      let ask = c.question;
+      if (offered.length === 1 && c.interpretations.length > 1) {
+        const q = (await this.wouldRun(question, { ...choices, [c.mention]: offered[0].id })).query;
+        ask = `${c.question} For this question only one of the readings can be counted. ${q ? this.inWords(q) : ""} Choose it if that is what you mean; otherwise name the column ("with <column> <value>") or ask about one condition at a time.`;
+      }
+      out.push({ ...c, question: ask, interpretations: offered });
+    }
+    return { list: out };
+  }
+  /**
    * 0.2.6: nothing is suggested that does not work. A question offered for a reading is asked of this engine first; one that does not get that reading is
-   * taken out and the reading is offered through `choices` only. A reading of the accounting check that `choices` cannot get either is not offered.
+   * taken out and the reading is offered through `choices` only.
    */
   async verified(question, list, choices, check) {
     const out = [];
@@ -4780,23 +5021,43 @@ var OntologyEngine = class {
       for (const i of c.interpretations) {
         let label = i.label;
         const ask = /; ask: (.+)$/.exec(label);
-        const chosen = c.kind === "value" || ask ? await this.wouldRun(question, { ...choices ?? {}, [c.mention]: i.id }) : {};
+        let suggested;
         if (ask) {
+          const chosen = await this.wouldRun(question, { ...choices, [c.mention]: i.id });
           const got = await this.wouldRun(ask[1]);
           if (!got.query || !chosen.query || this.planKey(got.query) !== this.planKey(chosen.query)) label = `${label.slice(0, ask.index)}; answer with choices`;
+          else suggested = ask[1];
         }
-        if (c.kind === "value") {
-          const got = chosen;
-          const dead = !got.query && !got.asks?.some((m) => m !== c.mention);
-          if (dead && check) continue;
-          if (dead) label = `${label} (these words give no figure for this reading; rephrase)`;
-          else if (check && !/; (ask:|answer with choices)/.test(label)) label = `${label}; answer with choices`;
-        }
-        kept.push({ ...i, label });
+        if (check && c.kind === "value" && !/; (ask:|answer with choices)/.test(label)) label = `${label}; answer with choices`;
+        kept.push({ ...i, label, ...suggested ? { ask: suggested } : {} });
       }
       out.push({ ...c, interpretations: kept });
     }
     return out;
+  }
+  /** 0.2.7: a query said in plain words, for an answer where the engine had to take the one reading it can count */
+  inWords(sq) {
+    const ont = this.ontology;
+    const m = ont.metrics[sq.metric];
+    const plural = ont.entities[m.base].synonyms?.find((x) => x.endsWith("s")) ?? humanize(m.base);
+    const head = m.where?.length || m.agg !== "count" ? m.label ?? humanize(sq.metric) : plural;
+    const one = (f) => {
+      if (f.op === "any") return `either ${f.value.map(one).join(" or ")}`;
+      if (f.op === "linked" || f.op === "unlinked") return `${f.op === "linked" ? "there is a" : "there is no"} ${humanize(ont.joins[f.join].to)}`;
+      const d = ont.dimensions[f.dimension];
+      const label = dimLabel(ont, f.dimension);
+      const x = d.entity === m.base || label.includes(humanize(d.entity)) ? label : `${humanize(d.entity)} ${label}`;
+      if (f.op === "empty") return `${x} is empty`;
+      if (f.op === "present") return `${x} is filled in`;
+      const flag = this.linker.columnKind(f.dimension)?.kind === "yesno";
+      const vs = (Array.isArray(f.value) ? f.value : [f.value]).map((v) => flag ? ["1", "true", "yes", "y", "t"].includes(String(v).toLowerCase()) ? "yes" : "no" : String(v));
+      const some = vs.length > 1 ? `${vs.slice(0, -1).join(", ")} or ${vs[vs.length - 1]}` : vs[0];
+      if (f.op === "neq") return vs.length === 1 ? `${x} is not ${some}` : vs.length === 2 ? `${x} is neither ${vs[0]} nor ${vs[1]}` : `${x} is none of ${vs.join(", ")}`;
+      return `${x} ${{ eq: "is", in: "is", gt: "is over", gte: "is at least", lt: "is under", lte: "is at most" }[f.op]} ${some}`;
+    };
+    const having = sq.exists ? ` with at least one matching ${humanize(ont.metrics[sq.exists.metric].base)}` : "";
+    const where = [...sq.filters ?? [], ...sq.exists?.filters ?? []].map(one).join(" and ");
+    return `Counted as: ${head}${having}${where ? ` whose ${where}` : ""}${sq.time ? ` from ${sq.time.from} to ${sq.time.to}` : ""}${sq.groupBy?.length ? `, by ${sq.groupBy.map((g) => dimLabel(ont, g)).join(" and ")}` : ""}.`;
   }
   /** `allowPartial` (0.2.1, default off): answer even though words of the question were not used (`partial` / `ignored` name them), as 0.2.0 did */
   async ask(question, opts = {}) {
@@ -4808,39 +5069,71 @@ var OntologyEngine = class {
       return this.record(question, { ...empty(), status: "refused", question, reason: "source_error", summary: `Could not read the data source: ${e.message}` }, before, cx);
     }
     this.linker.forget(true);
-    const r = await this.read(question, opts.choices);
-    const base = { ...empty(), question, interpretation: r.interpretation, definitionsUsed: r.definitions };
-    if (r.status === "refused") return this.record(question, { ...base, status: "refused", reason: r.reason ?? "refused", summary: `Refused: ${r.interpretation[0] ?? "this question cannot be run"}` }, before, cx);
-    if (r.status === "ambiguous") {
-      const asked = await this.verified(question, r.clarifications, opts.choices, false);
-      return this.record(question, { ...base, status: "ambiguous", reason: r.reason ?? "ambiguous", clarifications: asked, summary: clarificationText(asked) }, before, cx);
-    }
-    if (r.status === "unanswerable") return this.record(question, { ...base, status: "unanswerable", reason: r.reason ?? "unanswerable", missing: r.missing, ...r.reason === "no_metric" && r.ignored.length ? { unmatchedWords: r.ignored } : {}, summary: `Cannot answer: missing ${r.missing.join("; ")}.${r.interpretation[0] ? " " + r.interpretation[0] : ""}` }, before, cx);
-    if (r.ignored.length && (!opts.allowPartial || r.problems?.some((p) => p.kind !== "value" && p.kind !== "reading"))) return this.record(question, { ...base, ...droppedAnswer(r) }, before, cx);
-    let sq;
-    try {
-      sq = await this.planner.plan({ question, resolution: r, ontology: this.ontology, linker: this.linker });
-    } catch (e) {
-      return this.record(question, { ...base, status: "refused", reason: "plan_failed", summary: `Planning failed: ${e.message}` }, before, cx);
-    }
-    let v;
-    try {
-      v = await this.vet(question, sq, opts.choices, opts.allowPartial ? r.ignored : void 0);
-    } catch (e) {
-      return this.record(question, { ...base, status: "refused", reason: "internal_mismatch", summary: `The accounting check could not run (${e.message}). No figure is given.` }, before, cx);
-    }
-    if (!v.ok) {
-      const answer = vetoAnswer(v);
-      if (v.kind === "ambiguous") {
-        const asked = await this.verified(question, [v.clarification], opts.choices, true);
-        if (asked[0].interpretations.length >= 2) return this.record(question, { ...base, ...answer, clarifications: asked, summary: clarificationText(asked) }, before, cx);
-        v = { ok: false, kind: "unknown_value", words: v.words, message: v.message };
-        return this.record(question, { ...base, ...vetoAnswer(v) }, before, cx);
+    const given2 = opts.choices ?? {};
+    const choices = { ...given2 };
+    const taken = [];
+    for (; ; ) {
+      const r = await this.read(question, Object.keys(choices).length ? choices : void 0);
+      const interpretation = r.interpretation.map((line) => taken.some((t) => line.startsWith(`"${t.mention}"`)) ? line.replace(" (your choice)", " (the only reading that can be counted)") : line);
+      const base = { ...empty(), question, interpretation, definitionsUsed: r.definitions };
+      const take = (t) => {
+        taken.push(t);
+        choices[t.mention] = t.id;
+      };
+      if (r.status === "refused") return this.record(question, { ...base, status: "refused", reason: r.reason ?? "refused", summary: `Refused: ${r.interpretation[0] ?? "this question cannot be run"}` }, before, cx);
+      if (r.status === "ambiguous") {
+        const s = await this.sift(question, r.clarifications, choices, given2, !!opts.allowPartial);
+        if (s.take && taken.length < 4) {
+          take(s.take);
+          continue;
+        }
+        if (s.dead) {
+          const readings = s.dead.interpretations.map((i) => i.label.replace(/; (ask: .*|answer with choices)$/, "")).join("; ");
+          const why = `"${s.dead.mention}" can be read in more than one way (${readings}), and none of these readings can be counted in this question. Name the column ("with <column> <value>"), or ask about one condition at a time`;
+          return this.record(question, { ...base, status: "unanswerable", reason: "ambiguous_value", missing: [why], droppedWords: [s.dead.mention], partial: true, ignored: [s.dead.mention], summary: `Cannot answer: ${why}. No figure is given.` }, before, cx);
+        }
+        const asked = await this.verified(question, s.take ? r.clarifications : s.list, choices, false);
+        return this.record(question, { ...base, status: "ambiguous", reason: r.reason ?? "ambiguous", clarifications: asked, summary: clarificationText(asked) }, before, cx);
       }
-      return this.record(question, { ...base, ...answer }, before, cx);
+      if (r.status === "unanswerable") return this.record(question, { ...base, status: "unanswerable", reason: r.reason ?? "unanswerable", missing: r.missing, ...r.reason === "no_metric" && r.ignored.length ? { unmatchedWords: r.ignored } : {}, summary: `Cannot answer: missing ${r.missing.join("; ")}.${r.interpretation[0] ? " " + r.interpretation[0] : ""}` }, before, cx);
+      if (r.ignored.length && (!opts.allowPartial || r.problems?.some((p) => p.kind !== "value" && p.kind !== "reading"))) return this.record(question, { ...base, ...droppedAnswer(r) }, before, cx);
+      let sq;
+      try {
+        sq = await this.planner.plan({ question, resolution: r, ontology: this.ontology, linker: this.linker });
+      } catch (e) {
+        return this.record(question, { ...base, status: "refused", reason: "plan_failed", summary: `Planning failed: ${e.message}` }, before, cx);
+      }
+      let v;
+      try {
+        v = await this.vet(question, sq, Object.keys(choices).length ? choices : void 0, opts.allowPartial ? r.ignored : void 0);
+      } catch (e) {
+        return this.record(question, { ...base, status: "refused", reason: "internal_mismatch", summary: `The accounting check could not run (${e.message}). No figure is given.` }, before, cx);
+      }
+      if (!v.ok) {
+        const answer = vetoAnswer(v);
+        if (v.kind === "ambiguous") {
+          const s = await this.sift(question, [v.clarification], choices, given2, !!opts.allowPartial, true);
+          if (s.take && taken.length < 4) {
+            take(s.take);
+            continue;
+          }
+          if (!s.dead && s.list.length) {
+            const asked = await this.verified(question, s.list, choices, true);
+            return this.record(question, { ...base, ...answer, clarifications: asked, summary: clarificationText(asked) }, before, cx);
+          }
+          return this.record(question, { ...base, ...vetoAnswer({ ok: false, kind: "unknown_value", words: v.words, message: v.message }) }, before, cx);
+        }
+        return this.record(question, { ...base, ...answer }, before, cx);
+      }
+      const notes = [...v.notes ?? []];
+      let said = "";
+      if (taken.length) {
+        said = [this.inWords(sq), ...taken.filter((t) => t.dropped.length).map((t) => `"${t.mention}" could also mean ${t.dropped.join(", or ")}: that reading cannot be counted in this question.`)].join(" ");
+        notes.push(said);
+      }
+      interpretation.push(...notes.filter((n) => !interpretation.includes(n)));
+      return this.finish(question, sq, { ...r, interpretation }, before, cx, said);
     }
-    if (v.notes?.length) r.interpretation.push(...v.notes.filter((n) => !r.interpretation.includes(n)));
-    return this.finish(question, sq, r, before, cx);
   }
   /** run a SemanticQuery directly (the data_sql surface) */
   async run(sq) {
@@ -4912,7 +5205,7 @@ var OntologyEngine = class {
     }
     return notes;
   }
-  async finish(question, sq, r, before, cx = {}) {
+  async finish(question, sq, r, before, cx = {}, said = "") {
     const ont = this.ontology;
     const m = ont.metrics[sq.metric];
     const base = { ...empty(), status: "ok", ...question ? { question } : {}, interpretation: r.interpretation, definitionsUsed: [...r.definitions], semanticQuery: sq, summary: "" };
@@ -4980,6 +5273,7 @@ var OntologyEngine = class {
       const flt = [...(sq.filters ?? []).map(sayFilter), ...having].join(", ");
       const scope = `${flt ? ` where ${flt}` : ""}${sq.time ? ` during ${sq.time.from}..${sq.time.to} (${sq.time.kind})` : ""}`;
       base.summary = gdims.length ? `${label}${scope}, by ${gdims.join(", ")}: ${base.rows.length} group(s)${base.rows[0] ? `; highest ${gdims.map((d) => String(base.rows[0][d])).join(" / ")} = ${formatValue(groups[0].value, unit)}` : ""}.` : `${label}${scope} = ${formatValue(groups[0]?.value ?? null, unit)} (from ${res.rowsJoined} row(s)).`;
+      if (said) base.summary += ` ${said}`;
       if (r.ignored.length) {
         base.partial = true;
         base.ignored = [...r.ignored];
@@ -5578,7 +5872,7 @@ async function openEngine(name, cfg = loadConfig(), o = {}) {
   const id = name ?? pickSource(cfg, o.cwd).name;
   const entry = id ? cfg.sources[id] : void 0;
   if (!id || !entry) throw new Error(`unknown data source "${name ?? ""}"; configured: ${Object.keys(cfg.sources).join(", ") || "(none)"}${Object.keys(cfg.sources).length ? "" : " \u2014 connect one with: nexus-ontology connect --sqlite <file> | --stdb <database>"}`);
-  const stale = typeof entry.reviewed === "boolean" && entry.ontology ? await (await import("./setup-FASTBBNS.js")).refreshStaleDraft(id, entry, { env: o.env ?? process.env, ...o.cwd ? { cwd: o.cwd } : {} }) : {};
+  const stale = typeof entry.reviewed === "boolean" && entry.ontology ? await (await import("./setup-IGQ7DLUG.js")).refreshStaleDraft(id, entry, { env: o.env ?? process.env, ...o.cwd ? { cwd: o.cwd } : {} }) : {};
   const src = await openSource(entry.source);
   const ontology = o.ontology ?? (entry.ontology ? loadOntology(entry.ontology) : src.ontology);
   if (!ontology) throw new Error(`source "${id}" needs an "ontology" file`);
@@ -5659,4 +5953,4 @@ export {
   plannerFromConfig,
   openEngine
 };
-//# sourceMappingURL=chunk-C7D6N4R7.js.map
+//# sourceMappingURL=chunk-FQTCR3RE.js.map

@@ -95,7 +95,7 @@ export type PlanStep = FetchStep | JoinStep | TestStep | ExistsStep | AggStep;
 export interface ExecutionPlan { metric: string; base: string; steps: PlanStep[]; explain: string[]; }
 
 // ───────────── answer ─────────────
-export interface Interpretation { id: string; label: string; definition?: string; }
+export interface Interpretation { id: string; label: string; definition?: string; /** 0.2.7: a question in plain words that gets this reading by itself (only when the engine checked that it does) */ ask?: string; }
 export interface Clarification { kind: 'metric' | 'value' | 'dimension'; mention: string; question: string; interpretations: Interpretation[]; }
 export interface DefinitionUsed { id: string; kind: 'metric' | 'dimension' | 'value' | 'time' | 'join'; definition: string; /** 0.2.0: the trust level of the definition behind this line */ trust?: Trust; }
 /** 0.2.0: what an answer was derived from: the tables and columns its queries read (equal to what the fetch guard saw), the joins and definitions it used with their trust, and the version of the definitions. */

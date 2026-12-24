@@ -13,7 +13,8 @@
 import type { Clarification, Ontology, SemanticFilter, SemanticQuery, Trust } from './types.js';
 import type { Linker } from './linker.js';
 import { reachableDimensions } from './graph.js';
-import { EXCLUDING, LIMITERS, NEGATORS, dateColumnWords, groupWords, humanize, namePhrases, negationsIn, tokOffsets, verbRoot, type Tok } from './language.js';
+import { EXCLUDING, LIMITERS, NEGATORS, dateColumnWords, groupWords, humanize, namePhrases, negationsIn, tokOffsets, verbRoot, complementOf, type Tok } from './language.js';
+import { nounCount } from './resolver.js';
 import { operatorsIn } from './operators.js';
 import { parseTime, defaultZone, wallClock } from './time.js';
 import { trustOf, trustRank } from './trust.js';
@@ -92,6 +93,8 @@ export function claimsOf(question: string, ont: Ontology, linker: Linker, at: { 
     for (const d of dims) {
       if (ont.dimensions[d]!.type === 'number' && /^[\d. ]+$/.test(t)) continue;
       let hits = linker.lookup(d, t); if (!hits.length && stem(last) !== last) hits = linker.lookup(d, t.slice(0, -1));
+      // (0.2.7) after a negation, a column that stores the word in the plural is a second reading of it
+      if (!hits.length) { let k = a - 1; while (k >= 0 && ['a', 'an', 'the', 'any'].includes(toks[k]!.t)) k--; if (NEGATORS.has(toks[k]?.t ?? '') && dims.some((o) => o !== d && linker.lookup(o, t).length > 0)) hits = linker.lookup(d, `${t}s`); }
       for (const cl of hits) {
         const spellings = [cl.label, ...cl.raws]; let optional = false; let written = false;
         if (single) {
@@ -179,7 +182,9 @@ function negatedLists(lower: string, toks: Tok[], claims: Claim[], picked: Reado
       while (JOIN.includes(word(j)) && !itemWord(j, joined)) { joined = true; if (word(j) === 'and') ands++; else ors++; j++; }
       if (!joined) break;
       // (a preposition here starts a clause of its own)
-      k = j; while (!chosenItem(k) && ['a', 'an', 'the', 'any', ...(excluding ? ['both', 'either', 'then'] : ['also'])].includes(word(k))) k++; item = itemAt(k); if (!item || (item.cued && !excluding) || (k + 1 < item.to && ['by', 'to', 'for', 'with'].includes(word(k + 1)))) break;
+      // (0.2.7) "not X or in the Y": after "or" the "in" is the item's wrapper, and the item stays under the negation
+      const inToo = !excluding && ['or', 'nor'].includes(word(j - 1)) && !code(j) && !claims.some((c) => c.kind === 'value' && c.from === j && c.to === j + 1);
+      k = j; while (!chosenItem(k) && ['a', 'an', 'the', 'any', ...(inToo ? ['in'] : []), ...(excluding ? ['both', 'either', 'then'] : ['also'])].includes(word(k))) k++; item = itemAt(k); if (!item || (item.cued && !excluding) || (k + 1 < item.to && ['by', 'to', 'for', 'with'].includes(word(k + 1)))) break;
       items.push({ from: k, to: item.to });
     }
     out.push({ neg: g.from, excluding, both: !excluding && (ands > 0 || (commas > 0 && !ors)), none: excluding || (ands === 0 && ors > 0 && commas > 0), items, mention: lower.slice(toks[items[0]!.from]!.start, toks[items[items.length - 1]!.to - 1]!.end) });
@@ -251,8 +256,20 @@ export function account(input: AccountInput): Verdict {
   const { question, ontology: ont, linker, query: sq } = input; const choices = input.choices ?? {};
   const { toks, lower } = words(question);
   const all = claimsOf(question, ont, linker, { ...(input.now ? { now: input.now } : {}), ...(input.zone ? { zone: input.zone } : {}) });
+  // (0.2.7) "not <definition>": the query counts the rows of the count the question's noun names and excludes the one condition, and the negation stands right
+  // before the definition's words. Those words are then that definition's alone where it is chosen by name, or they are more than one word
+  const excludedDefinitions = all.filter((d) => {
+    if (d.kind !== 'definition' || sq.exists || ont.metrics[d.id!]!.agg !== 'count' || !ont.metrics[d.id!]!.where?.length) return false;
+    let k = d.from - 1; while (k >= 0 && ['a', 'an', 'the', 'any'].includes(toks[k]!.t)) k--;
+    const negator = all.find((g) => g.kind === 'negator' && g.to === k + 1); if (!negator) return false;
+    // the plan's metric must be the count the question's noun names, and the condition it excludes the one the definition has beyond it
+    const base = nounCount(lower, toks[negator.from]!.start, toks[d.to - 1]!.end, ont.metrics[d.id!]!.base, ont, linker, { now: input.now ?? new Date(), ...(input.zone ? { zone: input.zone } : {}), ...(input.defaultTrust ? { defaultTrust: input.defaultTrust } : {}), choices }).metric;
+    const c = base === sq.metric ? complementOf(ont, base, d.id!)?.filter : undefined; if (!c) return false;
+    return flat(sq.filters).some((f) => f.op === 'neq' && f.dimension === c.dimension && JSON.stringify(arr(f.value)) === JSON.stringify(arr(c.value)));
+  });
+  const byName = (d: Claim): boolean => d.to - d.from > 1 || Object.values(choices).includes(d.id!);
   // (0.2.6) inside the exact phrase of a definition the query counts there is nothing else to claim: a condition resting on those words is then unbacked
-  const phrases = definitionReadings(lower, toks, all, ont, choices).filter((f) => f.id === sq.metric || f.id === sq.exists?.metric);
+  const phrases: Array<{ from: number; to: number }> = [...definitionReadings(lower, toks, all, ont, choices).filter((f) => f.id === sq.metric || f.id === sq.exists?.metric), ...excludedDefinitions.filter(byName)];
   const claims = all.filter((c) => !((c.kind === 'value' || c.kind === 'negator' || c.kind === 'operator') && phrases.some((f) => covers(f, c))));
   const values = claims.filter((c) => c.kind === 'value'); const names = claims.filter((c) => c.kind === 'name'); const nouns = claims.filter((c) => c.kind === 'noun');
   const defs = claims.filter((c) => c.kind === 'definition'); const times = claims.filter((c) => c.kind === 'time');
@@ -271,8 +288,9 @@ export function account(input: AccountInput): Verdict {
   /** columns a join declares to be the same thing */
   const tied = (a: string, b: string): boolean => Object.values(ont.joins ?? {}).some((j) => j.on.some((o) => (j.from === dimOf(a).entity && j.to === dimOf(b).entity && o.left === dimOf(a).column && o.right === dimOf(b).column) || (j.from === dimOf(b).entity && j.to === dimOf(a).entity && o.left === dimOf(b).column && o.right === dimOf(a).column)));
 
-  /** a negation right before the words ("not yet done") */
-  const negationBefore = (a: number): boolean => { let k = a - 1; while (k >= 0 && ['been', 'being', 'be', 'yet', 'even', 'ever'].includes(toks[k]!.t)) k--; return claims.some((c) => c.kind === 'negator' && c.to === k + 1); };
+  /** a negation right before the words ("not yet done", "not a procedure", "not in done") */
+  // (words that begin with a negation of their own, "not done", are not reached through "the" or "in")
+  const negationBefore = (a: number): boolean => { const between = ['been', 'being', 'be', 'yet', 'even', 'ever', ...(NEGATORS.has(toks[a]?.t ?? '') ? [] : ['a', 'an', 'the', 'any', 'in', 'from', 'at', 'on', 'of', 'for', 'with'])]; let k = a - 1; while (k >= 0 && between.includes(toks[k]!.t)) k--; return claims.some((c) => c.kind === 'negator' && c.to === k + 1); };
   /** the dimensions whose NAME stands before (or after) the words: "with status done", "the north region" */
   const cuesAt = (a: number, b: number): { dims: string[]; spans: Claim[] } => {
     let k = a; while (k > 0 && ['is', 'the', 'a', 'an', 'not'].includes(toks[k - 1]!.t)) k--;
@@ -318,7 +336,7 @@ export function account(input: AccountInput): Verdict {
     // a definition chosen for its words ("jobs done", which need not stand together): definition or value is answered on each of them
     if (ont.metrics[id]) {
       const at_ = toks.flatMap((t, i) => (k.includes(t.t) ? [{ from: i, to: i + 1 }] : [])); if (!at_.length) continue;
-      if (!metrics.includes(id)) return mismatch(`the chosen definition ${id} is not the one the query counts`, at_); settled.push(...at_); continue;
+      if (!metrics.includes(id) && !excludedDefinitions.some((d) => d.id === id)) return mismatch(`the chosen definition ${id} is not the one the query counts`, at_); settled.push(...at_); continue;
     }
     const spots: number[] = []; for (let i = 0; i + k.length <= toks.length; i++) if (k.every((w, j) => toks[i + j]!.t === w)) spots.push(i);
     if (!spots.length) continue;
@@ -328,7 +346,9 @@ export function account(input: AccountInput): Verdict {
     if (id === 'grammar') { for (const i of spots) skip.push({ from: i, to: i + k.length }); continue; }
     if (id.startsWith('metric:')) { if (sq.metric !== id.slice(7)) return mismatch(`the chosen definition ${id.slice(7)} is not the one the query counts`, [span]); skip.push(span); continue; }
     const m = /^(not:)?([^=]+)=(.*)$/.exec(id); if (!m || !ont.dimensions[m[2]!]) continue;
-    const dim = m[2]!; const label = m[3]!; const negated = !!m[1] || negationBefore(span.from) || inExcluded(span.from) || (excludingWord(toks)?.to ?? Infinity) <= span.from;   // (after an excluding word a chosen reading is left out)
+    // (0.2.7) "not held or done": a later word of an "or" list after a negation, of the same column as the words before it, is left out with them
+    const goesOn = lists.some((l) => scopeOf(l) === 'own' && l.items.some((x, n) => n > 0 && x.from === span.from && l.items.slice(0, n).every((y) => values.some((v) => v.dim === m[2] && v.from === y.from && v.to === y.to))));
+    const dim = m[2]!; const label = m[3]!; const negated = !!m[1] || goesOn || negationBefore(span.from) || inExcluded(span.from) || (excludingWord(toks)?.to ?? Infinity) <= span.from;   // (after an excluding word a chosen reading is left out)
     const flag = (label === 'yes' || label === 'no') && couldBeFlag(dim) && !values.some((v) => v.dim === dim && v.from === span.from && v.to === span.to);
     const want = flag ? (label === 'yes') !== negated : undefined;
     const has = conditions.some((f) => {
@@ -348,7 +368,8 @@ export function account(input: AccountInput): Verdict {
   for (const f of conditions) {
     const negated = f.op === 'neq' || f.op === 'empty' || f.op === 'unlinked';
     const need: Need = { filter: f, negated, per: [] };
-    const asDefinition = defs.filter((d) => (ont.metrics[d.id!]!.where ?? []).some((w) => w.dimension === f.dimension && JSON.stringify(arr(w.value)) === JSON.stringify(arr(f.value))));
+    // (0.2.7) the words of a definition back the NEGATION of its condition only where they passed the "not <definition>" test above (the noun's count, the one extra)
+    const asDefinition = defs.filter((d) => (ont.metrics[d.id!]!.where ?? []).some((w) => w.dimension === f.dimension && JSON.stringify(arr(w.value)) === JSON.stringify(arr(f.value)) && (f.op !== 'neq' || (w.op as string) === 'neq' || excludedDefinitions.includes(d))));
     if (f.op === 'linked' || f.op === 'unlinked') { const to = ont.joins![f.join!]!.to; need.per.push({ value: to, spans: nouns.filter((n) => n.id === to) }); needs.push(need); continue; }
     const d = f.dimension; const own = names.filter((n) => n.dim === d);
     const lows = arr(f.value).map((v) => String(v).toLowerCase());
@@ -614,8 +635,10 @@ export function account(input: AccountInput): Verdict {
     const members = (f.value as SemanticFilter[]).map((m) => { const i = needs.findIndex((n) => n.filter === m); return { i, negated: needs[i]?.negated, span: assignment[i]?.[0] }; }).filter((m) => m.span).sort((a, b) => a.span!.from - b.span!.from);
     for (let k = 1; k < members.length; k++) {
       const first = members[0]!; const later = members[k]!;
-      if (!first.negated || later.negated || toks[later.span!.from - 1]?.t !== 'or' || !claims.some((c) => c.kind === 'negator' && c.to <= first.span!.from)) continue;
-      return unknown({ from: first.span!.from, to: later.span!.to }, 'after a negation can be read two ways (the negation may reach both or only the first)');
+      let or = later.span!.from - 1; while (['a', 'an', 'the', 'any', 'in'].includes(toks[or]?.t ?? '')) or--;   // (0.2.7) "or in the Y" is still the "or" list
+      if (!first.negated || later.negated || toks[or]?.t !== 'or' || !claims.some((c) => c.kind === 'negator' && c.to <= first.span!.from)) continue;
+      const [a, b] = [orig(first.span!.from, first.span!.to), orig(later.span!.from, later.span!.to)];
+      return { ok: false, kind: 'unknown_value', words: [orig(first.span!.from, later.span!.to)], message: `"${orig(first.span!.from, later.span!.to)}" after a negation can be read two ways (the negation may reach both or only the first). Say "not ${a} and not ${b}" to leave out both` };
     }
   }
   // negations: each stands before (or right after) a condition that negates, and each negating condition has one

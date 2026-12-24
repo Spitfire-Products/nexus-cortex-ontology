@@ -2,6 +2,25 @@
 
 Releases before 0.2.0 were described in the git log of the monorepo and in the harness's changelogs; this file starts with 0.2.0.
 
+## 0.2.7
+
+Questions that 0.2.6 refused, or asked back with choices that could only be refused. Ontology files and configs load unchanged.
+
+**Behaviour changes.** Some questions that were refused are now asked back or answered; `clarifications` can hold ONE choice; "not a procedure" (singular) beside another column that holds "procedures" is now asked back instead of answered from the exact spelling.
+
+- A negated word that two columns spell differently ("Procedure" / "procedures") is asked back with one choice per column, and each choice is answered (0.2.6: `unknown_value`).
+- "<noun> that are not <definition>" is answered (0.2.6: `negation_not_supported`): the rows of the count the question's NOUN names ("documents": its own conditions and joins), but those that meet the one condition the definition has beyond that count (rows with no value are counted). Two counts for the noun are asked back first, as for the noun alone. A definition with two or more such conditions, or with a join that count lacks, is refused; one that leaves nothing to count is said so.
+- A count whose own definition goes through a join (its `joins` or a condition of its `where`) keeps its rows when the question excludes something ("not", "excluding", "without", "or"); before, rows with no partner over that join were added ("papers not north", a count through its departments: 296 -> 196 in the example shape; so "without a department" over such a count is now 0). A join only the question brings in keeps them, as before.
+- "not A or in the B" keeps "not" on B, as "not A or B" does (before, B was read as a condition that holds).
+- A second two-way word after a choice is asked, not refused.
+- A choice that can only be refused is no longer offered. A definition whose data is missing (no date column, a column it does not reach) is still named, as before. Where one reading is left that can be counted it is asked for, said in words; where all choices give the same figure the question is answered; where none can be counted the question is refused with the readings named.
+- "not done or held" with `done` chosen as a status excludes both, also when the later word is the chosen one ("not held or done").
+- "how much": a sum offered where the table has no quantity column can be chosen (choosing it asked the same question again).
+- A trailing "only" / "just" in a question with a condition and no negation is grammar.
+- A suggested question has its own field, `ask`.
+- The accounting check accepts these three shapes and requires the negation in them: a chosen word after "not a" / "not in the", a later word of an "or" list after a negation, and the complement of a definition (only for the noun's count and the one condition beyond it). It also claims the plural spelling in another column for a negated singular.
+- The message for "not A or B" over two columns names the rewording ("not A and not B").
+
 ## 0.2.6
 
 **Do not use 0.2.5.** Where a small word such as "done", "now", "made", "will" or "us" is also the NAME of a column, 0.2.5 dropped it and answered `ok` with the unfiltered total ("how many done events": 414 instead of 67; 0.2.4 was right). Upgrade to 0.2.6.

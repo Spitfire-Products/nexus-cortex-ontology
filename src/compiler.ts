@@ -7,7 +7,7 @@
 import type { DataSource, ExecutionPlan, Expr, FilterOp, JoinStep, Ontology, PlanStep, RowTest, SemanticFilter, SemanticQuery, WhereClause } from './types.js';
 import type { Linker } from './linker.js';
 import { exprRefs, exprText, isExcluded, maxRows, timeoutMs } from './ontology.js';
-import { joinPath } from './graph.js';
+import { joinPath, ownJoins } from './graph.js';
 import { validateSemanticQuery } from './planner.js';
 import { renderSelect } from './util.js';
 import { exclusiveEnd, isDay, isUtc, storedDay } from './time.js';
@@ -40,14 +40,15 @@ export async function compile(ont: Ontology, sq: SemanticQuery, source: DataSour
 
   // the date a period applies to: the metric's own, or the one of its candidates the question chose
   const timeDim = sq.time?.dimension && m.timeCandidates?.includes(sq.time.dimension) ? sq.time.dimension : m.time;
-  // entities and the join path that brings them together
-  const extra = new Set<string>([...[...filterDims, ...groupBy, ...metricWhere.map((w) => w.dimension), ...(sq.time && timeDim ? [timeDim] : [])].map((d) => dim(d).entity), ...linked.map((j) => all[j]!.to)]);
+  // entities and the join path that brings them together (the metric's own conditions first: their path is then the one the metric alone takes)
+  const extra = new Set<string>([...[...metricWhere.map((w) => w.dimension), ...filterDims, ...groupBy, ...(sq.time && timeDim ? [timeDim] : [])].map((d) => dim(d).entity), ...linked.map((j) => all[j]!.to)]);
   const { joins, unreachable } = joinPath(ont, sq.metric, extra); if (unreachable.length) throw new PlanRefusal('refused', 'unreachable_entity', unreachable, `no join path from ${m.base} to ${unreachable.join(', ')}`);
   for (const j of linked) if (!joins.includes(j)) joins.push(j);
   const order: string[] = [m.base]; for (const jn of joins) { const j = all[jn]!; if (!order.includes(j.from)) order.push(j.from); if (!order.includes(j.to)) order.push(j.to); }
 
-  // a row must not vanish because it has no partner over a join: where a condition can be true of "nothing" (not X, empty, or, unlinked) the join
-  // keeps it, also over a join the definition declares. For groups and positive link tests a declared join is part of what the definition counts.
+  // a row must not vanish because it has no partner over a join the QUESTION brings in: where a condition can be true of "nothing" (not X, empty, or,
+  // unlinked), and for groups and link tests, that join keeps it. 0.2.7: a join of the metric's OWN definition (`ownJoins`) is never loosened: the rows of a
+  // count are fixed by the count itself, and what the question adds is applied inside them (a negation can never make a count bigger than the count).
   const absent = new Set<string>([
     ...top.filter((f) => f.op === 'neq' || f.op === 'empty').map((f) => dim(f.dimension).entity),
     ...top.filter((f) => f.op === 'any').flatMap((f) => (f.value as SemanticFilter[]).map((x) => (linkOf(x) ? linkOf(x)!.to : dim(x.dimension).entity))),
@@ -55,11 +56,8 @@ export async function compile(ont: Ontology, sq: SemanticQuery, source: DataSour
   ]);
   const optional = new Set<string>([...linked.map((j) => all[j]!.to), ...groupBy.map((d) => dim(d).entity)]);
   absent.delete(m.base); optional.delete(m.base);
-  const outer = new Set<string>();
-  const loosen = (want: Set<string>, declaredToo: boolean): void => {
-    for (let grew = true; grew;) { grew = false; for (const jn of joins) { const j = all[jn]!; if (!outer.has(jn) && (declaredToo || !m.joins?.includes(jn)) && (want.has(j.to) || joins.some((o) => outer.has(o) && all[o]!.from === j.to))) { outer.add(jn); grew = true; } } }
-  };
-  loosen(absent, true); loosen(optional, false);
+  const outer = new Set<string>(); const own = new Set(ownJoins(ont, sq.metric)); const want = new Set([...absent, ...optional]);
+  for (let grew = true; grew;) { grew = false; for (const jn of joins) { const j = all[jn]!; if (!outer.has(jn) && !own.has(jn) && (want.has(j.to) || joins.some((o) => outer.has(o) && all[o]!.from === j.to))) { outer.add(jn); grew = true; } } }
   const loose = new Set([...outer].map((jn) => all[jn]!.to));
 
   // columns each entity must provide

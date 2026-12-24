@@ -20,6 +20,7 @@ import { createOntologyMCP } from '../src/mcp.js';
 import { loadOntology } from '../src/ontology.js';
 import { SqliteSource, loadSqlite, sqliteAvailable } from '../src/sqlite.js';
 import type { Answer } from '../src/types.js';
+import { buildTwoColumns, newTally, runTwoColumns, twoColumnQuestions } from './twoColumns.js';
 
 const sqlite = await sqliteAvailable();
 const SEEDS = (process.env['INVARIANT_SEEDS'] ?? '11,12,13,14,15,16,17,18').split(',').map(Number);
@@ -991,7 +992,8 @@ describe.runIf(sqlite)('invariants over list words as names and values', () => {
         const verdict = verdictOf(a, q.readings); mark(g, q.template, verdict); dump.push({ at, verdict, readings: q.readings.length, status: a.status, reason: a.reason, summary: a.summary.slice(0, 300), interpretation: a.interpretation });
         if (verdict === 'wrong') wrong.push(`${at} -> ${JSON.stringify(figureOf(a)).slice(0, 80)} readings ${JSON.stringify(q.readings).slice(0, 80)} | ${a.interpretation.join(' ; ').slice(0, 150)}`);
         if (a.status !== 'ok' && (a.rows.length || !(a.reason || a.status === 'ambiguous'))) broken.push(`refusal without a reason ${at}`);
-        if (a.status === 'ambiguous' && !a.clarifications?.every((c) => c.interpretations.length >= 2)) broken.push(`ambiguous without two readings ${at}`);
+        // (0.2.7: a choice that can only be refused is not offered; where one reading is left it is asked for, never given unasked)
+        if (a.status === 'ambiguous' && !a.clarifications?.every((c) => c.interpretations.length >= 2 || (c.interpretations.length === 1 && c.question.includes('only one of the readings can be counted')))) broken.push(`ambiguous without two readings ${at}`);
         if (a.status === 'ambiguous' && a.clarifications?.[0]?.question.includes('more than one way')) for (const c of a.clarifications[0].interpretations) {
           const next = /ask: (.+)$/.exec(c.label)?.[1]; if (!next || c.id.startsWith('metric:')) continue;
           const again = await engine.ask(next);
@@ -1996,5 +1998,27 @@ describe.runIf(sqlite)('invariants over everything after an excluding word', () 
     process.stdout.write(`after an excluding word: ${tally.asked} asked, ${tally.right} ok-right, ${tally.wrong} ok-WRONG, ${tally.ambiguous} ambiguous, ${tally.refused} refused\n`);
     if (process.env['INVARIANT_SHOW']) process.stdout.write(wrong.slice(0, 50).join('\n') + '\n');
     expect(wrong.slice(0, 20), `${wrong.length} wrong figures`).toEqual([]);
+  }, 270_000);
+});
+
+// 0.2.7: a value two columns spell differently, a definition named like it, a second two-way word after a choice, "not A or B": every offered choice is taken
+describe.runIf(sqlite)('invariants over two columns that spell one word differently', () => {
+  it('every choice gives its reading\'s figure or asks again; none is a dead end', async () => {
+    const tally = newTally();
+    const { DatabaseSync } = await loadSqlite() as unknown as { DatabaseSync: new (p: string, o?: { readOnly?: boolean }) => Db };
+    for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
+      const file = path.join(dir, `two${seed}.sqlite`); const w = new DatabaseSync(file);
+      const b = buildTwoColumns(seed, w); w.close(); const ont = path.join(dir, `two${seed}.json`); fs.writeFileSync(ont, JSON.stringify(b.ontology));
+      const db = new DatabaseSync(file, { readOnly: true }); const source = await SqliteSource.open(file);
+      const engine = new OntologyEngine({ ontology: loadOntology(ont), source, now: new Date('2026-12-22T20:00:00Z'), timezone: 'UTC' } as EngineOptions);
+      await runTwoColumns(engine, db, twoColumnQuestions(seed, b.shelf), `seed ${seed}`, tally);
+      source.close(); db.close(); fs.rmSync(file); fs.rmSync(ont);
+    }
+    process.stdout.write(`two columns: ${tally.questions} questions, ${tally.asks} asks, ${tally.ok} ok, ${tally.asked} asked back, ${tally.wrong.length} WRONG, ${tally.deadEnds.length} dead ends, ${tally.refusedQuestions.length} questions refused\n`);
+    expect(tally.asks).toBeGreaterThanOrEqual(600);
+    expect(tally.wrong.slice(0, 20), `${tally.wrong.length} wrong figures`).toEqual([]);
+    expect(tally.deadEnds.slice(0, 20), `${tally.deadEnds.length} dead ends`).toEqual([]);
+    // (refused only where nothing can be counted: a definition of two conditions has no "not", and "how many are not procedures" without one names no thing)
+    expect(tally.refusedQuestions.filter((q) => !/no procedures documents|how many are not procedures/.test(q))).toEqual([]);
   }, 270_000);
 });

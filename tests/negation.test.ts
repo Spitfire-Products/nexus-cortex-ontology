@@ -44,9 +44,16 @@ describe('a negation before a yes/no definition, and "no <thing>"', () => {
 
 describe('a row with no partner over a link', () => {
   const loose = { departments, documents: documents.map((d) => (d['document_id'] === 7 ? { ...d, department_id: null } : d)), revisions };
-  it('is counted by a negation across the link, also when the definition declares the join', async () => {
-    for (const [q, n] of [['how many documents are not in Cartography', count((d) => d['department_id'] !== 1, loose.documents)], ['documents without a department', 1]] as const) {
-      const a = await ask(q, undefined, loose); expect(a.status, q).toBe('ok'); expect(figure(a), q).toBe(n);
+  // 0.2.7: the rows of a count are fixed by the count itself. The register's "documents" declares the join to departments, so a document with none is not one of
+  // its rows (asked alone it is not counted either), and a negation does not add it. A count that declares no such join keeps it, as before.
+  const bare: Parameters<typeof register>[0] = (o) => { delete o.metrics['document_count']!.joins; };
+  it('is counted by a negation across a link the question brings in, not over a join of the count\'s own', async () => {
+    const q = 'how many documents are not in Cartography';
+    for (const [patch, n, without] of [[bare, count((d) => d['department_id'] !== 1, loose.documents), 1], [undefined, count((d) => d['department_id'] !== null && d['department_id'] !== 1, loose.documents), 0]] as const) {
+      const a = await ask(q, patch, loose); expect(a.status, q).toBe('ok'); expect(figure(a), q).toBe(n);
+      const b = await ask('documents without a department', patch, loose); expect(b.status).toBe('ok'); expect(figure(b)).toBe(without);
+      const whole = figure(await ask('how many documents', patch, loose)); const inside = figure(await ask('how many documents in Cartography', patch, loose));
+      expect(Number(a && figure(a)) + Number(inside)).toBe(whole);
     }
   });
 });
@@ -57,7 +64,7 @@ describe('a negation that cannot be honoured for certain', () => {
       const a = await ask(q); expect(a.status, q).not.toBe('ok'); expect(a.rows, q).toEqual([]);
     }
     // 0.2.3: "without a department" is the missing LINK, and is honoured
-    const linkless = await ask('documents without a department', undefined, { departments, documents: documents.map((d) => (d['document_id'] === 7 ? { ...d, department_id: null } : d)), revisions }); expect(linkless.status).toBe('ok'); expect(figure(linkless)).toBe(1);
+    const linkless = await ask('documents without a department', (o) => { delete o.metrics['document_count']!.joins; }, { departments, documents: documents.map((d) => (d['document_id'] === 7 ? { ...d, department_id: null } : d)), revisions }); expect(linkless.status).toBe('ok'); expect(figure(linkless)).toBe(1);
     const a = await ask('how many documents not this year'); expect(a.reason).toBe('negation_not_supported'); expect(a.missing!.join(' ')).toMatch(/negation "not" is not supported/); expect(a.droppedWords).toContain('not');
   });
 });

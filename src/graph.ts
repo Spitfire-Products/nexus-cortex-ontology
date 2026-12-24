@@ -23,6 +23,11 @@ export function joinPath(ont: Ontology, metricId: string, extra: Iterable<string
   }
   return { joins: order, unreachable };
 }
+/**
+ * 0.2.7: the joins of the count's OWN definition: its `joins`, and the path to each of its own conditions, as when the metric is asked alone. They fix its rows:
+ * whatever a question adds, they keep their kind (a row with no partner over one of them is never added).
+ */
+export const ownJoins = (ont: Ontology, metricId: string): string[] => joinPath(ont, metricId, (ont.metrics[metricId]!.where ?? []).map((w) => ont.dimensions[w.dimension]!.entity)).joins;
 /** every entity a metric can reach (base + declared joins + anything forward-reachable). `reviewedOnly`: do not follow a join the draft only PROPOSED (`unreviewed: true`). */
 export function reachableEntities(ont: Ontology, metricId: string, o: { reviewedOnly?: boolean } = {}): Set<string> {
   const m = ont.metrics[metricId]!; const out = new Set<string>([m.base]); for (const jn of m.joins ?? []) { out.add(ont.joins![jn]!.from); out.add(ont.joins![jn]!.to); }
