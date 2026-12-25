@@ -96,7 +96,10 @@ describe('a 0.1.x ontology file answers exactly as before', () => {
       const e = new OntologyEngine({ ontology: loadOntology(EX), source: new MemorySource(buildPlant()), now: FIXTURE_NOW, ...(variant === 'unreviewed' ? { unreviewed: { source: 'plant' } } : {}) });
       expect(legacy.capturedFrom).toMatch(/0\.1\.4/);
       for (const c of legacy.variants[variant]!) { const got = await e.ask(c.question, c.choices ? { choices: c.choices } : {}); // (0.2.8: the list of what can be asked left `summary`; it is still in `interpretation`, which is compared as it was)
-        expect(strip(got), c.question).toEqual({ ...c.answer, summary: c.answer.summary.replace(/ (?:Known metrics|Definitions on [^:]+): .*$/, '') }); }
+        const now = strip(got) as { explain: string[] };
+        // (0.2.11: the statements quote every table and column name, which 0.1.4 did not; nothing else of the line may differ)
+        now.explain = now.explain.map((l) => (l.includes('[pushed down] SELECT') ? l.replace(/"([A-Za-z_]\w*)"/g, '$1') : l));
+        expect(now, c.question).toEqual({ ...c.answer, summary: c.answer.summary.replace(/ (?:Known metrics|Definitions on [^:]+): .*$/, '') }); }
     });
   }
 });

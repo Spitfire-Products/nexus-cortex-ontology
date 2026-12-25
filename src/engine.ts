@@ -4,18 +4,20 @@
 import type { Answer, AnswerSources, Clarification, DataSource, DefinitionUsed, Ontology, QuestionWords, Rewording, Row, SemanticFilter, SemanticQuery, Trust } from './types.js';
 import { GuardedSource } from './source.js';
 import { Linker } from './linker.js';
-import { checkRefusal, resolve, type Resolution } from './resolver.js';
+import { MUST_ASK, checkRefusal, onlyReading, resolve, type Resolution } from './resolver.js';
 import { causeWords, howTo, knownList, notACount, rewordings } from './refusal.js';
 import { conditionAfterColumn, identityColumns, numberColumns, orderColumns, parseOrdering, type OrderAsk } from './ordering.js';
 import { account, kindsNeeded, type Verdict } from './accounting.js';
 import { readSymbols, type SymbolReading } from './symbols.js';
+import { dateColumnsWith, identifierKind, nounsOf, parseCell, parseNeed, AUTHORSHIP, parseNotSince, parseTop, verbCounts, verbDate, type CellAsk, type NeedAsk, type NotSinceAsk, type TopAsk } from './asks.js';
 import { RulePlanner, validateSemanticQuery, type Planner } from './planner.js';
 import { PlanRefusal, allSteps, compile, validatePlan } from './compiler.js';
-import { defaultZone, isUtc, isZone, storedDay, wallClock } from './time.js';
+import { defaultZone, isUtc, isZone, parseTime, storedDay, wallClock } from './time.js';
+import { isExcluded } from './ontology.js';
 import { execute } from './executor.js';
 import { metricText } from './ontology.js';
-import { dimLabel, humanize } from './language.js';
-import { cell, ownEntry, toMs, unreviewedWarning } from './util.js';
+import { NEGATORS, codeKey, dimLabel, findCodes, humanize } from './language.js';
+import { cell, ownEntry, preprocess, renderSelect, stem, stripInvisible, toMs, tokenize, unreviewedWarning } from './util.js';
 import { maxRows, timeoutMs } from './ontology.js';
 import { appendJsonl, canonicalJson, ontologyHash, ontologyRevision, resultHashOf, sha256, sourcesOfLog, sourcesOfPlan } from './lineage.js';
 import { defaultTrust, lowestTrust, trustOf } from './trust.js';
@@ -99,6 +101,9 @@ function droppedAnswer(r: Resolution): Pick<Answer, 'status' | 'reason' | 'missi
   const summary = `Cannot answer: ${problems.length ? problems.map((p) => p.message).join('; ') : `no definition for ${r.ignored.map((w) => `"${w}"`).join(', ')}`}. Not used: ${r.ignored.join(', ')}. No figure is given, because it would answer a different question.${r.suggestions?.filter((x) => !isList(x)).map((x) => ' ' + x).join('') ?? ''}`;
   return { status: 'unanswerable', reason, missing, droppedWords: [...r.ignored], partial: true, ignored: [...r.ignored], summary };
 }
+
+/** 0.2.11: one column's reading of a top place */
+interface TopReading { dead: boolean; make: () => Answer | Promise<Answer> }
 
 export class OntologyEngine {
   readonly ontology: Ontology; readonly guarded: GuardedSource; readonly linker: Linker; readonly audit: AuditEntry[] = [];
@@ -254,7 +259,7 @@ export class OntologyEngine {
       // (a definition the data cannot answer is still named, as before 0.2.7: the person learns that it lacks a date or a column)
       if ((!kept.length && !noData.length) || (fromCheck && isScope(c) && dead.length)) return { list: [], dead: c };
       const only = kept.length === 1 && !noData.length ? kept[0]! : undefined;
-      if (only && c.kind !== 'dimension' && ownEntry(given, c.mention) === undefined && ownEntry(choices, c.mention) === undefined && (!dead.length || asksOn.has(only.key)))
+      if (only && c.kind !== 'dimension' && !MUST_ASK.has(c) && ownEntry(given, c.mention) === undefined && ownEntry(choices, c.mention) === undefined && (!dead.length || asksOn.has(only.key)))
         return { list: [], take: { mention: c.mention, id: only.i.id, dropped: dead.map((x) => bare(x.i.label)) } };
       const offered = all.filter((x) => kept.includes(x) || noData.includes(x)).map((x) => x.i);
       let ask = c.question;
@@ -334,6 +339,8 @@ export class OntologyEngine {
     const a = await this.guarded.scoped([], () => this.answer(question, opts).catch((e) => this.failed(e, question, 'ask')));
     // 0.2.8: a refusal as fields. Nothing below changes the status or gives a figure
     if (a.status === 'ok' || a.reason === 'source_error' || a.reason === 'internal_error') return a;
+    // (0.2.11) every reader gets the question without its invisible characters
+    question = stripInvisible(question);
     a.words ??= causeWords(question, a, this.ontology, this.linker, this.wall());
     if (a.status === 'ambiguous' || a.reason === 'not_a_count' || a.reason === 'write_or_ddl') return a;
     if (a.status === 'unanswerable') a.known = knownList(a, this.ontology);
@@ -378,9 +385,12 @@ export class OntologyEngine {
     const cx: Context = { ...(opts.choices ? { choices: opts.choices } : {}), ...(opts.allowPartial ? { allowPartial: true } : {}), kind: 'ask' as const };
     try { await this.init(); } catch (e) { return this.record(question, { ...empty(), status: 'refused', question, reason: 'source_error', summary: `Could not read the data source: ${(e as Error).message}` }, cx); }
     this.linker.forget(true);
+    // 0.2.11: the zero-width characters are invisible and are taken out, wherever they stand; the answer keeps the question as it was asked
+    const typed = question; question = stripInvisible(question);
+    if (typed !== question) cx.symbols = { asked: typed, text: question, read: [] };
     // 0.2.10: every symbol is read with its meaning, or the question is refused and the symbol named
     const sym = checkRefusal(question, this.ontology) ? undefined : readSymbols(question, this.ontology, this.linker);
-    if (sym && !sym.unread.length && sym.question !== question) { cx.symbols = { asked: question, text: sym.question, read: sym.read }; question = sym.question; }
+    if (sym && !sym.unread.length && sym.question !== question) { cx.symbols = { asked: typed, text: sym.question, read: sym.read }; question = sym.question; }
     // 0.2.9: "how do I …" asks how something is done. Decided before anything is read: a word of it that is also a stored value gives no figure
     const opening = checkRefusal(question, this.ontology) ? undefined : howTo(question, this.ontology, this.wall());
     if (opening) {
@@ -398,6 +408,8 @@ export class OntologyEngine {
     }
     const ordered = await this.ordering(question, opts.choices ?? {}, cx);
     if (ordered) return ordered;
+    const formed = await this.formed(question, opts.choices ?? {}, cx);
+    if (formed) return formed;
     const given = opts.choices ?? {}; const choices: Record<string, string> = { ...given };
     /** 0.2.7: the readings taken because only one can be counted */
     const taken: Array<{ mention: string; id: string; dropped: string[] }> = [];
@@ -538,7 +550,338 @@ export class OntologyEngine {
     return this.finish(question, sq, { ...r, definitions, interpretation: [...r.interpretation, how] }, cx, '', { ...o, dim });
   }
 
-  private async finish(question: string | null, sq: SemanticQuery, r: Resolution, cx: Context = {}, said = '', order?: OrderAsk & { dim: string }): Promise<Answer> {
+  /** 0.2.11: a column, a meaning or a record asked back */
+  private askBack(question: string, cx: Context, mention: string, kind: Clarification['kind'], text: string, interpretations: Clarification['interpretations'], reason: string): Answer {
+    const clarifications: Clarification[] = [{ kind, mention, question: text, interpretations }];
+    return this.record(question, { ...empty(), question, status: 'ambiguous', reason, clarifications, summary: clarificationText(clarifications) }, cx);
+  }
+  /** 0.2.11: a refusal of one of the four forms: what is missing is named, and no rewording is offered (it would be another question) */
+  private refuse(question: string, cx: Context, reason: string, why: string): Answer {
+    const a: Answer = { ...empty(), question, status: 'unanswerable', reason, missing: [why], summary: `Cannot answer: ${why}. No figure is given.` };
+    this.noRewording.add(a); return this.record(question, a, cx);
+  }
+  /**
+   * 0.2.11: the forms of `asks.ts`. Only where the usual reading gives no answer, and only a question read as a whole: else nothing is returned and the question
+   * takes the usual way.
+   */
+  private async formed(question: string, choices: Record<string, string>, cx: Context): Promise<Answer | undefined> {
+    const ont = this.ontology; if (checkRefusal(question, ont)) return undefined;
+    const top = parseTop(question, ont); const since = parseNotSince(question, ont); const need = parseNeed(question, ont); const one = parseCell(question, ont);
+    if (!top && !since && !need && !one) return undefined;
+    // (the follow-ups a yes / no offers, their value in quotes, are this form and nothing else)
+    if (one?.said) return this.oneCell(question, one, choices, cx);
+    const usual = await this.read(question, Object.keys(choices).length ? choices : undefined);
+    // "not published in the last two years" where "published" is also a stored value: the value or the date column, never chosen for the person
+    if (since && !since.empties && this.storedOn(since.verb).length && usual.status !== 'refused') return this.notBoth(question, since, choices, usual, cx);
+    if (usual.status === 'refused' || (usual.status === 'resolved' && !usual.ignored.length && !usual.problems?.length)) return undefined;
+    if (top) return usual.status === 'ambiguous' ? undefined : this.topPlace(question, top, choices, cx);
+    if (since) return usual.status === 'ambiguous' ? undefined : this.notSince(question, since, choices, cx);
+    if (need) return this.needs(question, need, choices, cx);
+    // (an ambiguity of the usual reading does not apply: a record is named by its identifier only)
+    return this.oneCell(question, one!, choices, cx);
+  }
+  /** a part of a question read as a count, with every word used */
+  private async counted(part: string, choices: Record<string, string>): Promise<{ r?: Resolution; asks?: Resolution }> {
+    const r = await this.read(part, Object.keys(choices).length ? choices : undefined);
+    if (r.status === 'ambiguous') return { asks: r };
+    if (r.status !== 'resolved' || !r.query || r.ignored.length || r.problems?.length || r.query.exists || r.query.groupBy?.length) return {};
+    const m = this.ontology.metrics[r.query.metric]!; if (m.agg !== 'count' && m.agg !== 'count_distinct') return {};
+    return (await this.vet(part, r.query, Object.keys(choices).length ? choices : undefined)).ok ? { r } : {};
+  }
+  /** the listed-value columns where this word is a whole stored value */
+  private storedOn(word: string): string[] { return Object.entries(this.ontology.dimensions).filter(([id, d]) => d.type === 'string' && this.linker.has(id) && this.linker.lookup(id, word).some((c) => [c.label, ...c.raws].some((r) => r.trim().toLowerCase() === word))).map(([id]) => id); }
+  private async notBoth(question: string, since: NotSinceAsk, choices: Record<string, string>, usual: Resolution, cx: Context): Promise<Answer | undefined> {
+    const ont = this.ontology; const mention = `not ${since.verb} ${since.period}`; const chosen = ownEntry(choices, mention);
+    const reads = usual.status === 'ambiguous' || (usual.status === 'resolved' && !usual.ignored.length && !usual.problems?.length);
+    // (the value reading is the usual one)
+    if (chosen === 'value' && reads) return undefined;
+    // (only the date reading can be read: it is the one there is)
+    if (chosen === 'date' || !reads) return (await this.notSince(question, since, choices, cx)) ?? (chosen === 'date' ? this.refuse(question, cx, 'dropped_words', `"${mention}" cannot be read on ${since.dims.map((d) => dimLabel(ont, d)).join(' or ')} in this question`) : undefined);
+    const got = await this.counted(since.rest, choices); const q = usual.query;
+    const on = q?.time ? dimLabel(ont, q.time.dimension ?? ont.metrics[q.metric]!.time!) : undefined;
+    const readings = [
+      { id: 'value', label: `the value "${since.verb}" (${this.storedOn(since.verb).map((d) => dimLabel(ont, d)).join(', ')}) is left out${on ? `; "${since.period}" is read on ${on}` : ''}` },
+      ...(got.r && !got.r.query!.time && since.dims.some((d) => ont.dimensions[d]!.entity === ont.metrics[got.r!.query!.metric]!.base) ? [{ id: 'date', label: `no ${since.dims.map((d) => dimLabel(ont, d)).join(' or ')} ${since.period}` }] : []),
+    ];
+    return this.askBack(question, cx, mention, 'value', `"${mention}" can be read on the stored value "${since.verb}" or on the date it was ${since.verb}. Which do you mean?`, readings, 'ambiguous_value');
+  }
+  private pluralOf(entity: string): string { return nounsOf(this.ontology, entity).find((n) => n.endsWith('s')) ?? humanize(entity); }
+  private async topPlace(question: string, top: TopAsk, choices: Record<string, string>, cx: Context): Promise<Answer | undefined> {
+    const ont = this.ontology; const found: Array<{ d: string; r: TopReading }> = [];
+    // "which type published the most": the column is not the one of the person who did it, so the verb is not read
+    if (top.notAgent) return this.refuse(question, cx, 'dropped_words', `the word "${top.verb}" is not read: the column asked about is not the one that says who ${top.verb === 'written' ? 'wrote' : top.verb}`);
+    for (const d of top.dims) { const r = await this.topOn(question, top, d, choices, cx); if (r) found.push({ d, r }); }
+    // a column is offered only when its whole reading can be run
+    const live = found.filter((x) => !x.r.dead);
+    if (top.dims.length === 1 || !live.length) return found[0]?.r.make();
+    const chosen = live.find((x) => x.d === ownEntry(choices, top.mention));
+    return chosen ? chosen.r.make() : this.askBack(question, cx, top.mention, 'dimension', `"${top.mention}" of which column?`, live.map(({ d }) => ({ id: d, label: `${dimLabel(ont, d)} (${d})` })), 'ambiguous_dimension');
+  }
+  /** the top place grouped by one column: what answers it (not run or recorded until `make`); `dead` = this column gives no figure and no further question */
+  private async topOn(question: string, top: TopAsk, dim: string, choices: Record<string, string>, cx: Context): Promise<TopReading | undefined> {
+    const ont = this.ontology; const entity = ont.dimensions[dim]!.entity;
+    const no = (reason: string, why: string): TopReading => ({ dead: true, make: () => this.refuse(question, cx, reason, why) });
+    const ask = (mention: string, kind: Clarification['kind'], text: string, list: Clarification['interpretations'], reason: string): TopReading => ({ dead: false, make: () => this.askBack(question, cx, mention, kind, text, list, reason) });
+    const rest = Object.fromEntries(Object.entries(choices).filter(([k]) => k !== top.mention && k !== top.verb));
+    // with a verb, the period is taken out and read here: it applies only to a date the verb or its definition owns
+    const when = top.verb && top.rest ? parseTime(preprocess(top.rest), ont.time, this.wall()) : undefined;
+    const after = when ? preprocess(top.rest).replace(when.matched, ' ').replace(/(?:^| )(?:in|during|for|over|within)(?=\s*$)/, ' ').replace(/\s+/g, ' ').trim() : top.rest;
+    const noun = top.noun || this.pluralOf(entity);
+    const got = await this.counted(`how many ${noun} ${after}`.trim(), rest);
+    // (a reading of the period or of a value: asked back as it is, its rewordings are of another question)
+    const relay = (asks: Resolution): TopReading => ({ dead: false, make: () => { const list = asks.clarifications.map((c) => ({ ...c, interpretations: c.interpretations.map((i) => ({ ...i, label: i.label.replace(/; (ask: .*|answer with choices)$/, '') })) })); return this.record(question, { ...empty(), question, status: 'ambiguous', reason: asks.reason ?? 'ambiguous', clarifications: list, summary: clarificationText(list) }, cx); } });
+    if (got.asks) return relay(got.asks);
+    if (!got.r || (top.verb && got.r.query!.time)) return undefined;
+    let sq: SemanticQuery = { ...got.r.query!, groupBy: [dim] }; let used = got.r.definitions; let said = '';
+    if (top.verb) {
+      // a verb says which rows count: the file's definition of it, else a stored status that is the verb's own word. With neither there is no figure
+      const counting = ont.metrics[sq.metric]!; const found = verbCounts(ont, top.verb, counting.base, top.noun);
+      const some = found.exact.length ? found.exact : found.plain; const offered = some.length ? some : found.narrow;
+      const chosen = some.length === 1 ? some[0]! : offered.find((id) => id === ownEntry(choices, top.verb));
+      const named = (id: string): string => ont.metrics[id]!.label ?? humanize(id);
+      if (!chosen && offered.length) return ask(top.verb, 'metric', `"${top.verb}" can be counted by ${offered.length === 1 ? 'a definition that says more than the question' : 'more than one definition'}. Which one?`, offered.map((id) => ({ id, label: `${named(id)} (${id})` })), 'ambiguous_metric');
+      if (chosen) {
+        const m = ont.metrics[chosen]!; const carried = (counting.where ?? []).every((w) => (m.where ?? []).some((x) => JSON.stringify(x) === JSON.stringify(w)));
+        const same = m.base === counting.base && carried;
+        // (the noun's own conditions, or a condition read on another table, cannot be moved to the definition)
+        if (!same && (after || (top.noun && !found.exact.includes(chosen)))) return no('dropped_words', `the word "${top.verb}" is the definition "${named(chosen)}", which cannot be counted together with "${`${top.noun} ${top.rest}`.trim()}"`);
+        sq = same ? { ...sq, metric: chosen } : { metric: chosen, groupBy: [dim] };
+        used = [{ id: chosen, kind: 'metric', definition: metricText(ont, chosen) }, ...used.filter((d) => d.kind !== 'metric' && same)];
+        said = `Counted with the definition ${chosen}, because the question says "${top.verb}".`;
+      } else {
+        // the table of the column has its own count for the verb, and the noun asked is another table's
+        const theirs = found.elsewhere.find((id) => ont.metrics[id]!.base === entity);
+        if (theirs) return no('dropped_words', `the word "${top.verb}" is the definition "${named(theirs)}", which does not count ${this.pluralOf(counting.base)}`);
+        // who wrote / owns: the column of the person carries the whole meaning, so the plain count per that column is the reading
+        if (AUTHORSHIP.has(top.verb)) said = `Counted: ${this.pluralOf(counting.base)} per ${dimLabel(ont, dim)}.`;
+        else {
+        // "who published the most" = "how many published documents per publisher", only where "published" is a stored status
+        const status = this.storedOn(top.verb).filter((d) => /status|state|stage|phase|lifecycle/i.test(`${ont.dimensions[d]!.column} ${(ont.dimensions[d]!.synonyms ?? []).join(' ')}`));
+        const unread = `the word "${top.verb}" is not read: no count of yours is called by it and no status holds the value "${top.verb}". Add a count with the synonym "${top.verb}" whose conditions say which rows it is`;
+        if (!status.length) return no('dropped_words', unread);
+        const valued = await this.counted(`how many ${top.verb} ${noun} ${after}`.trim(), rest);
+        if (valued.asks) return relay(valued.asks);
+        const q = valued.r?.query; const is = q?.filters?.filter((f) => status.includes(f.dimension) && f.op === 'eq' && String(f.value).toLowerCase() === top.verb) ?? [];
+        if (!q || q.metric !== sq.metric || is.length !== 1 || q.filters!.length !== (sq.filters?.length ?? 0) + 1) return no('dropped_words', unread);
+        sq = { ...q, groupBy: [dim] }; used = valued.r!.definitions;
+        said = `Counted: ${this.pluralOf(counting.base)} whose ${dimLabel(ont, is[0]!.dimension)} is "${top.verb}", per ${dimLabel(ont, dim)}.`;
+        }
+      }
+      if (when) {
+        const m = ont.metrics[sq.metric]!; const own = Object.keys(ont.dimensions).filter((id) => ont.dimensions[id]!.type === 'date' && ont.dimensions[id]!.entity === m.base && verbDate(ont, id, top.verb));
+        const theirs = chosen && m.time ? [m.time] : [];
+        const dates = m.time && chosen && own.includes(m.time) ? [m.time] : [...new Set([...own, ...theirs])];
+        if (!dates.length) return no('no_time_dimension', `"${when.matched}" is not read: no date column records when it was ${top.verb}`);
+        const date = dates.length === 1 ? dates[0]! : dates.find((d) => d === ownEntry(choices, when.matched));
+        if (!date) return ask(when.matched, 'dimension', `"${when.matched}" by which date?`, dates.map((d) => ({ id: d, label: `${dimLabel(ont, d)} (${d})` })), 'ambiguous_dimension');
+        // (as two conditions on that date: it need not be the date the definition reads a period on)
+        sq = { ...sq, filters: [...(sq.filters ?? []), { dimension: date, op: 'gte', value: when.range.from }, { dimension: date, op: 'lte', value: when.range.to }] };
+        used = [...used, { id: date, kind: 'dimension', definition: `${ont.dimensions[date]!.entity}.${ont.dimensions[date]!.column}` }];
+        said = `${said} The period (${when.range.from} to ${when.range.to}) is read on ${dimLabel(ont, date)}.`;
+      }
+    }
+    if (validateSemanticQuery(ont, sq).length) return undefined;
+    try { if (validatePlan(ont, await compile(ont, sq, this.guarded, this.linker, [], this.zone)).length) return undefined; } catch (e) { if (e instanceof PlanRefusal) return undefined; throw e; }
+    const definitions = [...used, { id: dim, kind: 'dimension' as const, definition: `${ont.dimensions[dim]!.entity}.${ont.dimensions[dim]!.column}` }];
+    const reading = got.r;
+    return { dead: false, make: () => this.finish(question, sq, { ...reading, definitions, query: sq }, cx, said, undefined, { dim, asked: top.mention }) };
+  }
+  private async notSince(question: string, ask: NotSinceAsk, choices: Record<string, string>, cx: Context): Promise<Answer | undefined> {
+    const ont = this.ontology; const mention = `not ${ask.verb}`;
+    const rest = Object.fromEntries(Object.entries(choices).filter(([k]) => k !== mention));
+    const got = await this.counted(ask.rest, rest);
+    if (!got.r || got.r.query!.time) return undefined;
+    const base = ont.metrics[got.r.query!.metric]!.base; const dims = ask.dims.filter((d) => ont.dimensions[d]!.entity === base); if (!dims.length) return undefined;
+    const dim = dims.length === 1 ? dims[0]! : dims.find((d) => d === ownEntry(choices, mention));
+    if (!dim) return this.askBack(question, cx, mention, 'dimension', `"${mention}" by which date?`, dims.map((d) => ({ id: d, label: `${dimLabel(ont, d)} (${d})` })), 'ambiguous_dimension');
+    const read = parseTime(preprocess(ask.period), ont.time, this.wall()); if (!read || read.matched.length < 6) return undefined;
+    const from = read.range.from; const label = dimLabel(ont, dim); const filters = got.r.query!.filters ?? []; const column = ont.dimensions[dim]!;
+    const before: SemanticFilter = { dimension: dim, op: 'lt', value: from };
+    let n: number;
+    try {
+      const none = await execute(ont, await compile(ont, { ...got.r.query!, filters: [...filters, { dimension: dim, op: 'empty', value: null }] }, this.guarded, this.linker, [], this.zone), this.guarded, this.linker);
+      n = none.groups[0]?.value ?? 0;
+    } catch (e) { if (e instanceof PlanRefusal) return undefined; throw e; }
+    // rows with no date: "not revised" may mean them or not, and the words do not say which. No figure until the person says
+    const about = `no ${label}`; const empties = ask.empties ?? (ownEntry(choices, about) === 'counted' ? 'counted' : ownEntry(choices, about) === 'left_out' ? 'left_out' : undefined);
+    if (n && !empties) {
+      const stem_ = question.replace(/[\s?.!]+$/u, '');
+      const offered = await Promise.all(([['counted', `count them as not ${ask.verb}`, 'counting'], ['left_out', `leave them out: only a ${label} before ${from} counts`, 'leaving out']] as const).map(async ([id, text, word]) => {
+        const next = `${stem_} ${word} those with no ${label}`; const back = parseNotSince(next, ont);
+        // (nothing is suggested that would not be read as this very choice)
+        const works = back?.empties === id && back.dims.includes(dim) && back.rest === ask.rest && (await this.wouldRun(next)).query === undefined;
+        return { id, label: text, ...(works ? { ask: next } : {}) };
+      }));
+      return this.askBack(question, cx, about, 'value', `${n} ${n === 1 ? 'row' : 'rows'} counted here ${n === 1 ? 'has' : 'have'} no ${label} (column ${ont.entities[column.entity]!.table}.${column.column}). Is a row with no ${label} "not ${ask.verb}"?`, offered, 'ambiguous_value');
+    }
+    const counted = empties === 'counted' && n > 0;
+    const sq: SemanticQuery = { ...got.r.query!, filters: [...filters, counted ? { dimension: '', op: 'any', value: [before, { dimension: dim, op: 'empty', value: null }] } : before] };
+    if (validateSemanticQuery(ont, sq).length) return undefined;
+    const said = !n ? `No row counted here is without a ${label}.` : counted ? `${n} of them ${n === 1 ? 'has' : 'have'} no ${label}: counted as not ${ask.verb}, as you chose.` : `${n} ${n === 1 ? 'row has' : 'rows have'} no ${label}: left out, as you chose.`;
+    const interpretation = [...got.r.interpretation, `"${ask.said}" -> no ${dim} on or after ${from}: the date is before ${from}${counted ? ', or there is none' : ''}`, `conditions on a date column compare calendar days in time zone ${this.zone}`];
+    const definitions = [...got.r.definitions, { id: dim, kind: 'dimension' as const, definition: `${column.entity}.${column.column}` }];
+    return this.finish(question, sq, { ...got.r, interpretation, definitions }, cx, said);
+  }
+  /** "need review": never a figure without a choice. Offered = the readings that honour every word of the question */
+  private async needs(question: string, need: NeedAsk, choices: Record<string, string>, cx: Context): Promise<Answer | undefined> {
+    const ont = this.ontology; const noun = this.pluralOf(need.entity);
+    const got = await this.counted(`how many ${noun}`, {}); if (!got.r || ont.metrics[got.r.query!.metric]!.base !== need.entity) return undefined;
+    const word = stem(need.word); const range = need.period ? parseTime(need.period, ont.time, this.wall())?.range : undefined; if (need.period && !range) return undefined;
+    const dates = range ? dateColumnsWith(ont, need.entity, need.word) : [];
+    const values = Object.entries(ont.dimensions).filter(([id, d]) => d.entity === need.entity && d.type !== 'date' && this.linker.has(id)).flatMap(([id]) => this.linker.lookup(id, need.word).map((cl) => ({ dim: id, label: cl.label })));
+    const metrics = Object.entries(ont.metrics).filter(([, m]) => m.base === need.entity && m.agg === 'count' && m.where?.length
+      // (a definition of the opposite, "documents not due for review", is no meaning of "need review")
+      && m.synonyms.some((x) => { const t = tokenize(x.toLowerCase()); return t.map(stem).includes(word) && !t.some((w) => NEGATORS.has(w)); })).map(([id]) => id);
+    const others = [...values.map((v) => `the ${dimLabel(ont, v.dim)} "${v.label}"`), ...metrics.map((id) => `the definition "${ont.metrics[id]!.label ?? humanize(id)}"`)];
+    const readings: Array<{ id: string; label: string; filters: SemanticFilter[]; metric?: string }> = range
+      ? dates.map((d) => ({ id: `period:${d}`, label: `${dimLabel(ont, d)} in ${range.from} to ${range.to}`, filters: [{ dimension: d, op: 'gte', value: range.from }, { dimension: d, op: 'lte', value: range.to }] }))
+      : [...values.map((v) => ({ id: `${v.dim}=${v.label}`, label: `the ${dimLabel(ont, v.dim)} "${v.label}"`, filters: [{ dimension: v.dim, op: 'eq', value: v.label } as SemanticFilter] })), ...metrics.map((id) => ({ id: `metric:${id}`, label: `the definition "${ont.metrics[id]!.label ?? humanize(id)}"`, filters: [], metric: id }))];
+    // nothing honours every word (no date for the period): the question keeps the usual refusal, with what `try` offers there
+    if (!readings.length) return undefined;
+    const chosen = readings.find((x) => x.id === ownEntry(choices, need.word));
+    if (!chosen) return this.askBack(question, cx, need.word, 'value', `"${need.phrase}" is not a definition here. Which do you mean?${range && others.length ? ` ("${need.word}" is also ${others.join(' and ')}, which has no date for "${need.period}".)` : ''}`, readings.map(({ id, label }) => ({ id, label })), 'ambiguous_value');
+    const sq: SemanticQuery = chosen.metric ? { metric: chosen.metric } : { ...got.r.query!, filters: [...(got.r.query!.filters ?? []), ...chosen.filters] };
+    if (validateSemanticQuery(ont, sq).length) return undefined;
+    const dims = chosen.filters.slice(0, 1).map((f) => ({ id: f.dimension, kind: 'dimension' as const, definition: `${ont.dimensions[f.dimension]!.entity}.${ont.dimensions[f.dimension]!.column}` }));
+    const definitions: DefinitionUsed[] = chosen.metric ? [{ id: chosen.metric, kind: 'metric', definition: metricText(ont, chosen.metric) }] : [...got.r.definitions, ...dims];
+    const interpretation = [`"${need.phrase}${need.period ? ` ${need.period}` : ''}" -> ${chosen.label} (your choice)`];
+    const said = range ? `An earlier date (overdue) and no date are not counted.` : '';
+    return this.finish(question, sq, { ...got.r, interpretation, definitions, query: sq }, cx, said);
+  }
+  /** one record's cell: a record is named by its own identifier in its own table, and by nothing else */
+  private async oneCell(question: string, ask: CellAsk, choices: Record<string, string>, cx: Context): Promise<Answer | undefined> {
+    const ont = this.ontology;
+    const linked = Object.entries(ont.dimensions).filter(([id, d]) => d.type === 'string' && this.linker.has(id)).map(([id]) => id);
+    const noun = (e: string): string => nounsOf(ont, e)[0]!;
+    const fold = (x: unknown): string => String(x).trim().toLowerCase();
+    type Held = { e: string; d: string; raws: string[] };
+    /** the records the code names (its identifier), and the identifier-like columns that hold it twice and so name no one record */
+    const own: Held[] = []; const twice: Array<{ e: string; d: string; n: number }> = []; const identifiers: string[] = [];
+    try {
+      // (every identifier column is read, listed values or not: a code two tables carry is never answered from the one that happens to be listed)
+      for (const d of Object.keys(ont.dimensions).filter((id) => ont.dimensions[id]!.values?.sample !== false)) {
+        const x = ont.dimensions[d]!; const kind = identifierKind(ont, d); if (!kind || (ask.entities && !ask.entities.includes(x.entity))) continue;
+        const table = ont.entities[x.entity]!.table; const cap = maxRows(ont);
+        // (a reading of the values, as the sampling is: not a statement of the answer)
+        const stored = (await this.guarded.sampling(() => this.guarded.fetch(table, { columns: [x.column], limit: cap + 1 }))).map((r) => cell(r, x.column)).filter((v) => v !== null && v !== undefined && fold(v) !== '').map(String);
+        if (stored.length > cap) return this.refuse(question, cx, 'row_cap', `${table} has more than ${cap} rows: "${ask.code}" cannot be shown to name one record`);
+        // whole, as written (the case aside); only where nothing is so written, the same letter and digit groups with other separators, and one such value
+        let raws = stored.filter((v) => fold(v) === fold(ask.code));
+        if (!raws.length) { raws = stored.filter((v) => codeKey(v) === codeKey(ask.code)); if (new Set(raws.map(fold)).size > 1) return this.refuse(question, cx, 'ambiguous_value', `"${ask.code}" is not stored as written, and ${[...new Set(raws)].slice(0, 4).map((v) => `"${v}"`).join(', ')} differ from it only in their separators`); }
+        const unique = new Set(stored.map(fold)).size === stored.length;
+        if (kind === 'unique' && !unique) { if (raws.length) twice.push({ e: x.entity, d, n: raws.length }); continue; }
+        identifiers.push(d); if (raws.length) own.push({ e: x.entity, d, raws: [...new Set(raws)] });
+      }
+    } catch (e) { return this.record(question, { ...empty(), question, status: 'refused', reason: 'source_error', summary: `The data source failed: ${(e as Error).message}` }, cx); }
+    if (!own.length) {
+      const there = (ask.entities ?? []).map(noun).join(' or ');
+      if (twice.length) return this.refuse(question, cx, 'ambiguous_value', `"${ask.code}" stands in ${twice.map((t) => t.d).join(', ')}, whose values are not unique: it names no one record`);
+      // (a column that only holds the code never names a record)
+      const elsewhere = linked.filter((d) => !identifiers.includes(d) && (!ask.entities || ask.entities.includes(ont.dimensions[d]!.entity)) && this.linker.lookupCode(d, ask.code).length);
+      const codeLike = identifiers.filter((d) => this.linker.clusters(d).some((c) => [...c.raws].some((r) => findCodes(r.toLowerCase()).length)));
+      const labels = [...new Set((codeLike.length ? codeLike : identifiers).map((d) => dimLabel(ont, d)))].join(' or ');
+      const only = elsewhere.length ? ` (it stands in ${elsewhere.join(', ')}, which does not name a record)` : '';
+      if (ask.entities) return this.refuse(question, cx, 'unknown_value', identifiers.length ? `no ${there} record has the ${labels} "${ask.code}"${only}` : `no column is declared as the identifier of a ${there}, so "${ask.code}" cannot name one${only}: add a unique column named code, id or number`);
+      if (elsewhere.length) return this.refuse(question, cx, 'unknown_value', `"${ask.code}" is not the identifier of any record${only}`);
+      return codeLike.length ? this.refuse(question, cx, 'unknown_value', `no record with the ${labels} "${ask.code}"`) : undefined;
+    }
+    const entities = [...new Set(own.map((h) => h.e))];
+    // another table holds the code in a column that would name its record, were its values unique: with no noun said, neither table is chosen
+    const other = ask.entities ? undefined : twice.find((t) => !entities.includes(t.e));
+    if (other) return this.refuse(question, cx, 'ambiguous_value', `"${ask.code}" is the identifier of ${entities.map((e) => `a ${noun(e)}`).join(' and of ')}, and it also stands in ${other.d}, whose values are not unique: name the table before the code ("${noun(entities[0]!)} ${ask.code}")`);
+    type Reading = { id: string; label: string; entity: string; dim?: string; metric?: string; value?: string; /** the record is NOT that value */ not?: boolean; /** the value was read from its head */ head?: boolean; /** never taken without a choice */ must?: boolean };
+    const readingsOf = (e: string): Reading[] => {
+      if (ask.kind === 'column') return ask.dims.filter((d) => ont.dimensions[d]!.entity === e).map((d) => ({ id: d, label: `${dimLabel(ont, d)} (${d})`, entity: e, dim: d }));
+      const columns = linked.filter((d) => ont.dimensions[d]!.entity === e);
+      const stored = (d: string, words: string): Reading[] => {
+        // the whole value; else the one value these words head (the rule of the count), which the summary then says
+        const whole = this.linker.lookup(d, words).map((cl): Reading => ({ id: `${d}=${cl.label}`, label: `the ${dimLabel(ont, d)} "${cl.label}"`, entity: e, dim: d, value: cl.label }));
+        if (whole.length) return whole;
+        const head = onlyReading(this.linker, d, words); const cl = head === undefined ? undefined : this.linker.lookup(d, head)[0];
+        return cl ? [{ id: `${d}=${cl.label}`, label: `the ${dimLabel(ont, d)} "${cl.label}"`, entity: e, dim: d, value: cl.label, head: true }] : [];
+      };
+      if (ask.said === 'value') return ask.dims.filter((d) => columns.includes(d)).flatMap((d) => stored(d, ask.words));
+      if (ask.said === 'other') return columns.flatMap((d) => stored(d, ask.words).map((x): Reading => ({ ...x, id: `not:${x.id}`, label: `other than ${x.label}`, not: true })));
+      const names = new Set([ask.words, ...nounsOf(ont, e).map((n) => `${ask.words} ${n}`)].map((x) => tokenize(x).map(stem).join(' ')));
+      const metrics = Object.entries(ont.metrics).filter(([, m]) => m.base === e && m.agg === 'count' && m.where?.length && m.synonyms.some((x) => names.has(tokenize(x.toLowerCase()).map(stem).join(' ')))).map(([id]): Reading => ({ id: `metric:${id}`, label: `the definition "${ont.metrics[id]!.label ?? humanize(id)}"`, entity: e, metric: id }));
+      const values = columns.flatMap((d) => stored(d, ask.words));
+      // "not approved" beside a stored "Not Approved": the value, or other than "approved". As the count does, ask; a definition of the phrase is the file's own word
+      const without = tokenize(ask.words).filter((w) => !NEGATORS.has(w)).join(' ');
+      if (metrics.length || !values.length || !without || without === tokenize(ask.words).join(' ')) return [...metrics, ...values];
+      const negated = columns.flatMap((d) => stored(d, without).map((x): Reading => ({ ...x, id: `not:${x.id}`, label: `other than ${x.label}`, not: true })));
+      return [...values.map((x): Reading => ({ ...x, must: true })), ...negated.map((x): Reading => ({ ...x, must: true }))];
+    };
+    const missing = (e: string): Answer => (ask.kind === 'is'
+      ? this.refuse(question, cx, 'dimension_unknown', `no definition says what "${ask.words}" means for a ${noun(e)}: add a count with the synonym "${ask.words} ${this.pluralOf(e)}" whose conditions say which records are`)
+      : this.refuse(question, cx, 'dimension_unknown', ask.dims.length ? `"${ask.words}" is a column of another table than the ${noun(e)} "${ask.code}"` : `${ask.lacking}: add such a column to the definitions of the ${noun(e)}`));
+    // one code, two tables: never chosen for the person. Only a table that can answer is offered; every table that has the code is named
+    let entity = entities[0]!;
+    if (entities.length > 1) {
+      const able = entities.filter((e) => readingsOf(e).length); const chosen = able.find((e) => e === ownEntry(choices, ask.code));
+      if (!able.length) return missing(entity);
+      if (!chosen) return this.askBack(question, cx, ask.code, 'value', `"${ask.code}" is the identifier of ${entities.map((e) => `a ${noun(e)}`).join(' and of ')}.${able.length < entities.length ? ` Only the ${able.map(noun).join(' and the ')} can answer "${ask.words}".` : ''} Which do you mean?`, able.map((e) => ({ id: e, label: `the ${noun(e)} ${ask.code}` })), 'ambiguous_value');
+      entity = chosen;
+    }
+    const readings = readingsOf(entity); if (!readings.length) return missing(entity);
+    const reading = readings.length === 1 && !readings[0]!.must ? readings[0]! : readings.find((x) => x.id === ownEntry(choices, ask.words));
+    if (!reading && readings.some((x) => x.must)) {
+      // the two readings as questions a person can ask next; one is printed only when it is read as that very question
+      const named = `${noun(entity)} ${ask.code}`;
+      const offered = readings.map((x) => {
+        const next = x.not ? `is ${named} other than "${x.value}"` : `is the ${dimLabel(ont, x.dim!)} of ${named} the stored value "${x.value}"`;
+        const back = parseCell(next, ont); const works = !!back?.said && !String(x.value).includes('"') && (x.not || back.dims.includes(x.dim!));
+        return { id: x.id, label: `${x.not ? `other than ${dimLabel(ont, x.dim!)} "${x.value}"` : `the stored value "${x.value}" of ${dimLabel(ont, x.dim!)}`}${works ? `; ask: ${next}` : ''}`, ...(works ? { ask: next } : {}) };
+      });
+      return this.askBack(question, cx, ask.words, 'value', `"${ask.words}" can be read in more than one way here. Which do you mean?`, offered, 'ambiguous_value');
+    }
+    if (!reading) return this.askBack(question, cx, ask.words, 'dimension', `"${ask.words}" can mean more than one thing. Which one?`, readings.map(({ id, label }) => ({ id, label })), 'ambiguous_dimension');
+    const keys = own.filter((h) => h.e === reading.entity);
+    if (keys.length > 1) return this.refuse(question, cx, 'ambiguous_value', `"${ask.code}" stands in more than one identifier column of ${noun(reading.entity)} (${keys.map((h) => h.d).join(', ')})`);
+    const key = keys[0]!.d; const keyColumn = ont.dimensions[key]!.column; const table = ont.entities[reading.entity]!.table;
+    const raws = keys[0]!.raws; const cluster = this.linker.lookupCode(key, ask.code).find((c) => c.raws.has(raws[0]!));
+    // the columns shown: the one asked, or the ones the definition's conditions are on
+    const shown = reading.dim ? [reading.dim] : [...new Set((ont.metrics[reading.metric!]!.where ?? []).map((w) => w.dimension))].filter((d) => ont.dimensions[d]!.entity === reading.entity && d !== key);
+    const columns = [...new Set([keyColumn, ...shown.map((d) => ont.dimensions[d]!.column)])];
+    const excluded = columns.find((c) => isExcluded(ont, table, c));
+    if (excluded) return this.record(question, { ...empty(), question, status: 'refused', reason: 'excluded_column', missing: [`${table}.${excluded}`], summary: `Refused: ${table}.${excluded} is excluded by governance. No figure is given.` }, cx);
+    const where = [{ col: keyColumn, op: 'in' as const, value: raws }]; const cap = 50;
+    let rows: Row[]; let yes: boolean | undefined;
+    try {
+      rows = await this.guarded.fetch(table, { columns, where, limit: cap });
+      if (reading.metric) {
+        // a count filters by the value as the linker groups it: where that group holds another record's identifier too, the count cannot say which
+        const also = [...(cluster?.raws ?? [])].filter((v) => !raws.some((r) => fold(r) === fold(v)));
+        if (this.linker.has(key) && (!cluster || also.length)) return this.refuse(question, cx, 'ambiguous_value', `"${ask.code}" cannot be told from ${also.length ? `"${also[0]}"` : 'other values'} in a count`);
+        const res = await execute(ont, await compile(ont, { metric: reading.metric, filters: [{ dimension: key, op: 'eq', value: cluster?.label ?? raws[0]! }] }, this.guarded, this.linker, [], this.zone), this.guarded, this.linker);
+        const n = res.groups[0]?.value ?? 0; yes = n > 0;
+        if (n > 0 && n < rows.length) return this.refuse(question, cx, 'ambiguous_value', `${rows.length} records carry "${ask.code}", and only ${n} of them ${n === 1 ? 'is' : 'are'} "${ask.words}"`);
+      }
+    } catch (e) {
+      if (e instanceof PlanRefusal) return this.refuse(question, cx, e.reason, e.message);
+      return this.record(question, { ...empty(), question, status: 'refused', reason: 'source_error', summary: `The data source failed: ${(e as Error).message}` }, cx);
+    }
+    if (!rows.length) return this.refuse(question, cx, 'unknown_value', `no ${noun(reading.entity)} record has the ${dimLabel(ont, key)} "${ask.code}"`);
+    const cellOf = (row: Row, d: string): unknown => { const x = ont.dimensions[d]!; const v = cell(row, x.column); if (v === null || v === undefined || v === '') return null; return x.type === 'date' ? storedDay(v, this.zone, x.format === 'epoch_ms') ?? v : v; };
+    const said = (row: Row): string => JSON.stringify(shown.map((d) => cellOf(row, d)));
+    if (new Set(rows.map(said)).size > 1) return this.refuse(question, cx, 'ambiguous_value', `${rows.length >= cap ? `at least ${cap}` : rows.length} records carry "${ask.code}", and they differ in ${shown.map((d) => dimLabel(ont, d)).join(', ')}`);
+    if (reading.value !== undefined) { const is = this.linker.lookup(reading.dim!, String(cell(rows[0]!, ont.dimensions[reading.dim!]!.column) ?? '')).some((cl) => cl.label === reading.value); yes = reading.not ? !is : is; }
+    const record = String(cell(rows[0]!, keyColumn)); const first = rows[0]!;
+    const verdict = yes === undefined ? undefined : yes ? 'yes' : 'no';
+    const row: Row = { [key]: record, ...Object.fromEntries(shown.map((d) => [d, cellOf(first, d)])), ...(verdict ? { [ask.words]: verdict } : {}) };
+    const sql = renderSelect(table, columns, where, cap);
+    const values = shown.map((d) => `${dimLabel(ont, d)} = ${cellOf(first, d) === null ? 'not recorded' : String(cellOf(first, d))}`).join(', ');
+    const what = `${noun(reading.entity)} ${record}`;
+    const asRead = reading.head ? ` "${ask.words}" read as the stored value "${reading.value}".` : '';
+    const summary = `${verdict ? (reading.not ? `${what} is ${verdict === 'yes' ? 'other than' : 'not other than'} "${reading.value}" (${values}).` : `${what} is ${verdict === 'yes' ? '' : 'not '}"${ask.said ? reading.value : ask.words}" (${reading.label}${values ? `; ${values}` : ''}).`) : `${what}: ${values}.`}${asRead}`;
+    const definitions: DefinitionUsed[] = [...[...new Set([key, ...shown])].map((id): DefinitionUsed => ({ id, kind: 'dimension', definition: `${ont.dimensions[id]!.entity}.${ont.dimensions[id]!.column}` })), ...(reading.metric ? [{ id: reading.metric, kind: 'metric' as const, definition: metricText(ont, reading.metric) }] : [])];
+    const a: Answer = { ...empty(), question, status: 'ok', columns: Object.keys(row).map((name) => ({ name })), rows: [row], explain: [`1. [pushed down] ${sql}`], definitionsUsed: definitions, summary,
+      record: { entity: reading.entity, table, identifier: key, column: keyColumn, value: record },
+      interpretation: [`"${ask.words}" -> ${reading.label} of the ${noun(reading.entity)} whose ${dimLabel(ont, key)} (${table}.${keyColumn}) is ${record}`], ...(rows.length > 1 ? { warnings: [`${rows.length >= cap ? `At least ${cap}` : rows.length} records carry this ${dimLabel(ont, key)}; they hold the same.`] } : {}) };
+    const sources: AnswerSources = { tables: [table], columns: columns.map((c) => `${table}.${c}`).sort(), joins: [], definitions: [{ kind: 'entity', id: reading.entity, trust: trustOf(ont, 'entity', reading.entity, this.fallbackTrust) }, ...definitions.map((d) => ({ kind: d.kind as 'dimension' | 'metric', id: d.id, trust: trustOf(ont, d.kind as 'dimension' | 'metric', d.id, this.fallbackTrust) }))], ontologyRevision: this.revision, ontologyHash: this.hash };
+    return this.record(question, a, { ...cx, sources });
+  }
+
+  private async finish(question: string | null, sq: SemanticQuery, r: Resolution, cx: Context = {}, said = '', order?: OrderAsk & { dim: string }, /** 0.2.11: the grouping of a top place: only the group(s) with the highest figure are kept */ top?: { dim: string; asked: string }): Promise<Answer> {
     const ont = this.ontology; const m = ont.metrics[sq.metric]!;
     const base: Answer = { ...empty(), status: 'ok', ...(question ? { question } : {}), interpretation: r.interpretation, definitionsUsed: [...r.definitions], semanticQuery: sq, summary: '' };
     try {
@@ -582,22 +925,37 @@ export class OntologyEngine {
         groups = kept.slice(0, most).map((x) => x.g);
         if (unranked) left = ` ${unranked} row(s) have no ${label} and are not ordered.`;
       }
+      let first = '';
+      if (top) {
+        const label = dimLabel(ont, top.dim); const blank = (v: unknown): boolean => v === null || v === undefined || v === '';
+        const named = groups.filter((g) => !blank(g.key[0])); const none = groups.filter((g) => blank(g.key[0])).reduce((n, g) => n + (g.value ?? 0), 0);
+        if (!named.length) { const why = `nothing counted here has a value in "${label}"`; return this.record(question, { ...base, status: 'unanswerable', reason: 'unknown_value', missing: [why], summary: `Cannot answer: ${why}. No figure is given.` }, cx); }
+        const most = Math.max(...named.map((g) => g.value ?? 0)); const kept = named.filter((g) => g.value === most); const of = named.length;
+        if (none) base.warnings.push(`${none} counted have no ${label} and are not among those compared.`);
+        if (kept.length > 25) base.warnings.push(`${kept.length} share the top place; only the first 25 are listed.`);
+        groups = kept.slice(0, 25);
+        first = `${groups.map((g) => String(g.key[0])).join(' and ')}${kept.length > 25 ? ` (and ${kept.length - 25} more)` : ''}: ${formatValue(most, unit)}${kept.length > 1 ? ' each' : ''}, the most of ${of} ${label}${of === 1 ? '' : ' values'}${kept.length > 1 ? ` (a tie of ${kept.length})` : ''}.${none ? ` ${none} counted have no ${label}.` : ''}`;
+        base.interpretation = [...base.interpretation, `"${top.asked}" -> grouped by ${top.dim}, and only the highest is kept (every one of them where several share it)`];
+      }
       // 0.2.10: in a list of rows (an ordering) a count that is 1 in every row says nothing: its column is left out
       const listed = !!order && groups.every((g) => g.value === 1);
       base.columns = [...gdims.map((d) => ({ name: d, ...(ont.dimensions[d]!.unit ? { unit: ont.dimensions[d]!.unit! } : {}) })), ...(listed ? [] : [{ name: sq.metric, ...(unit ? { unit } : {}) }])];
       for (const c of base.columns) if (c.unit) base.units[c.name] = c.unit;
       base.rows = groups.map((g): Row => { const o: Row = {}; gdims.forEach((d, i) => { o[d] = g.key[i]; }); if (!listed) o[sq.metric] = g.value; return o; });
       if (sq.time) base.interpretedTime = { from: sq.time.from, to: sq.time.to, kind: sq.time.kind, label: sq.time.label, ...(sq.time.zone ? { zone: sq.time.zone } : {}) };
+      /** 0.2.11: "is not <value>" counts the rows that have no value; the summary says so, unless the question also asks for one ("with a customer") */
+      const withEmpty = (f: SemanticFilter): string => (f.op === 'neq' && !(sq.filters ?? []).some((x) => x.op === 'present' && x.dimension === f.dimension) ? ' (rows with no value included)' : '');
       const sayFilter = (f: SemanticFilter): string => {
         if (f.op === 'any') return `(${(f.value as SemanticFilter[]).map(sayFilter).join(' or ')})`;
         if (f.op === 'linked' || f.op === 'unlinked') { const to = ont.joins![f.join!]!.to; return f.op === 'linked' ? `it has a ${to}` : `it has no ${to}`; }
-        return f.op === 'empty' ? `${f.dimension} is empty` : f.op === 'present' ? `${f.dimension} is not empty` : `${f.dimension} ${({ eq: '=', in: 'in', gt: '>', gte: '>=', lt: '<', lte: '<=', neq: '!=' })[f.op]} ${JSON.stringify(f.value)}`;
+        return f.op === 'empty' ? `${f.dimension} is empty` : f.op === 'present' ? `${f.dimension} is not empty` : `${f.dimension} ${({ eq: '=', in: 'in', gt: '>', gte: '>=', lt: '<', lte: '<=', neq: '!=' })[f.op]} ${JSON.stringify(f.value)}${withEmpty(f)}`;
       };
       const having = sq.exists ? [`at least one ${ont.metrics[sq.exists.metric]!.base} matches: ${[...(sq.exists.filters ?? []).map(sayFilter), metricText(ont, sq.exists.metric)].join(', ')}`] : [];
       const label = m.label ?? sq.metric.replace(/_/g, ' '); const flt = [...(sq.filters ?? []).map(sayFilter), ...having].join(', ');
       const scope = `${flt ? ` where ${flt}` : ''}${sq.time ? ` during ${sq.time.from}..${sq.time.to} (${sq.time.kind})` : ''}`;
-      base.summary = order ? `${label}${scope}, ${order.mention} by ${dimLabel(ont, order.dim)}: ${base.rows.slice(0, 5).map((row) => gdims.map((d) => String(row[d] ?? '')).join(' / ')).join('; ')}${base.rows.length > 5 ? ` (and ${base.rows.length - 5} more)` : ''}.${left}` : gdims.length ? `${label}${scope}, by ${gdims.join(', ')}: ${base.rows.length} group(s)${base.rows[0] ? `; highest ${gdims.map((d) => String(base.rows[0]![d])).join(' / ')} = ${formatValue(groups[0]!.value, unit)}` : ''}.` : `${label}${scope} = ${formatValue(groups[0]?.value ?? null, unit)} (from ${res.rowsJoined} row(s)).`;
+      base.summary = top ? `${label}${scope}, by ${dimLabel(ont, top.dim)}: ${first}` : order ? `${label}${scope}, ${order.mention} by ${dimLabel(ont, order.dim)}: ${base.rows.slice(0, 5).map((row) => gdims.map((d) => String(row[d] ?? '')).join(' / ')).join('; ')}${base.rows.length > 5 ? ` (and ${base.rows.length - 5} more)` : ''}.${left}` : gdims.length ? `${label}${scope}, by ${gdims.join(', ')}: ${base.rows.length} group(s)${base.rows[0] ? `; highest ${gdims.map((d) => String(base.rows[0]![d])).join(' / ')} = ${formatValue(groups[0]!.value, unit)}` : ''}.` : `${label}${scope} = ${formatValue(groups[0]?.value ?? null, unit)} (from ${res.rowsJoined} row(s)).`;
       if (said) base.summary += ` ${said}`;
+      if (r.reads?.length) base.summary += ` ${[...new Set(r.reads)].join(' ')}`;
       if (r.ignored.length) { base.partial = true; base.ignored = [...r.ignored]; base.warnings = [`PARTIAL: these words of the question were not used by any definition: ${r.ignored.join(', ')}. The figure answers the question without them; rephrase, or check the interpretation.`, ...base.warnings]; }
       return this.record(question, base, { ...cx, sources: sourcesOfPlan(ont, plan, sq, this.fallbackTrust) });
     } catch (e) {

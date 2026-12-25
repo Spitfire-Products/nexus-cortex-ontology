@@ -12,8 +12,8 @@
  * Nothing else is passed on. No data access beyond the values the linker already holds.
  */
 import type { Ontology } from './types.js';
-import type { Linker } from './linker.js';
-import { NEGATORS, dimWords, escRe, findCodes, humanize } from './language.js';
+import type { Cluster, Linker } from './linker.js';
+import { CMP, NEGATORS, dimWords, escRe, findCodes, humanize } from './language.js';
 
 export interface SymbolReading {
   /** the question with every read symbol written in words; the very question where nothing was rewritten */ question: string;
@@ -25,6 +25,8 @@ export interface SymbolReading {
 const SYMBOL = /[^\p{L}\p{M}\p{N}\s]/gu;
 const HAS_SYMBOL = /[^\p{L}\p{M}\p{N}\s]/u;
 const HAS_WORD = /[\p{L}\p{N}]/u;
+/** 0.2.11: words that ask. A negation that OPENS a question and stands before one of them ("!= how many ...", "not how many ...") is before nothing that could be left out */
+export const ASKS = 'how|what|which|who|whom|whose|when|where|why|show|list|give|tell|count|number|total|please|could|would|do|does|is|are';
 /** may stand between an operator and the word it is about */
 const QUOTE = `["'“‘«„\`]?`;
 
@@ -58,6 +60,43 @@ function literals(ont: Ontology, linker: Linker): string[] {
   return [...new Set(out)];
 }
 
+/** the body of the pattern that finds a phrase holding symbols: the spaces around a symbol do not matter */
+const phraseBody = (phrase: string): string => phrase.toLowerCase().split(/(\s+|[^\p{L}\p{M}\p{N}\s])/u).filter(Boolean)
+  .map((p) => (/^\s+$/.test(p) ? '\\s*' : HAS_SYMBOL.test(p) ? `\\s*${escRe(p)}\\s*` : escRe(p))).join('').replace(/^\\s\*|\\s\*$/g, '');
+
+/** symbols that the word readers change or lose ('-', '/', '.' and quotes only part words, and a value with them is read as words) */
+const KEPT = '<>=!&#%+|≠≤≥';
+/**
+ * 0.2.11: where the question writes a stored value that holds one of those symbols, as it is stored. `hits` = the values written so. Left to the other readers:
+ * a phrase of the definitions, and a value without a letter right after a number column's name ("hours >=10" compares)
+ */
+export function symbolValues(question: string, ont: Ontology, linker: Linker): Array<{ start: number; end: number; hits: Array<{ d: string; cl: Cluster }> }> {
+  if (![...KEPT].some((c) => question.includes(c)) || question.toLowerCase().length !== question.length) return [];
+  const bare = (x: string): string => x.toLowerCase().replace(/\s*([^\p{L}\p{M}\p{N}\s])\s*/gu, '$1').replace(/\s+/g, ' ').trim();
+  const held = new Map<string, { raw: string; hits: Array<{ d: string; cl: Cluster }> }>();
+  for (const [d, dim] of Object.entries(ont.dimensions)) if (dim.type !== 'date' && linker.has(d)) for (const cl of linker.clusters(d)) for (const raw of cl.raws) {
+    if (![...KEPT].some((c) => raw.includes(c)) || !HAS_WORD.test(raw)) continue;
+    const key = bare(raw); const x = held.get(key) ?? { raw: raw.trim(), hits: [] }; if (!x.hits.some((h) => h.d === d && h.cl === cl)) x.hits.push({ d, cl }); held.set(key, x);
+  }
+  if (!held.size) return [];
+  const phrases = new Set([...Object.values(ont.metrics).flatMap((m) => m.synonyms), ...Object.values(ont.dimensions).flatMap((d) => d.synonyms ?? [])].map(bare));
+  const numbers = Object.entries(ont.dimensions).filter(([, d]) => d.type === 'number').flatMap(([id]) => dimWords(ont, id));
+  const afterNumber = numbers.length ? new RegExp(`(?<![\\p{L}\\p{N}])(?:${numbers.map(escRe).join('|')})\\s*(?:is\\s+)?$`, 'iu') : undefined;
+  const out: ReturnType<typeof symbolValues> = [];
+  const edge = `[\\p{L}\\p{N}${[...'<>=!&#%+|≠≤≥'].map((c) => (c === '|' || c === '+' ? '\\' + c : c)).join('')}]`;
+  for (const [key, x] of [...held].sort((a, b) => b[0].length - a[0].length)) {
+    if (phrases.has(key)) continue;
+    // a value that ends in "!" or "?" does not take the end of the question's sentence with it, and "C+" is not part of "C++"
+    const re = new RegExp(`(?<!${edge})${phraseBody(x.raw)}(?!${/[\p{L}\p{N}]$/u.test(x.raw) ? '[\\p{L}\\p{N}]' : edge})`, 'giu');
+    for (const m of question.matchAll(re)) {
+      const start = m.index!; const end = start + m[0].length;
+      if (out.some((o) => o.start < end && start < o.end) || (!/\p{L}/u.test(x.raw) && afterNumber?.test(question.slice(0, start)))) continue;
+      out.push({ start, end, hits: x.hits });
+    }
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
+
 /** read the symbols of a question */
 export function readSymbols(question: string, ont: Ontology, linker: Linker): SymbolReading {
   let q = question; const same: SymbolReading = { question, read: [], unread: [] };
@@ -71,7 +110,7 @@ export function readSymbols(question: string, ont: Ontology, linker: Linker): Sy
   for (const phrase of literals(ont, linker)) {
     const parts = phrase.toLowerCase().split(/(\s+|[^\p{L}\p{M}\p{N}\s])/u).filter(Boolean);
     if (parts.some((p) => HAS_WORD.test(p) && !lower.includes(p))) continue;
-    const body = parts.map((p) => (/^\s+$/.test(p) ? '\\s*' : HAS_SYMBOL.test(p) ? `\\s*${escRe(p)}\\s*` : escRe(p))).join('').replace(/^\\s\*|\\s\*$/g, '');
+    const body = phraseBody(phrase);
     const head = /^[\p{L}\p{N}]/u.test(phrase) ? '(?<![\\p{L}\\p{N}])' : ''; const tail = /[\p{L}\p{N}]$/u.test(phrase) ? '(?![\\p{L}\\p{N}])' : '';
     markAll(new RegExp(`${head}${body}${tail}`, 'giu'));
   }
@@ -93,6 +132,13 @@ export function readSymbols(question: string, ont: Ontology, linker: Linker): Sy
   markAll(/(?<=\d)\.(?=\d)/gu);
   markAll(/(?<![\p{L}\p{N}])(?:jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|vs|no|st|mr|mrs|ms|dr|inc|co|ltd|corp|approx|dept|etc|excl|incl|\p{L})\./giu);
   markAll(/(?<=\d\s?(?:in|mm|cm|ft))\./giu);
+  markAll(/(?<![\p{L}\p{N}])(?:january|february|march|april|may|june|july|august|september|october|november|december)\.(?=\s+\d{4}(?![\p{L}\p{N}]))/giu);   // (0.2.11) "June. 2026"
+  // (0.2.11) the sign of a negative number: "under -5", "> -2.5", "between -5 and -2". Only directly before digits and only after a comparison; the numeric reader refuses
+  // a sign it does not put to a number column
+  {
+    const after = new RegExp(`(?:(?<![\\p{L}\\p{N}])(?:${CMP.map((c) => c[0]).sort((a, b) => b.length - a.length).map(escRe).join('|')})\\s+|(?:>=|<=|≥|≤|(?<![<=!~-])>|<(?!>))\\s*|(?<![\\p{L}\\p{N}])between\\s+-?\\d+(?:\\.\\d+)?(?:\\s*(?:in|mm|cm|ft))?\\s+and\\s+)$`, 'iu');
+    for (const m of q.matchAll(/-(?=\d+(?:,\d{3})*(?:\.\d+)?(?![\d\-/:\p{L}_]|[.,]\d))/gu)) if (after.test(q.slice(0, m.index!))) mark(m.index!, m.index! + 1);
+  }
   // the greeting that opens the question, with the punctuation that hangs on it ("hi! how many"; "so !open" is not this)
   const greeting = /^\s*(?:(?:please|so|ok|okay|hi|hello|hey|thanks|thank you)(?![\p{L}\p{N}])[,!:.]*(?:\s+|$))+/iu.exec(q)?.[0].length ?? 0; mark(0, greeting);
   // the end of the question (a word of politeness may still follow: "...? thanks")
@@ -124,6 +170,9 @@ export function readSymbols(question: string, ont: Ontology, linker: Linker): Sy
   const negatorBefore = (before: string): boolean => { const w = /([\p{L}\p{N}]+(?:['’]t)?)\s*$/u.exec(before)?.[1]?.toLowerCase(); return !!w && (NEGATORS.has(w) || /n['’]t$/.test(w)); };
   /** a negation is written once, before a word that is not itself one */
   const negates = (before: string, rest: string): boolean => starts(rest, '[\\p{L}\\p{N}]') && !negatorBefore(before) && !NEGATORS.has(/^[^\p{L}\p{N}]*([\p{L}\p{N}]+)/u.exec(rest)?.[1]?.toLowerCase() ?? '');
+  const asks = new RegExp(`^\\s*${QUOTE}(?:${ASKS})(?![\\p{L}\\p{N}])`, 'iu');
+  /** nothing but a greeting before it */
+  const opens = (i: number): boolean => i <= greeting || !q.slice(greeting, i).trim();
   SYMBOL.lastIndex = 0;
   let done = 0;
   for (const m of q.matchAll(SYMBOL)) {
@@ -131,13 +180,13 @@ export function readSymbols(question: string, ont: Ontology, linker: Linker): Sy
     const before = q.slice(0, i); const at = (op: string): boolean => q.startsWith(op, i) && ![...Array(op.length).keys()].some((k) => benign[i + k]);
     const after = (op: string): string => q.slice(i + op.length);
     const multi = ['!==', '=/=', '!=', '<>', '≠'].find(at);
-    if (multi && !/[!=<>~]$/.test(before) && negates(before, after(multi))) { write(i, i + multi.length, 'not'); done = i + multi.length; continue; }
+    if (multi && !/[!=<>~]$/.test(before) && negates(before, after(multi)) && !(opens(i) && asks.test(after(multi)))) { write(i, i + multi.length, 'not'); done = i + multi.length; continue; }
     const one = ['!', '-', '~'].find(at);
     // directly before a word, and not after one: "!open", "-open" (a spaced dash, "a - b", is not this; nor is the minus of a number)
-    if (one && (i === 0 || /[\s([]$/.test(before)) && new RegExp(`^${QUOTE}\\p{L}`, 'u').test(after(one)) && negates(before, after(one))) { write(i, i + 1, 'not'); done = i + 1; continue; }
+    if (one && (i === 0 || /[\s([]$/.test(before)) && new RegExp(`^${QUOTE}\\p{L}`, 'u').test(after(one)) && negates(before, after(one)) && !(opens(i) && asks.test(after(one)))) { write(i, i + 1, 'not'); done = i + 1; continue; }
     const cmp = ['>=', '<=', '≥', '≤', '>', '<'].find(at);
     // a comparison stands before a number, never before a date
-    if (cmp && !/[<>=!~-]$/.test(before) && /^\s*\d+(?:,\d{3})*(?:\.\d+)?(?![\d\-/:]|[.,]\d)/.test(after(cmp))) {
+    if (cmp && !/[<>=!~-]$/.test(before) && (/^\s*\d+(?:,\d{3})*(?:\.\d+)?(?![\d\-/:]|[.,]\d)/.test(after(cmp)) || (/^\s*-\d/.test(after(cmp)) && benign[i + cmp.length + after(cmp).indexOf('-')]))) {
       if (cmp === '≥') write(i, i + 1, 'at least'); else if (cmp === '≤') write(i, i + 1, 'at most');   // (the others are written in words by `preprocess`)
       done = i + cmp.length; continue;
     }

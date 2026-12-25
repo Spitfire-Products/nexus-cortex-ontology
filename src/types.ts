@@ -110,6 +110,8 @@ export interface Answer {
   status: 'ok' | 'ambiguous' | 'unanswerable' | 'refused';
   question?: string;
   columns: Array<{ name: string; unit?: string }>; rows: Row[]; units: Record<string, string>;
+  /** 0.2.11, on a one-record answer: the record it read, named by its own identifier */
+  record?: { entity: string; table: string; /** the dimension of the identifier */ identifier: string; column: string; value: string };
   explain: string[]; definitionsUsed: DefinitionUsed[];
   interpretedTime?: { from: string; to: string; kind: string; label?: string; /** 0.2.3 */ zone?: string };
   interpretation: string[]; summary: string; warnings: string[];

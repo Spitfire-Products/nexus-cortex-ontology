@@ -89,7 +89,7 @@ describe('resolver pieces', () => {
     const a = await r('good parts with wall under 0.1 in'); expect(a.status).toBe('unanswerable'); expect(a.reason).toBe('dimension_not_reachable');
   });
   it('SQL rendering helpers', () => {
-    expect(renderSelect('t', ['a', 'b'], [{ col: 'a', op: 'in', value: ['x', "o'k"] }, { col: 'b', op: 'gte', value: 2 }], 5)).toBe("SELECT a, b FROM t WHERE (a = 'x' OR a = 'o''k') AND b >= 2 LIMIT 5");
+    expect(renderSelect('t', ['a', 'b'], [{ col: 'a', op: 'in', value: ['x', "o'k"] }, { col: 'b', op: 'gte', value: 2 }], 5)).toBe(`SELECT "a", "b" FROM "t" WHERE ("a" = 'x' OR "a" = 'o''k') AND "b" >= 2 LIMIT 5`);
     expect(() => renderSelect('t; drop', ['a'])).toThrow(/unsafe/); expect(matchesWhere({ a: null }, { col: 'a', op: 'eq', value: 1 })).toBe(false);
   });
 });

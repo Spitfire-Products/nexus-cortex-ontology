@@ -227,7 +227,7 @@ describe.runIf(sqlite)('the checks behind `try` are few, bounded and can be swit
   const Q = 'how many recipes need tasting this month';
   it('a check reads no rows: it counts the tables of the plan', async () => {
     const e = engine(); const a = await e.ask('how many frobnicated recipes'); expect(a.try!.length).toBe(1);
-    expect(e.guarded.log.filter((l) => l.purpose === 'check').map((l) => l.sql)).toEqual(['SELECT COUNT(*) FROM recipes']);
+    expect(e.guarded.log.filter((l) => l.purpose === 'check').map((l) => l.sql)).toEqual(['SELECT COUNT(*) FROM "recipes"']);
   });
   it('at most three candidates are checked', async () => {
     const e = engine(); await e.ask(Q); expect(checks(e)).toBeGreaterThan(0); expect(checks(e)).toBeLessThanOrEqual(3);

@@ -58,7 +58,10 @@ describe.runIf(sqlite)('draft quality and honest answers', () => {
     expect(p.warnings.join(' ')).toMatch(/not used by any definition: stamped/); const clean = await ask('How many bends on M-TB1?'); expect(clean.partial).toBeUndefined();
   });
   it('a partial value ("304 tube") matches every stock item containing those words, as one IN filter', async () => {
-    const a = await ask('How many stock items are 304 tube?'); expect(a.status).toBe('ok'); expect(a.rows[0]!['stock_count']).toBe(2); expect(a.interpretation.join(' ')).toMatch(/"304 tube" -> stock\.item/); expect(a.interpretation.join(' ')).toMatch(/containing/);
+    // 0.2.11: asked first (no item IS "304 tube"); the choice of all that hold the words is the one IN filter
+    const part = await ask('How many stock items are 304 tube?'); expect([part.status, part.rows]).toEqual(['ambiguous', []]);
+    const c = part.clarifications![0]!; const all = c.interpretations.find((i) => i.id.includes('~'))!;
+    const cfg = loadConfig(undefined, env, dir); const a = await (await openEngine(undefined, cfg, { cwd: dir })).ask('How many stock items are 304 tube?', { choices: { [c.mention]: all.id } }); expect(a.status).toBe('ok'); expect(a.rows[0]!['stock_count']).toBe(2); expect(a.interpretation.join(' ')).toMatch(/"304 tube" -> stock\.item/); expect(a.interpretation.join(' ')).toMatch(/containing/);
     expect(a.partial).toBeUndefined();
   });
 });

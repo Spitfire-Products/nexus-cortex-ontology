@@ -16,7 +16,7 @@ import { acceptAll, formatProposals, formatReview, listProposals, reviewProposal
 import { formatLearn, learn } from './learn.js';
 import { formatReplay, replay } from './replay.js';
 import { SetupError, approveDraft, connectSource, detectSources, formatApprove, formatConnect, formatDetect, formatRemove, formatSources, isReadOnly, listSources, removeSource } from './setup.js';
-import { ownEntry, unreviewedWarning } from './util.js';
+import { ownEntry, renderSelect, unreviewedWarning } from './util.js';
 import { HELP } from './help.js';
 import { VERSION } from './version.js';
 
@@ -63,7 +63,7 @@ async function liveSmoke(): Promise<void> {
   for (const t of tables) {
     const n = await src.count(t); const cols = await src.columns(t);
     console.log(`\n${t}: COUNT(*) = ${n}; columns = ${cols.join(', ')}`);
-    const r = await src.sql(`SELECT ${cols.slice(0, 6).join(', ')} FROM ${t} LIMIT 5`); console.log(`  SELECT ${cols.slice(0, 6).join(', ')} FROM ${t} LIMIT 5  ->  ${r.rows.length} row(s)`);
+    const sql = renderSelect(t, cols.slice(0, 6), [], 5); const r = await src.sql(sql); console.log(`  ${sql}  ->  ${r.rows.length} row(s)`);
     for (const row of r.rows) console.log('   ', JSON.stringify(row));
   }
   console.log(`\nstatements sent (${src.statements.length}):`); for (const s of src.statements) console.log('  ' + s);

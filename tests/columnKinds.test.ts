@@ -62,7 +62,7 @@ describe('a yes/no column is known by its values, whatever it is called', () => 
     const src = new MemorySource({ jobs }) as MemorySource & { distinct: (t: string, c: string, l: number) => Promise<unknown[]> }; const asked: string[] = [];
     src.distinct = async (_t, c, l) => { asked.push(c); return [...new Set(jobs.map((r) => r[c]))].slice(0, l); };
     const e = engine(undefined, src); await is(e, 'jobs without laminated', 5); const a = await is(e, 'jobs with laminated', 2);
-    expect(asked).toEqual(['laminated']); expect(a.sources!.columns).toEqual(['jobs.id', 'jobs.laminated']); expect(e.audit[0]!.statements.join('\n')).toMatch(/SELECT DISTINCT laminated FROM jobs LIMIT 12/);
+    expect(asked).toEqual(['laminated']); expect(a.sources!.columns).toEqual(['jobs.id', 'jobs.laminated']); expect(e.audit[0]!.statements.join('\n')).toMatch(/SELECT DISTINCT "laminated" FROM "jobs" LIMIT 12/);
   });
 });
 

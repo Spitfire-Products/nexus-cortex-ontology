@@ -11,14 +11,14 @@ import {
   replay,
   runEval,
   uncertify
-} from "./chunk-AWLHDJUG.js";
+} from "./chunk-V2NJKGDU.js";
 import {
   acceptAll,
   formatProposals,
   formatReview,
   listProposals,
   reviewProposal
-} from "./chunk-X635EB4K.js";
+} from "./chunk-MNISHQGN.js";
 import {
   SetupError,
   approveDraft,
@@ -32,18 +32,19 @@ import {
   isReadOnly,
   listSources,
   removeSource
-} from "./chunk-WCTPS4R2.js";
+} from "./chunk-GSLWR4SS.js";
 import {
   VERSION
-} from "./chunk-7Q7AYLRO.js";
+} from "./chunk-7TO5OKDT.js";
 import {
   StdbHttpSource,
   formatValue,
   loadConfig,
   openEngine,
   ownEntry,
+  renderSelect,
   unreviewedWarning
-} from "./chunk-HVTQI2O6.js";
+} from "./chunk-K4J2NN6B.js";
 
 // src/cli.ts
 import fs from "node:fs";
@@ -152,8 +153,9 @@ async function liveSmoke() {
     const cols = await src.columns(t);
     console.log(`
 ${t}: COUNT(*) = ${n}; columns = ${cols.join(", ")}`);
-    const r = await src.sql(`SELECT ${cols.slice(0, 6).join(", ")} FROM ${t} LIMIT 5`);
-    console.log(`  SELECT ${cols.slice(0, 6).join(", ")} FROM ${t} LIMIT 5  ->  ${r.rows.length} row(s)`);
+    const sql = renderSelect(t, cols.slice(0, 6), [], 5);
+    const r = await src.sql(sql);
+    console.log(`  ${sql}  ->  ${r.rows.length} row(s)`);
     for (const row of r.rows) console.log("   ", JSON.stringify(row));
   }
   console.log(`
@@ -264,8 +266,8 @@ try {
     const id = flag("--source") ?? cfg.default ?? Object.keys(cfg.sources)[0];
     const entry = id ? ownEntry(cfg.sources, id) : void 0;
     if (!id || !entry) throw new Error("no data source configured for introspect");
-    const { introspect, schemaFromSource } = await import("./introspect-QTIQIXNN.js");
-    const { openSource } = await import("./config-S27T4PBE.js");
+    const { introspect, schemaFromSource } = await import("./introspect-DBQPDNLO.js");
+    const { openSource } = await import("./config-DO7WVM4T.js");
     const { ontology, report } = introspect(await schemaFromSource((await openSource(entry.source)).source), { name: flag("--name") ?? flag("--source") ?? "draft" });
     const out = flag("--out");
     if (out) fs.writeFileSync(out, JSON.stringify(ontology, null, 2) + "\n");

@@ -228,7 +228,7 @@ describe('connectSource (stdb, through a stand-in HTTP endpoint)', () => {
   const stdbFetch = (log: string[]): typeof fetch => (async (url: string, init?: RequestInit) => {
     const u = String(url);
     if (u.includes('/schema')) return new Response(JSON.stringify({ tables: [{ name: 'orders' }, { name: 'vault_entries' }] }), { status: 200 });
-    const sql = String(init?.body); log.push(sql); const t = /FROM (\w+)/.exec(sql)![1]!;
+    const sql = String(init?.body); log.push(sql); const t = /FROM "?(\w+)"?/.exec(sql)![1]!;
     const cols = t === 'orders' ? ['id', 'qty', 'placed_at'] : ['id', 'api_key'];
     const rows = /LIMIT 0$/.test(sql) ? [] : t === 'orders' ? [[1, 4, '2026-02-01T00:00:00Z'], [2, 6, '2026-02-03T00:00:00Z']] : [[1, 'k']];
     return new Response(JSON.stringify([{ schema: { elements: cols.map(col) }, rows }]), { status: 200 });

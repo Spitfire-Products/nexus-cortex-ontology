@@ -18,6 +18,7 @@ export type ColumnKind =
 /** [no, yes] */
 const YES_NO: Array<[string, string]> = [['0', '1'], ['false', 'true'], ['no', 'yes'], ['n', 'y'], ['f', 't']];
 const word = (v: unknown): string => String(v).trim().toLowerCase();
+const comparing = (v: string): string => v.replace(/[^<>=!≠≤≥]/g, '');
 /** members of a pair that can only mean yes or no, so that one of them alone is enough */
 const WHOLE_WORDS = new Set(['yes', 'no', 'true', 'false']);
 /** more distinct values than this is not a yes/no column (the pairs, in several spellings, stay well under it) */
@@ -48,8 +49,10 @@ export class Linker {
         const seen = new Set<string>(); for (const r of rows) { const v = cell(r, d.column); if (v !== null && v !== undefined && v !== '') seen.add(String(v)); }
         for (const raw of seen) {
           const k = normKey(raw, ix.strip); const hit = ix.byKey.get(k);
-          if (hit?.length === 1) hit[0]!.raws.add(raw);
-          else if (!hit) { const c: Cluster = { dimension: id, label: raw, raws: new Set([raw]) }; ix.clusters.push(c); if (k) ix.byKey.set(k, [c]); }
+          // 0.2.11: "x>y" and "x<y" are two values, not two spellings of one (their letters are the same)
+          const alike = hit?.filter((c) => c.raws.has(raw) || [...c.raws].some((r) => comparing(r) === comparing(raw)));
+          if (alike?.length === 1) alike[0]!.raws.add(raw);
+          else if (!hit || !alike!.length) { const c: Cluster = { dimension: id, label: raw, raws: new Set([raw]) }; ix.clusters.push(c); if (k) ix.byKey.set(k, [...(hit ?? []), c]); }
         }
         ix.sampled = true;
       } catch (e) { this.problems.push(`value sampling skipped for ${id}: ${(e as Error).message}`); }

@@ -31,6 +31,14 @@ export function findCodes(s: string): Array<{ text: string; start: number; end: 
 /** whole-code equality: the same letter / digit groups in the same order (the separators and the case do not matter), never a part of them */
 export const codeKey = (s: string): string => tokenize(String(s).toLowerCase()).join(' ');
 
+/** the words of a numeric comparison: [words, operator, excludes the boundary] */
+export const CMP: Array<[string, 'gt' | 'gte' | 'lt' | 'lte' | 'between', boolean]> = [
+  ['between', 'between', false], ['greater than', 'gt', true], ['more than', 'gt', true], ['larger than', 'gt', true], ['bigger than', 'gt', true], ['longer than', 'gt', true], ['thicker than', 'gt', true], ['exceeding', 'gt', true], ['over', 'gt', true], ['above', 'gt', true],
+  ['at least', 'gte', false], ['no less than', 'gte', false], ['not less than', 'gte', false], ['minimum', 'gte', false], ['min', 'gte', false],
+  ['less than', 'lt', true], ['fewer than', 'lt', true], ['smaller than', 'lt', true], ['shorter than', 'lt', true], ['thinner than', 'lt', true], ['under', 'lt', true], ['below', 'lt', true],
+  ['at most', 'lte', false], ['no more than', 'lte', false], ['not more than', 'lte', false], ['up to', 'lte', false], ['maximum', 'lte', false], ['max', 'lte', false],
+];
+
 // ───────────── negation ─────────────
 /** (0.2.6) words that limit ("only north"): where a column holds one as a value, it is never taken for that value without asking */
 export const LIMITERS: ReadonlySet<string> = new Set(['only', 'just', 'solely', 'exclusively', 'alone', 'other', 'but', 'either', 'both', 'each', 'every']);

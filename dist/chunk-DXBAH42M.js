@@ -2,7 +2,7 @@ import {
   PROPOSAL_KINDS,
   listProposals,
   propose
-} from "./chunk-X635EB4K.js";
+} from "./chunk-MNISHQGN.js";
 import {
   SetupError,
   approveDraft,
@@ -14,16 +14,16 @@ import {
   formatRemove,
   isReadOnly,
   removeSource
-} from "./chunk-WCTPS4R2.js";
+} from "./chunk-GSLWR4SS.js";
 import {
   VERSION
-} from "./chunk-7Q7AYLRO.js";
+} from "./chunk-7TO5OKDT.js";
 import {
   loadConfig,
   openEngine,
   ownEntry,
   pickSource
-} from "./chunk-HVTQI2O6.js";
+} from "./chunk-K4J2NN6B.js";
 
 // src/mcp.ts
 import fs from "node:fs";
@@ -236,4 +236,4 @@ function createOntologyMCP(cfg, open, opts = {}) {
 export {
   createOntologyMCP
 };
-//# sourceMappingURL=chunk-HRZNOLN5.js.map
+//# sourceMappingURL=chunk-DXBAH42M.js.map

@@ -3,7 +3,7 @@
 /** DataSource adapters that need no I/O (memory) and the guard that enforces governance on every fetch. */
 import type { DataSource, FetchOptions, Ontology, Row } from './types.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { applyWhere, cell, ownEntry, project, renderSelect } from './util.js';
+import { applyWhere, cell, ownEntry, project, quoted, renderSelect } from './util.js';
 import { isExcluded, maxRows } from './ontology.js';
 
 export type { DataSource, FetchOptions } from './types.js';
@@ -72,7 +72,7 @@ export class GuardedSource implements DataSource {
    */
   async rowsUpTo(table: string, cap: number): Promise<number> {
     this.check(table);
-    const own = await this.inner.count?.(table); if (own !== undefined) { this.note(table, [], `SELECT COUNT(*) FROM ${table}`, 1); return own; }
+    const own = await this.inner.count?.(table); if (own !== undefined) { this.note(table, [], `SELECT COUNT(*) FROM ${quoted(table)}`, 1); return own; }
     const column = [...this.allowed.get(table)!].find((c) => !isExcluded(this.ont, table, c))!;
     return (await this.fetch(table, { columns: [column], limit: cap + 1 })).length;
   }
@@ -86,7 +86,7 @@ export class GuardedSource implements DataSource {
   /** 0.2.2: the check of what a column holds (governed like every fetch, logged as a `values` statement) */
   async distinct(table: string, column: string, limit: number): Promise<unknown[]> {
     this.check(table, [column]); const values = await distinctOf(this.inner, table, column, limit, maxRows(this.ont));
-    this.note(table, [column], `SELECT DISTINCT ${column} FROM ${table} LIMIT ${limit}`, values.length, 'values'); return values;
+    this.note(table, [column], `SELECT DISTINCT ${quoted(column)} FROM ${quoted(table)} LIMIT ${limit}`, values.length, 'values'); return values;
   }
   async columnType(table: string, column: string): Promise<string | undefined> { this.check(table, [column]); return this.inner.columnType?.(table, column); }
   async fetch(table: string, opts: FetchOptions = {}): Promise<Row[]> {

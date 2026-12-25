@@ -35,6 +35,12 @@ CREATE TABLE eb_stock (id INTEGER PRIMARY KEY, item TEXT, location TEXT, qty_on_
 });
 afterAll(() => { if (dir) fs.rmSync(dir, { recursive: true, force: true }); });
 const ask = async (q: string, o: { name?: string; allowPartial?: boolean } = {}) => { const cfg = loadConfig(undefined, env, dir); return (await openEngine(o.name, cfg, { cwd: dir, env })).ask(q, o.allowPartial ? { allowPartial: true } : {}); };
+/** 0.2.11: no item IS "304 tube": it is asked first, never counted; then the choice of all the values that hold the words */
+const askAll = async (q: string, o: { name: string }) => {
+  const first = await ask(q, o); expect([first.status, first.rows]).toEqual(['ambiguous', []]);
+  const c = first.clarifications![0]!; const all = c.interpretations.find((i) => i.id.includes('~'))!;
+  return (await openEngine(o.name, loadConfig(undefined, env, dir), { cwd: dir, env })).ask(q, { choices: { [c.mention]: all.id } });
+};
 const connect = (name: string, o: Record<string, unknown> = {}) => { const f = path.join(dir, `${name}.sqlite`); fs.copyFileSync(db, f); return connectSource({ kind: 'sqlite', path: f, env, cwd: dir, name, ...o }); };
 const draftFile = (name: string): string => path.join(env['HOME']!, '.cortex', 'ontology', `${name}.draft.json`);
 
@@ -52,12 +58,12 @@ describe('row 30: headline numbers keep three significant digits', () => {
 describe.runIf(sqlite)('rows 17 / 31: "how much" sums the quantity column, "where" groups by location, "how many" still counts', () => {
   it('"How much 304 tube is in stock and where?" -> SUM(qty_on_hand) grouped by location, with the 304 items only', async () => {
     await connect('hm');
-    const a = await ask('How much 304 tube is in stock and where?', { name: 'hm' }); expect(a.status).toBe('ok'); expect(a.semanticQuery?.metric).toBe('stock_qty_on_hand_total'); expect(a.semanticQuery?.groupBy).toEqual(['stock.location']);
+    const a = await askAll('How much 304 tube is in stock and where?', { name: 'hm' }); expect(a.status).toBe('ok'); expect(a.semanticQuery?.metric).toBe('stock_qty_on_hand_total'); expect(a.semanticQuery?.groupBy).toEqual(['stock.location']);
     expect(Object.fromEntries(a.rows.map((r) => [r['stock.location'], r['stock_qty_on_hand_total']]))).toEqual({ 'Rack A': 40, 'Rack B': 30 }); expect(a.interpretation.join(' ')).toMatch(/"how much" asks for a quantity/);
-    const total = await ask('how much 304 tube do we have in stock', { name: 'hm' }); expect(total.status).toBe('ok'); expect(total.rows).toHaveLength(1); expect(total.rows[0]!['stock_qty_on_hand_total']).toBe(70); expect(total.semanticQuery?.groupBy).toBeUndefined();
+    const total = await askAll('how much 304 tube do we have in stock', { name: 'hm' }); expect(total.status).toBe('ok'); expect(total.rows).toHaveLength(1); expect(total.rows[0]!['stock_qty_on_hand_total']).toBe(70); expect(total.semanticQuery?.groupBy).toBeUndefined();
   });
   it('"How many stock items are 304 tube?" and "how many stock items" keep counting ROWS (regression guard)', async () => {
-    const a = await ask('How many stock items are 304 tube?', { name: 'hm' }); expect(a.status).toBe('ok'); expect(a.semanticQuery?.metric).toBe('stock_count'); expect(a.rows[0]!['stock_count']).toBe(3);
+    const a = await askAll('How many stock items are 304 tube?', { name: 'hm' }); expect(a.status).toBe('ok'); expect(a.semanticQuery?.metric).toBe('stock_count'); expect(a.rows[0]!['stock_count']).toBe(3);
     // 0.2.3: a column named "item" no longer makes "stock items" mean "stock rows" (say "how many stock", or give the entity the synonym "stock item")
     const noun = await ask('how many stock items are there', { name: 'hm' }); expect(noun.status).toBe('unanswerable'); expect(noun.droppedWords).toEqual(['items']);
     const all = await ask('how many stock are there', { name: 'hm' }); expect(all.semanticQuery?.metric).toBe('stock_count'); expect(all.rows[0]!['stock_count']).toBe(4);

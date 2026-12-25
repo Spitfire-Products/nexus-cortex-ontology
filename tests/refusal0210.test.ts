@@ -108,7 +108,8 @@ describe('no character of a question is dropped in silence', () => {
   }, 120_000);
   it('an emoji, a currency sign or an invisible character is named', async () => {
     await symbolRefusal('how many jobs in 😀', '😀'); await symbolRefusal('how many jobs ✓', '✓'); await symbolRefusal('how many jobs hours over $5', '$');
-    await symbolRefusal('how many open​ jobs', 'U+200B');
+    // (0.2.11: the zero-width characters are taken out of the question; another invisible character is still named)
+    await ok('how many open\u200B jobs', open); await symbolRefusal('how many open\u00AD jobs', 'U+00AD');
   });
   it('punctuation that says nothing is left alone', async () => {
     for (const q of ['how many open jobs?', 'how many open jobs?!', 'how many open jobs...', 'how many "open" jobs', "how many 'open' jobs", 'how many “open” jobs', 'how many ‘open’ jobs?', 'how many `open` jobs', 'hi! how many open jobs', 'so: how many open jobs', 'how many open jobs, please', 'how many open jobs? thanks', 'how many open jobs. thank you!']) await ok(q, open);

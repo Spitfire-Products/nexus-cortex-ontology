@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { DataSource, FetchOptions, Row, WhereClause } from './types.js';
-import { applyWhere, ident, project, renderSelect, renderWhere } from './util.js';
+import { applyWhere, project, quoted, renderSelect, renderWhere } from './util.js';
 
 export class StdbError extends Error { constructor(public readonly code: 'auth' | 'not_found' | 'bad_query' | 'server' | 'network' | 'refused' | 'decode', message: string) { super(message); this.name = 'StdbError'; } }
 
@@ -23,7 +23,8 @@ export function readCliToken(file = path.join(os.homedir(), '.config', 'spacetim
 export function assertSelectOnly(sql: string): string {
   const s = sql.trim().replace(/;\s*$/, '');
   if (!/^select\s/i.test(s)) throw new StdbError('refused', 'only SELECT statements are allowed');
-  const bare = s.replace(/'(?:[^']|'')*'/g, "''");
+  // (strings and quoted identifiers are not keywords: a column may be named "update"; one pass, so that a quote inside the other is not taken for a start)
+  const bare = s.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"/g, "''");
   if (bare.includes(';')) throw new StdbError('refused', 'multiple statements are not allowed');
   if (/\b(insert|update|delete|drop|alter|create|truncate|grant|revoke|call|exec|execute|replace|attach|pragma)\b/i.test(bare)) throw new StdbError('refused', 'write / DDL keywords are not allowed');
   return s;
@@ -93,7 +94,7 @@ export class StdbHttpSource implements DataSource {
   }
   async count(table: string, where: WhereClause[] = []): Promise<number> {
     const w = where.length ? ' WHERE ' + where.map(renderWhere).join(' AND ') : '';
-    const r = await this.sql(`SELECT COUNT(*) AS n FROM ${ident(table)}${w}`); return Number(r.rows[0]?.['n'] ?? Object.values(r.rows[0] ?? {})[0] ?? 0);
+    const r = await this.sql(`SELECT COUNT(*) AS n FROM ${quoted(table)}${w}`); return Number(r.rows[0]?.['n'] ?? Object.values(r.rows[0] ?? {})[0] ?? 0);
   }
   async tables(): Promise<string[]> {
     if (this.o.tables) return this.o.tables;
@@ -103,7 +104,7 @@ export class StdbHttpSource implements DataSource {
   }
   async columns(table: string): Promise<string[]> {
     const hit = this.colCache.get(table); if (hit) return hit;
-    const r = await this.sql(`SELECT * FROM ${ident(table)} LIMIT 0`); this.colCache.set(table, r.columns); return r.columns;
+    const r = await this.sql(`SELECT * FROM ${quoted(table)} LIMIT 0`); this.colCache.set(table, r.columns); return r.columns;
   }
   /** columns the server refused a literal for (Option<T> columns: STDB cannot compare them with a plain literal) — never pushed down again */
   private noPush = new Map<string, Set<string>>();

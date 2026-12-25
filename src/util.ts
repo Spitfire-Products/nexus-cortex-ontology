@@ -21,6 +21,9 @@ export const STOP = new Set(['the', 'a', 'an', 'of', 'in', 'on', 'at', 'for', 't
  */
 export const FILLER = new Set(['done', 'made', 'did', 'do', 'does', 'have', 'has', 'had', 'there', 'any', 'all', 'please', 'show', 'give', 'list', 'tell', 'ever', 'so', 'far', 'now', 'currently', 'can', 'could', 'would', 'you', 'we', 'i', 'there', 'been', 'being', 'get', 'got', 'find', 'need', 'want', 'know', 'let', 'altogether', 'will', 'am', 'as', 'its', 'their', 'them', 'they', 'us', 'my', 'also', 'exist', 'exists', 'hello', 'hi', 'thanks', 'thank', 'make', 'makes', 'making', 'solely', 'exclusively', 'alone']);
 
+/** 0.2.11: the zero-width characters (U+200B, U+200C, U+200D, U+2060, U+FEFF) are invisible and come with pasted text: they are taken out of a question before anything reads it, wherever they stand */
+export const stripInvisible = (s: string): string => s.replace(/[\u200B\u200C\u200D\u2060\uFEFF]/g, '');
+
 /** "2\"" -> "2 in", "inches" -> "in", thousands separators out. Lower-cased. */
 export function preprocess(q: string): string {
   return q.toLowerCase().replace(/(\d),(?=\d{3}\b)/g, '$1').replace(/(\d)\s*(?:"|”|″|''|inches|inch)(?![a-z])/g, '$1 in ').replace(/(\d)\s*(?:millimeters?|millimetres?)\b/g, '$1 mm ').replace(/\b(inches|inch)\b/g, 'in').replace(/>=/g, ' at least ').replace(/<=/g, ' at most ').replace(/>/g, ' over ').replace(/</g, ' under ');
@@ -48,6 +51,9 @@ export function normKey(raw: string, strip: readonly string[] = []): string {
 export const unreviewedWarning = (source: string): string => `These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve ${source}).`;
 export const ident = (s: string): string => { if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(s)) throw new Error(`unsafe identifier: ${s}`); return s; };
 
+/** 0.2.11: an identifier as it stands in SQL text, quoted: a table or column may be named with a reserved word ("then", "order", "group") */
+export const quoted = (s: string): string => `"${ident(s)}"`;
+
 export function sqlLiteral(v: unknown): string {
   if (v === null || v === undefined) return 'NULL';
   if (typeof v === 'number') { if (!Number.isFinite(v)) throw new Error('non-finite number literal'); return String(v); }
@@ -57,13 +63,13 @@ export function sqlLiteral(v: unknown): string {
 const SYM: Record<string, string> = { eq: '=', neq: '<>', gt: '>', gte: '>=', lt: '<', lte: '<=' };
 /** Render one where clause. IN becomes an OR-chain (SpacetimeDB SQL has no portable IN). */
 export function renderWhere(w: WhereClause): string {
-  const c = ident(w.col);
+  const c = quoted(w.col);
   if (w.op === 'in') { const vs = w.value as unknown[]; if (!vs.length) return 'false'; return vs.length === 1 ? `${c} = ${sqlLiteral(vs[0])}` : '(' + vs.map((v) => `${c} = ${sqlLiteral(v)}`).join(' OR ') + ')'; }
   return `${c} ${ownEntry(SYM, w.op)} ${sqlLiteral(w.value)}`;
 }
 export function renderSelect(table: string, columns: string[] | undefined, where: WhereClause[] = [], limit?: number): string {
-  const cols = columns?.length ? columns.map(ident).join(', ') : '*';
-  let s = `SELECT ${cols} FROM ${ident(table)}`; if (where.length) s += ' WHERE ' + where.map(renderWhere).join(' AND ');
+  const cols = columns?.length ? columns.map(quoted).join(', ') : '*';
+  let s = `SELECT ${cols} FROM ${quoted(table)}`; if (where.length) s += ' WHERE ' + where.map(renderWhere).join(' AND ');
   if (limit !== undefined) s += ` LIMIT ${Math.max(0, Math.floor(limit))}`; return s;
 }
 

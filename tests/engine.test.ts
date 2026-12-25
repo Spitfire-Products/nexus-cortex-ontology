@@ -25,8 +25,8 @@ describe('the worked example (4130 waste, 2" < OD < 4", last quarter)', () => {
     expect(a.units['waste_cost']).toBe('USD');
     expect(a.interpretedTime).toMatchObject({ from: '2026-07-01', to: '2026-09-30', kind: 'calendar_quarter' });
     // the "SQL": pushed-down SELECTs + in-code steps; the plan never asks the source to join or sum
-    expect(a.explain.some((l) => /\[pushed down\] SELECT .* FROM sf_scrap_events WHERE .*occurred_at >= '2026-07-01' AND occurred_at < '2026-10-01'/.test(l))).toBe(true);
-    expect(a.explain.some((l) => /FROM sf_parts WHERE od_in > 2 AND od_in < 4 AND/.test(l))).toBe(true);
+    expect(a.explain.some((l) => /\[pushed down\] SELECT .* FROM "sf_scrap_events" WHERE .*"occurred_at" >= '2026-07-01' AND "occurred_at" < '2026-10-01'/.test(l))).toBe(true);
+    expect(a.explain.some((l) => /FROM "sf_parts" WHERE "od_in" > 2 AND "od_in" < 4 AND/.test(l))).toBe(true);
     expect(a.explain.some((l) => l.includes('AS-OF'))).toBe(true);
     expect(a.explain.filter((l) => l.includes('[pushed down]')).every((l) => !/SUM|JOIN|GROUP/i.test(l))).toBe(true);
     // the rule for the boundaries is recorded, and the three spellings of 4130 were linked to one value
@@ -70,7 +70,7 @@ describe('boundary rule: exactly 2.0 and exactly 4.0 in OD', () => {
     expect(iv).toBeCloseTo(oracleWasteCost(data, { material: '4130', odGte: 2, odLte: 4, ...Q3 }), 6);
     expect(between.rows[0]!['waste_cost']).toBeCloseTo(iv, 6);
     expect(incl.interpretation.join('\n')).toMatch(/inclusive: "at least" includes the boundary value/);
-    expect(strict.explain.join('\n')).toContain('od_in > 2 AND od_in < 4'); expect(incl.explain.join('\n')).toContain('od_in >= 2 AND od_in <= 4');
+    expect(strict.explain.join('\n')).toContain('"od_in" > 2 AND "od_in" < 4'); expect(incl.explain.join('\n')).toContain('"od_in" >= 2 AND "od_in" <= 4');
   });
   it('converts units (50.8 mm = 2 in) and says so', async () => {
     const a = await engine.ask('waste cost of 4130 over 50.8 mm diameter and below 4 in diameter last quarter');

@@ -12,13 +12,13 @@ import type { Cluster, Linker } from './linker.js';
 import { ownJoins, reachableDimensions, reachableEntities } from './graph.js';
 import { exprRefs, metricText } from './ontology.js';
 import { parseTime } from './time.js';
-import { FILLER, STOP, contentTokens, ownEntry, preprocess, stem, tokenize } from './util.js';
+import { FILLER, STOP, contentTokens, ownEntry, preprocess, stem, stripInvisible, tokenize } from './util.js';
 import { operatorsIn } from './operators.js';
 import { defaultZone, isUtc, wallClock } from './time.js';
-import { EXCLUDING, LIMITERS, NEGATORS, NOT_VALUE, codeKey, cuePhrases, dateColumnWords, dimLabel, dimWords, entityWordsOf, escRe, findCodes, groupWords, humanize, namePhrases, negationsIn, skippable, tokOffsets, verbRoot, complementOf, type Tok } from './language.js';
+import { CMP, EXCLUDING, LIMITERS, NEGATORS, NOT_VALUE, codeKey, cuePhrases, dateColumnWords, dimLabel, dimWords, entityWordsOf, escRe, findCodes, groupWords, humanize, namePhrases, negationsIn, skippable, tokOffsets, verbRoot, complementOf, type Tok } from './language.js';
 import { nearest } from './nearest.js';
 import { readGrammar } from './grammar.js';
-import { readSymbols } from './symbols.js';
+import { ASKS, readSymbols, symbolValues } from './symbols.js';
 
 export interface Resolution {
   status: 'resolved' | 'ambiguous' | 'unanswerable' | 'refused';
@@ -31,6 +31,7 @@ export interface Resolution {
   /** 0.2.5: words to look for in the columns that list no values (`linker.probe`) before they can be skipped as grammar */ probe?: string[];
   /** 0.2.2: dimensions whose column has to be read (`linker.classify`) before "with" / "no" can be understood; resolve again after that */ need?: string[];
   /** 0.2.8: the governance term that refused the question */ term?: string;
+  /** 0.2.11: sentences for the summary: a word read as a stored value that it is only a part of */ reads?: string[];
 }
 export interface ResolveOptions { now: Date; /** 0.2.3: the time zone whose days the question's time words mean */ zone?: string; /** mention text -> chosen interpretation id (answers an earlier clarification) */ choices?: Record<string, string>;
   /** 0.2.0: the level of a definition that carries no `trust` mark (reviewed, or draft in an unapproved source). Only used to break ties between candidates of unequal trust. */ defaultTrust?: Trust;
@@ -50,14 +51,15 @@ export function checkRefusal(q: string, ont: Ontology): { reason: string; detail
   return undefined;
 }
 
+/** is this run of words inside a stored value or a phrase of the definitions? */
+function phraseHeld(phrase: string, ont: Ontology, linker: Linker): boolean {
+  const want = ` ${tokenize(phrase).join(' ')} `; const has = (x: string): boolean => ` ${tokenize(x.toLowerCase()).join(' ')} `.includes(want);
+  return [...Object.values(ont.metrics).flatMap((m) => m.synonyms), ...Object.values(ont.dimensions).flatMap((d) => d.synonyms ?? [])].some(has)
+    || Object.keys(ont.dimensions).some((d) => linker.has(d) && linker.clusters(d).some((c) => [...c.raws].some(has)));
+}
+
 // ───────────── numeric constraints ─────────────
 const UNIT_M: Record<string, number> = { in: 0.0254, mm: 0.001, cm: 0.01, ft: 0.3048 };
-const CMP: Array<[string, 'gt' | 'gte' | 'lt' | 'lte' | 'between', boolean]> = [
-  ['between', 'between', false], ['greater than', 'gt', true], ['more than', 'gt', true], ['larger than', 'gt', true], ['bigger than', 'gt', true], ['longer than', 'gt', true], ['thicker than', 'gt', true], ['exceeding', 'gt', true], ['over', 'gt', true], ['above', 'gt', true],
-  ['at least', 'gte', false], ['no less than', 'gte', false], ['not less than', 'gte', false], ['minimum', 'gte', false], ['min', 'gte', false],
-  ['less than', 'lt', true], ['fewer than', 'lt', true], ['smaller than', 'lt', true], ['shorter than', 'lt', true], ['thinner than', 'lt', true], ['under', 'lt', true], ['below', 'lt', true],
-  ['at most', 'lte', false], ['no more than', 'lte', false], ['not more than', 'lte', false], ['up to', 'lte', false], ['maximum', 'lte', false], ['max', 'lte', false],
-];
 interface Constraint { start: number; end: number; op: 'gt' | 'gte' | 'lt' | 'lte' | 'between' | 'eq'; word: string; strict: boolean; a: number; b?: number; unit?: string; dimWord?: string; dims?: string[]; }
 
 // ───────────── "how much" ─────────────
@@ -116,6 +118,32 @@ type Hit = { d: string; cl: Cluster };
 /** one value the question named: where it stands, the dimension and the stored values it means */
 interface Mention { start: number; end: number; cueStart?: number; /** named with its own cue ("handled by X") */ cued?: boolean; /** where its negation starts */ from?: number; dim: string; labels: string[]; text: string; def: DefinitionUsed; /** the lines it added to `interpretation` */ notes: string[]; negated?: boolean }
 
+/** 0.2.11: a word that, beside the words asked, makes a stored value mean something else (printed in the README; and "to be") */
+const CHANGES_MEANING = new Set(['not', 'non', 'no', 'never', 'un', 'pre', 'post', 'pending', 'partial', 'partially', 'half', 'ex', 'former', 'formerly', 'without', 'except', 'excluding', 'anti', 'draft', 'provisional',
+  'conditional', 'conditionally', 'rejected', 'cancelled', 'canceled', 'void', 'expired', 'superseded', 'withdrawn',
+  'unsigned', 'revoked', 'denied', 'reversed', 'suspended', 'declined', 'lapsed', 'failed', 'rescinded', 'retracted', 'recalled', 'reopened', 'unresolved', 'refunded', 'bounced', 'returned', 'refused', 'invalid',
+  'incomplete', 'unverified', 'unconfirmed', 'disputed', 'planned', 'expected', 'requested', 'awaiting', 'obsolete', 'unapproved']);
+
+/**
+ * 0.2.11: the one stored value a part of it may stand for without asking: the only one of the column that holds these words, the words at its head (or all the rest
+ * in brackets), and no word in the rest that changes the meaning. Anything else is asked.
+ */
+export function onlyReading(linker: Linker, d: string, text: string): string | undefined {
+  const words = (x: string): string[] => tokenize(x.toLowerCase()); const want = words(text); const found = linker.lookupPartial(d, text);
+  if (found.length !== 1) return undefined;
+  const held = new Map([found[0]!.label, ...found[0]!.raws].filter((r) => { const have = new Set(words(r)); return want.every((w) => have.has(w)); }).map((r) => [r.trim().toLowerCase(), r.trim()]));
+  if (held.size !== 1) return undefined;
+  const value = [...held.values()][0]!; const all = words(value); const same = (x: string[]): boolean => x.join(' ') === want.join(' ');
+  let rest: string[];
+  if (same(all.slice(0, want.length))) rest = all.slice(want.length);
+  else if (same(words(value.replace(/\([^()]*\)|\[[^\[\]]*\]/g, ' ')))) rest = words((value.match(/\([^()]*\)|\[[^\[\]]*\]/g) ?? []).join(' '));
+  else return undefined;
+  return rest.some((w) => CHANGES_MEANING.has(w)) || /(?:^| )to be(?: |$)/.test(rest.join(' ')) ? undefined : value;
+}
+
+/** 0.2.11: questions back that are never answered by taking the one reading that can be counted */
+export const MUST_ASK = new WeakSet<Clarification>();
+
 /**
  * 0.2.7: the count the question's noun names, the BASE that "not <definition>" is taken from: what this engine answers for the question WITHOUT the negation
  * and the definition's words (`[start, end)` of `text`). Where that names no count: a noun that stands only inside those words is kept; with no noun at all,
@@ -145,6 +173,7 @@ export function nounCount(text: string, start: number, end: number, entity: stri
 }
 
 export function resolve(question: string, ont: Ontology, linker: Linker, opts: ResolveOptions): Resolution {
+  question = stripInvisible(question);
   const out: Resolution = { status: 'resolved', clarifications: [], missing: [], interpretation: [], definitions: [], ignored: [] };
   const ref = checkRefusal(question, ont); if (ref) return { ...out, status: 'refused', reason: ref.reason, interpretation: [ref.detail], ...(ref.term ? { term: ref.term } : {}) };
   // 0.2.10: a symbol is read with its meaning or the question is refused, before any reader that keeps letters and digits only
@@ -153,7 +182,15 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
     if (sym.unread.length) { const missing = sym.why ?? []; return { ...out, status: 'unanswerable', reason: 'symbol_not_read', missing, ignored: [...sym.unread], problems: missing.map((message) => ({ kind: 'operator' as const, message })) }; }
     question = sym.question;
   }
-  const s = preprocess(question); const mask = new Array<boolean>(s.length).fill(false);
+  // 0.2.11: a negation that opens the question, before a word that asks ("not how many open jobs"), is before nothing that could be left out: it was applied to a value further on
+  const stray = new RegExp(`^\\s*(?:(?:please|so|ok|okay|hi|hello|hey|thanks|thank you)(?![\\p{L}\\p{N}])[,!:.]*\\s*)*(not|no|never|without|except|excluding)(?![\\p{L}\\p{N}])[\\s,!:.]*(?:(?:even|also)\\s+)?(${ASKS})(?![\\p{L}\\p{N}])`, 'iu').exec(question);
+  // (a stored value or a definition's phrase may begin like that: "no show appointments")
+  if (stray && !phraseHeld(`${stray[1]} ${stray[2]}`.toLowerCase(), ont, linker)) { const message = `the "${stray[1]}" that opens the question negates nothing: say what to leave out right before it ("not open"), or leave the word away`; return { ...out, status: 'unanswerable', reason: 'negation_not_supported', missing: [message], ignored: [stray[1]!.toLowerCase()], problems: [{ kind: 'negation', message }] }; }
+  // 0.2.11: a stored value that holds a symbol ("A<>B", "R&D", "<5") is kept as written and taken as that value before anything else reads its parts
+  const literals = symbolValues(question, ont, linker);
+  let s = ''; const literalAt: Array<{ start: number; end: number; text: string; hits: Array<{ d: string; cl: Cluster }> }> = [];
+  { let from = 0; for (const l of literals) { s += preprocess(question.slice(from, l.start)); const text = question.slice(l.start, l.end); literalAt.push({ start: s.length, end: s.length + text.length, text, hits: l.hits }); s += text.toLowerCase(); from = l.end; } s += preprocess(question.slice(from)); }
+  const mask = new Array<boolean>(s.length).fill(false);
   const consume = (a: number, b: number): void => { for (let i = Math.max(0, a); i < Math.min(s.length, b); i++) mask[i] = true; };
   // by UTF-16 unit, so that offsets stay the same for every script
   const view = (): string => s.split('').map((c, i) => (mask[i] ? ' ' : c)).join('');
@@ -174,6 +211,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
   const phrasesOfOntology = [...Object.values(ont.metrics).flatMap((m) => m.synonyms), ...Object.values(ont.dimensions).flatMap((d) => d.synonyms ?? [])].map((x) => x.toLowerCase());
   const codes = findCodes(s).filter((c) => !phrasesOfOntology.some((p) => p.includes(c.text)));
   for (const c of codes) consume(c.start, c.end);
+  for (const l of literalAt) consume(l.start, l.end);
 
   // 0b. (0.2.6) what a word of the grammar lists could be besides grammar: a stored value, the name of a column; and the values of several words ("to do")
   const everyValueDim = Object.keys(ont.dimensions).filter((id) => linker.has(id) && ont.dimensions[id]!.type !== 'date');
@@ -745,7 +783,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
   const wordRe = allWords.length ? new RegExp(`(?:${allWords.map(escRe).join('|')})(?![a-z0-9])`) : undefined;
   const cons: Constraint[] = [];
   {
-    const v = view(); const num = '(\\d+(?:\\.\\d+)?)'; const unit = '(?:\\s*(in|mm|cm|ft)(?![a-z0-9]))?';
+    const v = view(); const num = '(-?\\d+(?:\\.\\d+)?)'; const unit = '(?:\\s*(in|mm|cm|ft)(?![a-z0-9]))?';
     const re = new RegExp(`(?<![a-z0-9])(${CMP.map((c) => escRe(c[0])).sort((a, b) => b.length - a.length).join('|')})\\s+${num}${unit}(?:\\s+and\\s+${num}${unit})?`, 'g');
     for (const m of v.matchAll(re)) {
       const word = m[1]!; const spec = CMP.find((c) => c[0] === word)!; if (spec[1] === 'between' && m[4] === undefined) continue; if (spec[1] !== 'between' && m[4] !== undefined) { /* "over 2 and 4": treat the tail as unrelated */ }
@@ -757,7 +795,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
       cons.push(c);
     }
     // unit-only equality: "2 in OD"
-    for (const m of v.matchAll(new RegExp(`(?<![a-z0-9.])${num}\\s*(in|mm|cm|ft)(?![a-z0-9])\\s*(${wordRe?.source ?? '(?!)'})`, 'g'))) {
+    for (const m of v.matchAll(new RegExp(`(?<![a-z0-9.-])${num}\\s*(in|mm|cm|ft)(?![a-z0-9])\\s*(${wordRe?.source ?? '(?!)'})`, 'g'))) {
       if (cons.some((c) => m.index! >= c.start && m.index! < c.end)) continue;
       cons.push({ start: m.index!, end: m.index! + m[0].length, op: 'eq', word: '=', strict: false, a: Number(m[1]), unit: m[2], dimWord: m[3] });
     }
@@ -799,6 +837,8 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
     consAtoms.push({ start: c.start, end: c.end, filters: filters.splice(firstFilter) });
   }
   for (const c of cons) consume(c.start, c.end);
+  // (0.2.11) a minus sign that no comparison with a number column took: without it the number would be read as its opposite
+  for (const m of s.matchAll(/(?<![a-z0-9._/-])-\d+(?:\.\d+)?/g)) if (free(m.index!, m.index! + m[0].length)) problem('operator', `"${m[0]}" is not supported here: a negative number is read only after a comparison with a number column ("under -5")`, m.index!, m.index! + m[0].length);
 
   // 5. group by
   const keyed: string[] = [];
@@ -872,6 +912,18 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
   /** every value of ONE dimension that contains all the words ("304 tube") */
   const addPartial = (part: Hit[], text: string, words: number, start: number, end: number, cueStart?: number): void => {
     const d = part[0]!.d; const labels = [...new Set(part.map((h) => h.cl.label))];
+    // 0.2.11: no value IS these words, some only hold them ("approved" in "Not Approved"): the person says which values are meant
+    const said = ownEntry(choices, text); const one = part.find((h) => `${h.d}=${h.cl.label}` === said);
+    if (one) { addExact([one], text, start, end, cueStart); return; }
+    // ("north north": a word said twice is that word, and where the values found ARE it they are not held in part)
+    const once = [...new Set(tokenize(text))].join(' '); const whole = once !== text && part.every((h) => [h.cl.label, ...h.cl.raws].some((r) => tokenize(String(r).toLowerCase()).join(' ') === once));
+    const plain = !whole && said !== `${d}~${text}` ? onlyReading(linker, d, text) : undefined;
+    if (plain !== undefined) (out.reads ??= []).push(`"${original(text)}" read as the stored value "${plain}".`);
+    else if (!whole && said !== `${d}~${text}`) {
+      const c: Clarification = { kind: 'value', mention: text, question: `No ${dimLabel(ont, d)} is "${text}"; it is only a part of ${labels.length === 1 ? 'a stored value' : 'stored values'}. Which do you mean?`,
+        interpretations: [...part.map((h) => ({ id: `${d}=${h.cl.label}`, label: `${h.cl.label} (${d})` })), ...(labels.length > 1 ? [{ id: `${d}~${text}`, label: `any of the ${labels.length} values that hold ${words > 1 ? 'these words' : 'this word'} (${labels.slice(0, 6).join(', ')}${labels.length > 6 ? ', …' : ''})` }] : [])] };
+      MUST_ASK.add(c); out.clarifications.push(c);
+    }
     const note = `"${text}" -> ${d} in [${labels.slice(0, 6).join(', ')}${labels.length > 6 ? ', …' : ''}] (${labels.length} value${labels.length === 1 ? '' : 's'} containing ${words > 1 ? 'all of these words' : 'this word'}, not an exact match)`; out.interpretation.push(note);
     const def: DefinitionUsed = { id: `${d}~${text}`, kind: 'value', definition: `${d} values containing "${text}": ${labels.slice(0, 8).join(', ')}` }; out.definitions.push(def);
     mentions.push({ start, end, ...(cueStart !== undefined ? { cueStart } : {}), dim: d, labels, text, def, notes: [note] });
@@ -960,6 +1012,17 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
       consume(x.start, x.end); if (seen.has(w)) continue; seen.add(w);
       out.clarifications.push({ kind: 'value', mention: w, question: `"${w}" can be read in more than one way here. Which do you mean?`, interpretations: readings.map((r) => ({ id: r.id, label: r.label, ...(r.definition ? { definition: r.definition } : {}) })) });
     }
+  }
+
+  // 6a0. (0.2.11) stored values that hold a symbol: the value as it is written
+  for (const l of literalAt) {
+    const inside = allToks.filter((t) => t.start >= l.start && t.end <= l.end); if (!inside.length) continue;
+    const cue = cues.map((q) => ({ q, m: new RegExp(`(?<![a-z0-9])${escRe(q.phrase)}\\s+(?:(?:is|=|:)\\s*)?$`).exec(s.slice(0, l.start)) })).find((x) => x.m && l.hits.some((h) => x.q.dims.includes(h.d)));
+    const own = prefer(cue ? l.hits.filter((h) => cue.q.dims.includes(h.d)) : l.hits, (h) => h.d);
+    // the value's symbol can stand before its first letter or digit ("<5"): the condition starts at that character, where a negation or a list looks for it
+    const hits = byTrust(own.filter((h) => valueDims.includes(h.d)).length ? own.filter((h) => valueDims.includes(h.d)) : own, l.text);
+    if (cue) consume(cue.m!.index, l.start);
+    addExact(hits, l.text.toLowerCase(), inside[0]!.start, l.end, cue ? cue.m!.index : undefined);
   }
 
   // 6a. codes: whole or not at all
@@ -1097,7 +1160,8 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
       if (exactWordAt.has(win[0]!.start) || win.some((w) => NEGATORS.has(w.t)) || !win.some(wordOfValue) || win.every((w) => listed(w.t))) continue;
       const part = byTrust(prefer(partialHits(valueDims, text), (h) => h.d), text); if (!part.length) continue;
       for (let k = i; k < i + n; k++) taken[k] = true; consume(win[0]!.start, win[n - 1]!.end);
-      if (new Set(part.map((h) => h.d)).size === 1) addPartial(part, text, win.length, win[0]!.start, win[n - 1]!.end); else addExact(part, text, win[0]!.start, win[n - 1]!.end);
+      if (new Set(part.map((h) => h.d)).size === 1) addPartial(part, text, win.length, win[0]!.start, win[n - 1]!.end);
+      else { const before = out.clarifications.length; addExact(part, text, win[0]!.start, win[n - 1]!.end); for (const c of out.clarifications.slice(before)) MUST_ASK.add(c); }   // (parts of values in two columns: never taken)
     }
   }
   for (const t of allToks) if ((t.t === 'exactly' || t.t === 'exact') && free(t.start, t.end)) { let j = allToks.indexOf(t) + 1; while (allToks[j] && skippable(allToks[j]!.t)) j++; if (allToks[j] && (mentions.some((m) => m.start === allToks[j]!.start) || cons.some((c) => c.start <= allToks[j]!.start && c.end > allToks[j]!.start))) consume(t.start, t.end); }
@@ -1257,6 +1321,9 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
       let k = i + 1; while (allToks[k] && ['a', 'an', 'the', 'any', 'some'].includes(allToks[k]!.t)) k++;
       const n = allToks[k]; if (!n || !open(n)) continue;
       const noun = nounAt(k); if (!noun || valueBeyond(n.start, noun.end)) continue;
+      // (0.2.11) "with customer not Acme" says what "customer not Acme" says: the column's name tells whose value is left out, so a row with no customer is
+      // counted. With an article it asks for one: "with a customer not Acme" still leaves those rows out
+      if (!allToks.slice(i + 1, k).some((x) => ['a', 'an', 'any', 'some'].includes(x.t)) && mentions.some((m) => m.negated && m.from !== undefined && m.from >= noun.end && noun.dims.includes(m.dim) && /^\s*(?:(?:that|which)\s+)?(?:(?:is|are)\s+)?$/.test(s.slice(noun.end, m.from)))) continue;
       // "that are X" says something only about a yes/no column
       if (is && (noun.link || noun.dims.some((d) => { const kind = linker.columnKind(d); if (!kind) need.add(d); return kind?.kind !== 'yesno'; }))) continue;
       const r = apply(noun, n.start, true, false, s.slice(t.start, noun.end), t.start);

@@ -4,7 +4,7 @@ import {
   VERSION,
   introspect,
   schemaFromSource
-} from "./chunk-7Q7AYLRO.js";
+} from "./chunk-7TO5OKDT.js";
 import {
   OntologyError,
   SqliteSource,
@@ -25,7 +25,7 @@ import {
   siblingPath,
   sqliteAvailable,
   validateOntology
-} from "./chunk-HVTQI2O6.js";
+} from "./chunk-K4J2NN6B.js";
 
 // src/setup.ts
 import fs2 from "node:fs";
@@ -1075,4 +1075,4 @@ export {
   formatRemove,
   formatSources
 };
-//# sourceMappingURL=chunk-WCTPS4R2.js.map
+//# sourceMappingURL=chunk-GSLWR4SS.js.map

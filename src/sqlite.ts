@@ -10,6 +10,9 @@ interface Db { prepare(sql: string): { all(...p: unknown[]): unknown[] }; exec(s
 const SQLITE = 'node:sqlite'; // variable specifier: the module only exists on Node >= 22.5, and old @types/node do not know it
 const SYM: Record<string, string> = { eq: '=', neq: '<>', gt: '>', gte: '>=', lt: '<', lte: '<=' };
 
+/** 0.2.11: every identifier is quoted, so that a reserved word can name a table or column. Backticks, not "…": SQLite reads an unknown "name" as the TEXT 'name' instead of failing */
+const q = (s: string): string => `\`${ident(s)}\``;
+
 /** process.getBuiltinModule (Node >= 22.3) sidesteps bundler/test-runner resolution of the newer `node:sqlite` builtin; plain import is the fallback */
 export async function loadSqlite(): Promise<{ DatabaseSync: new (p: string, o?: { readOnly?: boolean }) => Db }> {
   // Node prints "ExperimentalWarning: SQLite is an experimental feature" on the FIRST load of the builtin; in a terminal UI that line lands in the
@@ -72,20 +75,20 @@ export class SqliteSource implements DataSource {
     return new SqliteSource(db);
   }
   async tables(): Promise<string[]> { return (this.db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%'").all() as Array<{ name: string }>).map((r) => r.name); }
-  async count(table: string): Promise<number> { return Number((this.db.prepare(`SELECT COUNT(*) AS n FROM ${ident(table)}`).all() as Array<{ n: unknown }>)[0]!.n); }
-  async columns(table: string): Promise<string[]> { return (this.db.prepare(`PRAGMA table_info(${ident(table)})`).all() as Array<{ name: string }>).map((r) => r.name); }
+  async count(table: string): Promise<number> { return Number((this.db.prepare(`SELECT COUNT(*) AS n FROM ${q(table)}`).all() as Array<{ n: unknown }>)[0]!.n); }
+  async columns(table: string): Promise<string[]> { return (this.db.prepare(`PRAGMA table_info(${q(table)})`).all() as Array<{ name: string }>).map((r) => r.name); }
   async distinct(table: string, column: string, limit: number): Promise<unknown[]> {
-    const c = ident(column); return (this.db.prepare(`SELECT DISTINCT ${c} AS v FROM ${ident(table)} ORDER BY ${c} LIMIT ${Math.max(1, Math.floor(limit))}`).all() as Array<{ v: unknown }>).map((r) => r.v);
+    const c = q(column); return (this.db.prepare(`SELECT DISTINCT ${c} AS v FROM ${q(table)} ORDER BY ${c} LIMIT ${Math.max(1, Math.floor(limit))}`).all() as Array<{ v: unknown }>).map((r) => r.v);
   }
-  async columnType(table: string, column: string): Promise<string | undefined> { return (this.db.prepare(`PRAGMA table_info(${ident(table)})`).all() as Array<{ name: string; type?: string }>).find((r) => r.name === column)?.type || undefined; }
+  async columnType(table: string, column: string): Promise<string | undefined> { return (this.db.prepare(`PRAGMA table_info(${q(table)})`).all() as Array<{ name: string; type?: string }>).find((r) => r.name === column)?.type || undefined; }
   async fetch(table: string, opts: FetchOptions = {}): Promise<Row[]> {
     const params: unknown[] = []; const conds = (opts.where ?? []).map((w: WhereClause) => {
-      const c = ident(w.col);
+      const c = q(w.col);
       if (w.op === 'in') { const vs = w.value as unknown[]; if (!vs.length) return '0'; params.push(...vs); return `${c} IN (${vs.map(() => '?').join(',')})`; }
       params.push(w.value); return `${c} ${SYM[w.op]} ?`;
     });
-    const cols = opts.columns?.length ? opts.columns.map(ident).join(', ') : '*';
-    const sql = `SELECT ${cols} FROM ${ident(table)}${conds.length ? ' WHERE ' + conds.join(' AND ') : ''}${opts.limit !== undefined ? ` LIMIT ${Math.max(0, Math.floor(opts.limit))}` : ''}`;
+    const cols = opts.columns?.length ? opts.columns.map(q).join(', ') : '*';
+    const sql = `SELECT ${cols} FROM ${q(table)}${conds.length ? ' WHERE ' + conds.join(' AND ') : ''}${opts.limit !== undefined ? ` LIMIT ${Math.max(0, Math.floor(opts.limit))}` : ''}`;
     return this.db.prepare(sql).all(...params) as Row[];
   }
   close(): void { this.db.close(); }
