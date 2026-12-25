@@ -16,7 +16,7 @@ import { acceptAll, formatProposals, formatReview, listProposals, reviewProposal
 import { formatLearn, learn } from './learn.js';
 import { formatReplay, replay } from './replay.js';
 import { SetupError, approveDraft, connectSource, detectSources, formatApprove, formatConnect, formatDetect, formatRemove, formatSources, isReadOnly, listSources, removeSource } from './setup.js';
-import { unreviewedWarning } from './util.js';
+import { ownEntry, unreviewedWarning } from './util.js';
 import { HELP } from './help.js';
 import { VERSION } from './version.js';
 
@@ -107,7 +107,7 @@ try {
   else if (cmd && ['detect', 'connect', 'approve', 'remove', 'sources'].includes(cmd)) await setup();
   else if (cmd === 'live-smoke') await liveSmoke();
   else if (cmd === 'introspect') {
-    const cfg = loadConfig(flag('--config')); const id = flag('--source') ?? cfg.default ?? Object.keys(cfg.sources)[0]; const entry = id ? cfg.sources[id] : undefined; if (!id || !entry) throw new Error('no data source configured for introspect');
+    const cfg = loadConfig(flag('--config')); const id = flag('--source') ?? cfg.default ?? Object.keys(cfg.sources)[0]; const entry = id ? ownEntry(cfg.sources, id) : undefined; if (!id || !entry) throw new Error('no data source configured for introspect');
     const { introspect, schemaFromSource } = await import('./introspect.js'); const { openSource } = await import('./config.js');
     const { ontology, report } = introspect(await schemaFromSource((await openSource(entry.source)).source), { name: flag('--name') ?? flag('--source') ?? 'draft' });
     const out = flag('--out'); if (out) fs.writeFileSync(out, JSON.stringify(ontology, null, 2) + '\n'); else console.log(JSON.stringify(ontology, null, 2));

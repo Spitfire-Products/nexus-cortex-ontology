@@ -21,6 +21,7 @@ import { assertSelectOnly } from './stdb.js';
 import type { DataSource, Ontology } from './types.js';
 import { DRAFTER_VERSION, VERSION } from './version.js';
 import { defaultWho, mutateOntology } from './mutate.js';
+import { ownEntry } from './util.js';
 
 export type SetupErrorCode = 'bad-argument' | 'bad-path' | 'refused-path' | 'not-sqlite' | 'unsupported' | 'credentials-refused' | 'id-in-use' | 'already-added' | 'too-large' | 'corrupt-config' | 'read-only' | 'not-found' | 'not-a-draft' | 'invalid-draft' | 'draft-exists' | 'source-error' | 'write-failed' | 'no-ontology-file' | 'invalid-proposal' | 'proposal-not-found' | 'proposal-closed' | 'too-many-proposals' | 'not-certified' | 'no-audit';
 /** Every failure of this module is one of these: a code to branch on and a message that is ready to show a person. */
@@ -434,10 +435,10 @@ export async function connectSource(o: ConnectOptions): Promise<ConnectResult> {
   if (o.name !== undefined && String(o.name).trim()) {
     name = String(o.name).trim().toLowerCase();
     if (!NAME_RE.test(name)) throw new SetupError('bad-argument', `"${o.name}" is not a usable name (letters, digits, . _ - ; at most 63 characters).`);
-    if (sources[name]) throw new SetupError('id-in-use', `The name "${name}" is already used by another source; choose another name.`);
+    if (ownEntry(sources, name)) throw new SetupError('id-in-use', `The name "${name}" is already used by another source; choose another name.`);
     if (draftTaken(name)) throw new SetupError('draft-exists', `A draft file for "${name}" already exists (${path.join(draftDir, `${name}.draft.json`)}). Delete it or choose another name; it is never overwritten.`);
   } else {
-    const b = kebab(baseName); name = b; for (let n = 2; sources[name] || draftTaken(name); n++) name = `${b}-${n}`;
+    const b = kebab(baseName); name = b; for (let n = 2; ownEntry(sources, name) || draftTaken(name); n++) name = `${b}-${n}`;
   }
   const draftFile = path.join(draftDir, `${name}.draft.json`);
 
@@ -477,7 +478,7 @@ export async function connectSource(o: ConnectOptions): Promise<ConnectResult> {
   const { report } = drafted;
   const excluded = (drafted.ontology.governance?.excludeColumns ?? []).slice().sort();
   // ---- default?
-  const cur = existing?.default; const curEntry = cur ? sources[cur] : undefined;
+  const cur = existing?.default; const curEntry = cur ? ownEntry(sources, cur) : undefined;
   const becomesDefault = !existing || !cur || !curEntry || curEntry.source?.type === 'fixture';
   // the file that answers from here AFTER this connect has written its own (the one being written counts as there)
   const real = (f: string): string => path.join(canon(path.dirname(f)), path.basename(f));
@@ -501,8 +502,8 @@ export async function connectSource(o: ConnectOptions): Promise<ConnectResult> {
   try {
     await updateConfig(configFile, (doc, existed) => {
       const list = (doc.sources ?? {}) as Record<string, SourceEntry>;
-      if (list[name]) throw new SetupError('id-in-use', `The name "${name}" was just taken in ${configFile}; try again.`);
-      const curDefault = doc.default; const makeDefault = !existed || !curDefault || !list[curDefault] || list[curDefault]!.source?.type === 'fixture';
+      if (ownEntry(list, name)) throw new SetupError('id-in-use', `The name "${name}" was just taken in ${configFile}; try again.`);
+      const curDefault = doc.default; const makeDefault = !existed || !curDefault || !ownEntry(list, curDefault) || ownEntry(list, curDefault)!.source?.type === 'fixture';
       return { ...doc, sources: { ...list, [name]: entry }, ...(makeDefault ? { default: name } : {}) };
     });
   } catch (e) { try { fs.unlinkSync(draftFile); } catch { /* */ } throw e; }

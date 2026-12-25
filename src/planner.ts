@@ -8,14 +8,13 @@ import { maxRows } from './ontology.js';
 import { reachableDimensions } from './graph.js';
 import { metricText } from './ontology.js';
 import { isDay, isZone } from './time.js';
+import { ownEntry as named } from './util.js';
 
 export interface PlanInput { question: string; resolution: Resolution; ontology: Ontology; linker?: Linker; }
 export interface Planner { readonly name: string; plan(input: PlanInput): Promise<SemanticQuery>; }
 
 const OPS = ['eq', 'in', 'gt', 'gte', 'lt', 'lte', 'neq', 'empty', 'present', 'any', 'linked', 'unlinked'];
 const isObject = (x: unknown): boolean => !!x && typeof x === 'object' && !Array.isArray(x);
-/** the definition of this name, and nothing an object merely inherits ("constructor", "toString") */
-const named = <T>(all: Record<string, T> | undefined, id: unknown): T | undefined => (typeof id === 'string' && all && Object.prototype.hasOwnProperty.call(all, id) ? all[id] : undefined);
 /** the keys each part of a structured query has; any other is a refusal, never an answer computed without it */
 const KEYS = { query: ['metric', 'filters', 'groupBy', 'time', 'orderBy', 'limit', 'keyed', 'exists'], filter: ['dimension', 'op', 'value', 'join', 'note'], time: ['dimension', 'from', 'to', 'kind', 'label', 'zone'], exists: ['join', 'metric', 'filters'] } as const;
 const unknownKeys = (o: unknown, known: readonly string[], where: string): string[] => Object.entries(o as Record<string, unknown>).filter(([k, v]) => v !== undefined && !known.includes(k)).map(([k]) => `unknown key "${k}" in ${where} (it has: ${known.join(', ')})`);

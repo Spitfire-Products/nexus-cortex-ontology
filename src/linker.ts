@@ -5,7 +5,7 @@
  * `4130 CrMo` and `4130 chromoly` are ONE value. Canonical labels + aliases come from the ontology; spellings found in the data join the same cluster.
  */
 import type { DataSource, Ontology } from './types.js';
-import { normKey, tokenize } from './util.js';
+import { cell, normKey, tokenize } from './util.js';
 import { maxRows } from './ontology.js';
 import { codeKey, hasFlagName, isFlagNamed } from './language.js';
 
@@ -45,7 +45,7 @@ export class Linker {
       const d = this.ont.dimensions[id]!; if (ix.sampled || (only && !only.includes(id)) || d.values?.sample === false) continue;
       try {
         const rows = await source.fetch(this.ont.entities[d.entity]!.table, { columns: [d.column], limit: maxRows(this.ont) });
-        const seen = new Set<string>(); for (const r of rows) { const v = r[d.column]; if (v !== null && v !== undefined && v !== '') seen.add(String(v)); }
+        const seen = new Set<string>(); for (const r of rows) { const v = cell(r, d.column); if (v !== null && v !== undefined && v !== '') seen.add(String(v)); }
         for (const raw of seen) {
           const k = normKey(raw, ix.strip); const hit = ix.byKey.get(k);
           if (hit?.length === 1) hit[0]!.raws.add(raw);

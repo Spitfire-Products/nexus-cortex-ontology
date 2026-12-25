@@ -3,6 +3,15 @@
 /** Small shared helpers: tokenising, normalising, SQL rendering of pushed-down SELECTs, where evaluation. */
 import type { Row, WhereClause } from './types.js';
 
+// ───────────── lookups by a name from outside ─────────────
+/**
+ * 0.2.9: the entry of this name, and nothing an object merely inherits ("constructor", "toString", "__proto__"). Every lookup in a plain object by a name that
+ * comes from outside (a word of a question, a `choices` key, a source or definition name, an id of a file or a query) goes through here.
+ */
+export const ownEntry = <T>(all: Readonly<Record<string, T>> | null | undefined, key: unknown): T | undefined => (typeof key === 'string' && all && Object.prototype.hasOwnProperty.call(all, key) ? all[key] : undefined);
+/** 0.2.9: the cell of a row; nothing where the row has no such column and only the object it is made from knows the name */
+export const cell = (row: Row, column: string): unknown => (Object.prototype.hasOwnProperty.call(row, column) || !(column in Object.prototype) ? row[column] : undefined);
+
 export const STOP = new Set(['the', 'a', 'an', 'of', 'in', 'on', 'at', 'for', 'to', 'and', 'or', 'with', 'was', 'were', 'is', 'are', 'be', 'by', 'per', 'what', 'which', 'how', 'much', 'many', 'show', 'me', 'give', 'tell', 'total', 'sum', 'all', 'that', 'those', 'these', 'this', 'than', 'from', 'it', 'our', 'we', 'did', 'do', 'does', 'any', 'have', 'has', 'had', 'there']);
 
 /**
@@ -50,7 +59,7 @@ const SYM: Record<string, string> = { eq: '=', neq: '<>', gt: '>', gte: '>=', lt
 export function renderWhere(w: WhereClause): string {
   const c = ident(w.col);
   if (w.op === 'in') { const vs = w.value as unknown[]; if (!vs.length) return 'false'; return vs.length === 1 ? `${c} = ${sqlLiteral(vs[0])}` : '(' + vs.map((v) => `${c} = ${sqlLiteral(v)}`).join(' OR ') + ')'; }
-  return `${c} ${SYM[w.op]} ${sqlLiteral(w.value)}`;
+  return `${c} ${ownEntry(SYM, w.op)} ${sqlLiteral(w.value)}`;
 }
 export function renderSelect(table: string, columns: string[] | undefined, where: WhereClause[] = [], limit?: number): string {
   const cols = columns?.length ? columns.map(ident).join(', ') : '*';
@@ -60,7 +69,7 @@ export function renderSelect(table: string, columns: string[] | undefined, where
 
 const cmp = (a: unknown, b: unknown): number => (a === b ? 0 : (a as number) < (b as number) ? -1 : 1);
 export function matchesWhere(row: Row, w: WhereClause): boolean {
-  const v = row[w.col];
+  const v = cell(row, w.col);
   if (v === null || v === undefined) return false;
   switch (w.op) {
     case 'eq': return v === w.value || (typeof v === 'number' && typeof w.value === 'number' && v === w.value);
@@ -71,7 +80,7 @@ export function matchesWhere(row: Row, w: WhereClause): boolean {
   }
 }
 export const applyWhere = (rows: Row[], where: WhereClause[] = []): Row[] => (where.length ? rows.filter((r) => where.every((w) => matchesWhere(r, w))) : rows);
-export const project = (r: Row, cols?: string[]): Row => { if (!cols?.length) return { ...r }; const o: Row = {}; for (const c of cols) o[c] = r[c]; return o; };
+export const project = (r: Row, cols?: string[]): Row => { if (!cols?.length) return { ...r }; const o: Row = {}; for (const c of cols) o[c] = cell(r, c); return o; };
 
 // ───────────── dates (all UTC) ─────────────
 export const isoDate = (d: Date): string => d.toISOString().slice(0, 10);

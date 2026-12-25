@@ -6,7 +6,7 @@ import { storedDay } from './time.js';
 import type { Linker } from './linker.js';
 import { PlanRefusal } from './compiler.js';
 import { maxRows, timeoutMs } from './ontology.js';
-import { toMs } from './util.js';
+import { cell, ownEntry, toMs } from './util.js';
 
 export interface GroupResult { key: unknown[]; value: number | null; n: number; }
 export interface ExecResult { groups: GroupResult[]; warnings: string[]; fetched: Record<string, number>; rowsJoined: number; }
@@ -51,7 +51,7 @@ function aggregate(rows: Row[], s: AggStep, linker: Linker, ont: Ontology): { gr
   const dimCol = (d: string): string => `${ont.dimensions[d]!.entity}.${ont.dimensions[d]!.column}`;
   for (const r of rows) {
     // no value (null or "") is one group of its own, shown as "" when the source holds only that; a keyed group is told apart by its entity's key, so that two things of one name stay two
-    const key = s.groupBy.map((d) => { const v = r[dimCol(d)]; return bandOf(ont, d, v) ?? (blank(v) ? null : linker.has(d) ? linker.canonical(d, v) : v); }); const k = JSON.stringify([key, s.groupBy.map((d) => (s.keys?.[d] ? r[s.keys[d]!] ?? null : null))]);
+    const key = s.groupBy.map((d) => { const v = r[dimCol(d)]; return bandOf(ont, d, v) ?? (blank(v) ? null : linker.has(d) ? linker.canonical(d, v) : v); }); const k = JSON.stringify([key, s.groupBy.map((d) => (ownEntry(s.keys, d) ? r[ownEntry(s.keys, d)!] ?? null : null))]);
     let a = acc.get(k); if (!a) { a = { key, sum: 0, n: 0, min: Infinity, max: -Infinity, distinct: new Set(), text: [], nil: [] }; acc.set(k, a); }
     s.groupBy.forEach((d, i) => { const v = r[dimCol(d)]; if (v === '') a!.text[i] = true; else if (v === null || v === undefined) a!.nil[i] = true; });
     if (s.agg === 'count' && s.expr === undefined) { a.n++; continue; }
@@ -98,7 +98,7 @@ export async function execute(ont: Ontology, plan: ExecutionPlan, source: DataSo
         const raw = await source.fetch(s.table, { columns: s.columns, where: s.where, limit: s.limit, signal: ctl.signal });
         if (raw.length > maxRows(ont)) throw new PlanRefusal('refused', 'row_cap', [s.table], `${s.table} returned more than the ${maxRows(ont)}-row cap; add filters`);
         fetched[s.table] = raw.length;
-        const pre = raw.map((r) => { const o: Row = {}; for (const c of s.columns) o[`${s.entity}.${c}`] = r[c]; return o; });
+        const pre = raw.map((r) => { const o: Row = {}; for (const c of s.columns) o[`${s.entity}.${c}`] = cell(r, c); return o; });
         if (s.entity === p.base) rows = pre; else pending.set(s.entity, pre);
       } else if (s.kind === 'join') {
         const r = join(rows, pending.get(s.to) ?? [], s, linker); rows = r.rows; joined = rows.length;

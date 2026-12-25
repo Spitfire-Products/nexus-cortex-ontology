@@ -16,7 +16,7 @@ import { DEF_KINDS, trustOf, type DefKind } from './trust.js';
 export function canonicalJson(v: unknown): string {
   const norm = (x: unknown): unknown => {
     if (Array.isArray(x)) return x.map(norm);
-    if (x && typeof x === 'object') { const o: Record<string, unknown> = {}; for (const k of Object.keys(x as object).sort()) { const y = (x as Record<string, unknown>)[k]; if (y !== undefined) o[k] = norm(y); } return o; }
+    if (x && typeof x === 'object') { const o: Array<[string, unknown]> = []; for (const k of Object.keys(x as object).sort()) { const y = (x as Record<string, unknown>)[k]; if (y !== undefined) o.push([k, norm(y)]); } return Object.fromEntries(o); }
     return x;
   };
   return JSON.stringify(norm(v));

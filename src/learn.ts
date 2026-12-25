@@ -32,7 +32,7 @@ import { readJsonl } from './lineage.js';
 import { resolveSource } from './mutate.js';
 import { checkChange, proposalFromInput, proposalId, proposalsFile, propose, readProposals, type ProposalInput, type ProposalState } from './proposals.js';
 import type { AuditEntry } from './engine.js';
-import { FILLER, STOP, editDistance, stem } from './util.js';
+import { FILLER, STOP, editDistance, ownEntry, stem } from './util.js';
 
 export interface LearnOptions extends Common { minCount?: number; /** only report; write no proposal */ dryRun?: boolean; now?: Date }
 export interface LearnGap { word?: string; reason?: string; missing?: string[]; count: number; examples: string[]; note?: string }
@@ -105,7 +105,7 @@ export async function learn(source: string | undefined, o: LearnOptions = {}): P
   const votes = new Map<string, Map<string, Array<[string, string]>>>(); // word -> metric -> [failure question, success question]
   for (let i = 0; i + 1 < lines.length; i++) {
     const a = lines[i]!; const b = lines[i + 1]!; const wa = unknownWords(a.ignored);
-    if (!failures.includes(a) || wa.length !== 1 || b.status !== 'ok' || b.ignored?.length || !b.semanticQuery?.metric || !ont.metrics[b.semanticQuery.metric]) continue;
+    if (!failures.includes(a) || wa.length !== 1 || b.status !== 'ok' || b.ignored?.length || !b.semanticQuery?.metric || !ownEntry(ont.metrics, b.semanticQuery.metric)) continue;
     const dt = Date.parse(b.at) - Date.parse(a.at); if (!(dt >= 0 && dt <= 10 * 60_000)) continue;
     const ta = new Set((a.question ?? '').toLowerCase().match(/[a-z0-9]+/g) ?? []); const tb = new Set((b.question ?? '').toLowerCase().match(/[a-z0-9]+/g) ?? []);
     const metricTokens = new Set(phraseSet(ont, 'metric', b.semanticQuery.metric).flatMap((p) => p.split(/[^a-z0-9]+/)).filter((t) => t.length >= 3 && !STOP.has(t)));

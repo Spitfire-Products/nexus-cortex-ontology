@@ -18,7 +18,7 @@ import { nounCount } from './resolver.js';
 import { operatorsIn } from './operators.js';
 import { parseTime, defaultZone, wallClock } from './time.js';
 import { trustOf, trustRank } from './trust.js';
-import { FILLER, STOP, preprocess, stem, tokenize } from './util.js';
+import { FILLER, STOP, ownEntry, preprocess, stem, tokenize } from './util.js';
 
 export type ClaimKind = 'value' | 'name' | 'noun' | 'definition' | 'negator' | 'time' | 'operator';
 /** one thing a reader could see at the words `from` .. `to` (token indexes, `to` excluded) */
@@ -334,7 +334,7 @@ export function account(input: AccountInput): Verdict {
   for (const [key, id] of Object.entries(choices)) {
     const k = tokOffsets(key.toLowerCase()).map((t) => t.t); if (!k.length) continue;
     // a definition chosen for its words ("jobs done", which need not stand together): definition or value is answered on each of them
-    if (ont.metrics[id]) {
+    if (ownEntry(ont.metrics, id)) {
       const at_ = toks.flatMap((t, i) => (k.includes(t.t) ? [{ from: i, to: i + 1 }] : [])); if (!at_.length) continue;
       if (!metrics.includes(id) && !excludedDefinitions.some((d) => d.id === id)) return mismatch(`the chosen definition ${id} is not the one the query counts`, at_); settled.push(...at_); continue;
     }
@@ -705,7 +705,7 @@ export function account(input: AccountInput): Verdict {
     if (l.excluding && (sq.filters ?? []).some((f) => f.op === 'any' && members(f).some(inside) && members(f).every((i) => assignment[i]!.every((s) => s.from > l.neg)))) return mismatch(`"${orig(range.from, range.to)}" stands where a negation reaches it, and the query joins it with "or"`, [range]);
     for (const item of reached) {
       // a definition cannot be excluded: counting it where its words are reached would count what was to be left out
-      const chosenDefinition = Object.values(choices).some((id) => { const d = id.replace(/^metric:/, ''); return metrics.includes(d) && !!ont.metrics[d]?.where?.length
+      const chosenDefinition = Object.values(choices).some((id) => { const d = id.replace(/^metric:/, ''); return metrics.includes(d) && !!ownEntry(ont.metrics, d)?.where?.length
         && toks.slice(item.from, item.to).some((t, k) => !nouns.some((n) => n.from <= item.from + k && item.from + k < n.to) && tokenize([ont.metrics[d]!.label ?? '', ...ont.metrics[d]!.synonyms].join(' ').toLowerCase()).some((w) => stem(w) === stem(t.t))); });
       if (chosenDefinition || (!skip.some((x) => overlaps(item, x)) && !isExcused(item) && counted.some((d) => d.from > l.neg && covers(item, d)))) return mismatch(`"${orig(item.from, item.to)}" stands where a negation reaches it, and the query counts a definition of these words`, [item]);
     }

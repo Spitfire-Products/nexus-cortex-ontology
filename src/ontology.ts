@@ -4,12 +4,15 @@
 import fs from 'node:fs';
 import type { Expr, Metric, Ontology } from './types.js';
 import { isTrust } from './trust.js';
+import { ownEntry } from './util.js';
 
 export class OntologyError extends Error {
   constructor(public readonly issues: string[]) { super(`Invalid ontology (${issues.length} problem${issues.length === 1 ? '' : 's'}):\n - ${issues.join('\n - ')}`); this.name = 'OntologyError'; }
 }
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const ID = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** 0.2.9: not a name a plain object can hold safely: a definition is not called so */
+const RESERVED = '__proto__';
 const AGGS = ['sum', 'avg', 'min', 'max', 'count', 'count_distinct'];
 
 /** every "entity.column" reference inside an expression */
@@ -44,10 +47,11 @@ export function validateOntology(raw: unknown): Ontology {
   const excludedCols = new Set<string>(Array.isArray(gov.excludeColumns) ? (gov.excludeColumns as string[]) : []);
   const excludedTables = new Set<string>(Array.isArray(gov.excludeTables) ? (gov.excludeTables as string[]) : []);
   for (const c of excludedCols) if (!/^\w+\.\w+$/.test(c)) issues.push(`governance.excludeColumns: "${c}" must be "table.column"`);
-  const tableOf = (ent: string): string | undefined => (isObj(ents[ent]) ? (ents[ent] as { table?: string }).table : undefined);
+  const tableOf = (ent: string): string | undefined => { const e = ownEntry(ents, ent); return isObj(e) ? (e as { table?: string }).table : undefined; };
   const colAllowed = (ent: string, col: string, path: string): void => { const t = tableOf(ent); if (t && excludedCols.has(`${t}.${col}`)) issues.push(`${path}: column ${t}.${col} is excluded by governance`); };
-  const refOk = (ref: string, path: string): void => { const [e, c] = ref.split('.'); if (!e || !c || !isObj(ents[e])) { issues.push(`${path}: unknown entity in "${ref}"`); return; } colAllowed(e, c, path); };
+  const refOk = (ref: string, path: string): void => { const [e, c] = ref.split('.'); if (!e || !c || !isObj(ownEntry(ents, e))) { issues.push(`${path}: unknown entity in "${ref}"`); return; } colAllowed(e, c, path); };
 
+  for (const [kind, all] of [['entities', ents], ['joins', joins], ['dimensions', dims], ['metrics', mets]] as const) if (Object.prototype.hasOwnProperty.call(all, RESERVED)) issues.push(`${kind}.${RESERVED}: that name cannot be used`);
   for (const [id, e] of Object.entries(ents)) {
     const p = `entities.${id}`; if (!ID.test(id)) issues.push(`${p}: id must be an identifier`);
     if (!isObj(e)) { issues.push(`${p}: must be an object`); continue; }
@@ -58,15 +62,15 @@ export function validateOntology(raw: unknown): Ontology {
   for (const [id, j] of Object.entries(joins)) {
     const p = `joins.${id}`; if (!isObj(j)) { issues.push(`${p}: must be an object`); continue; }
     trustOk(j, p, issues);
-    for (const side of ['from', 'to'] as const) if (typeof j[side] !== 'string' || !isObj(ents[j[side] as string])) issues.push(`${p}.${side}: unknown entity "${String(j[side])}"`);
+    for (const side of ['from', 'to'] as const) if (typeof j[side] !== 'string' || !isObj(ownEntry(ents, j[side]))) issues.push(`${p}.${side}: unknown entity "${String(j[side])}"`);
     if (!Array.isArray(j.on) || !j.on.length) { issues.push(`${p}.on: needs at least one {left,right} key pair`); continue; }
-    (j.on as Array<Record<string, unknown>>).forEach((o, i) => { if (typeof o?.left !== 'string' || typeof o?.right !== 'string') { issues.push(`${p}.on[${i}]: needs left and right column names`); return; } colAllowed(j.from as string, o.left, `${p}.on[${i}].left`); colAllowed(j.to as string, o.right, `${p}.on[${i}].right`); if (o.normalize !== undefined && (typeof o.normalize !== 'string' || !isObj(dims[o.normalize]))) issues.push(`${p}.on[${i}].normalize: unknown dimension "${String(o.normalize)}"`); });
+    (j.on as Array<Record<string, unknown>>).forEach((o, i) => { if (typeof o?.left !== 'string' || typeof o?.right !== 'string') { issues.push(`${p}.on[${i}]: needs left and right column names`); return; } colAllowed(j.from as string, o.left, `${p}.on[${i}].left`); colAllowed(j.to as string, o.right, `${p}.on[${i}].right`); if (o.normalize !== undefined && (typeof o.normalize !== 'string' || !isObj(ownEntry(dims, o.normalize)))) issues.push(`${p}.on[${i}].normalize: unknown dimension "${String(o.normalize)}"`); });
     if (isObj(j.asof)) { if (typeof j.asof.right !== 'string') issues.push(`${p}.asof.right: required column`); if (j.asof.left !== undefined) refOk(String(j.asof.left), `${p}.asof.left`); }
   }
   for (const [id, d] of Object.entries(dims)) {
     const p = `dimensions.${id}`; if (!isObj(d)) { issues.push(`${p}: must be an object`); continue; }
     trustOk(d, p, issues);
-    if (typeof d.entity !== 'string' || !isObj(ents[d.entity])) { issues.push(`${p}.entity: unknown entity "${String(d.entity)}"`); continue; }
+    if (typeof d.entity !== 'string' || !isObj(ownEntry(ents, d.entity))) { issues.push(`${p}.entity: unknown entity "${String(d.entity)}"`); continue; }
     if (typeof d.column !== 'string') issues.push(`${p}.column: required`); else colAllowed(d.entity, d.column, p);
     if (!['string', 'number', 'date'].includes(String(d.type))) issues.push(`${p}.type: must be string|number|date`);
     if (d.type === 'number' && d.unit !== undefined && typeof d.unit !== 'string') issues.push(`${p}.unit: must be a string`);
@@ -74,16 +78,16 @@ export function validateOntology(raw: unknown): Ontology {
   for (const [id, m] of Object.entries(mets)) {
     const p = `metrics.${id}`; if (!isObj(m)) { issues.push(`${p}: must be an object`); continue; }
     trustOk(m, p, issues);
-    if (typeof m.base !== 'string' || !isObj(ents[m.base])) issues.push(`${p}.base: unknown entity "${String(m.base)}"`);
+    if (typeof m.base !== 'string' || !isObj(ownEntry(ents, m.base))) issues.push(`${p}.base: unknown entity "${String(m.base)}"`);
     if (!AGGS.includes(String(m.agg))) issues.push(`${p}.agg: must be one of ${AGGS.join('|')}`);
     if (m.agg !== 'count' && m.expr === undefined) issues.push(`${p}.expr: required for agg ${String(m.agg)}`);
     if (m.expr !== undefined) { exprOk(m.expr, `${p}.expr`, issues); for (const r of exprRefs(m.expr as Expr)) refOk(r, `${p}.expr`); }
     if (!Array.isArray(m.synonyms) || !m.synonyms.length) issues.push(`${p}.synonyms: at least one phrase`);
-    for (const jn of (Array.isArray(m.joins) ? m.joins : []) as string[]) if (!isObj(joins[jn])) issues.push(`${p}.joins: unknown join "${jn}"`);
-    for (const [i, w] of ((Array.isArray(m.where) ? m.where : []) as Array<Record<string, unknown>>).entries()) if (!isObj(dims[String(w.dimension)])) issues.push(`${p}.where[${i}]: unknown dimension "${String(w.dimension)}"`);
-    if (m.time !== undefined && !(isObj(dims[String(m.time)]) && (dims[String(m.time)] as { type?: string }).type === 'date')) issues.push(`${p}.time: "${String(m.time)}" must be a date dimension`);
+    for (const jn of (Array.isArray(m.joins) ? m.joins : []) as string[]) if (!isObj(ownEntry(joins, jn))) issues.push(`${p}.joins: unknown join "${jn}"`);
+    for (const [i, w] of ((Array.isArray(m.where) ? m.where : []) as Array<Record<string, unknown>>).entries()) if (!isObj(ownEntry(dims, String(w.dimension)))) issues.push(`${p}.where[${i}]: unknown dimension "${String(w.dimension)}"`);
+    if (m.time !== undefined && !(isObj(ownEntry(dims, String(m.time))) && (ownEntry(dims, String(m.time)) as { type?: string }).type === 'date')) issues.push(`${p}.time: "${String(m.time)}" must be a date dimension`);
   }
-  for (const [id, m] of Object.entries(mets)) if (isObj(m) && m.timeCandidates !== undefined && !(Array.isArray(m.timeCandidates) && (m.timeCandidates as unknown[]).every((d) => isObj(dims[String(d)]) && (dims[String(d)] as { type?: string }).type === 'date'))) issues.push(`metrics.${id}.timeCandidates: must be a list of date dimensions`);
+  for (const [id, m] of Object.entries(mets)) if (isObj(m) && m.timeCandidates !== undefined && !(Array.isArray(m.timeCandidates) && (m.timeCandidates as unknown[]).every((d) => isObj(ownEntry(dims, String(d))) && (ownEntry(dims, String(d)) as { type?: string }).type === 'date'))) issues.push(`metrics.${id}.timeCandidates: must be a list of date dimensions`);
   const t = isObj(raw.time) ? raw.time : {};
   if (t.fiscalYearStartMonth !== undefined && !(Number.isInteger(t.fiscalYearStartMonth) && (t.fiscalYearStartMonth as number) >= 1 && (t.fiscalYearStartMonth as number) <= 12)) issues.push('time.fiscalYearStartMonth: integer 1-12');
   if (t.defaultQuarter !== undefined && !['calendar', 'fiscal'].includes(String(t.defaultQuarter))) issues.push('time.defaultQuarter: calendar|fiscal');

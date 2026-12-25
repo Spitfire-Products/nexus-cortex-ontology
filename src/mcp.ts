@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { VERSION } from './version.js';
+import { ownEntry } from './util.js';
 import { loadConfig, openEngine, pickSource, type OntologyConfig } from './config.js';
 import type { OntologyEngine } from './engine.js';
 import type { Answer } from './types.js';
@@ -72,7 +73,7 @@ export function createOntologyMCP(cfg?: OntologyConfig, open?: (name?: string) =
     if (open) { const k = n ?? ''; if (!cache.has(k)) cache.set(k, open(n)); return cache.get(k)!; }
     const c = live(); const id = n ?? pickSource(c, process.cwd()).name;
     if (!id && !Object.keys(c.sources ?? {}).length) return undefined;
-    const e = id ? c.sources?.[id] : undefined; const key = JSON.stringify([id, e, stamp(e?.ontology), c.default, c.planner]);
+    const e = id ? ownEntry(c.sources, id) : undefined; const key = JSON.stringify([id, e, stamp(e?.ontology), c.default, c.planner]);
     if (!cache.has(key)) { for (const k of [...cache.keys()]) if (k.startsWith(JSON.stringify([id]).slice(0, -1))) cache.delete(k); const p = openEngine(n, c, { cwd: process.cwd() }); cache.set(key, p); p.catch(() => { if (cache.get(key) === p) cache.delete(key); }); }
     return cache.get(key)!;
   };

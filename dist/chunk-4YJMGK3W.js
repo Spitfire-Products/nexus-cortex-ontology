@@ -5,17 +5,18 @@ import {
   needWritable,
   resolveSource,
   withLock
-} from "./chunk-OKMJVVAA.js";
+} from "./chunk-S6FU2JAN.js";
 import {
   OntologyError,
   appendJsonl,
   canonicalJson,
   contentTokens,
+  ownEntry,
   readJsonl,
   sha256,
   siblingPath,
   validateOntology
-} from "./chunk-EBQKDMAM.js";
+} from "./chunk-ERQINWPP.js";
 
 // src/proposals.ts
 import fs from "node:fs";
@@ -111,7 +112,8 @@ function applyChange(raw, p) {
       const canon = values["canonical"] = isObj(values["canonical"]) ? values["canonical"] : {};
       const all = Object.entries(canon).flatMap(([k, v]) => [k, ...Array.isArray(v) ? v : []]).map((x) => norm(String(x)));
       if (all.includes(norm(alias))) throw new SetupError("invalid-proposal", `"${alias}" is already a spelling of a value of ${t.id}.`);
-      canon[value] = [...Array.isArray(canon[value]) ? canon[value] : [], alias];
+      const before = ownEntry(canon, value);
+      canon[value] = [...Array.isArray(before) ? before : [], alias];
       edited(d, notes, `dimension ${t.id}`);
       return notes;
     }
@@ -124,7 +126,7 @@ function applyChange(raw, p) {
       const def = c[want];
       if (!isObj(def)) throw new SetupError("invalid-proposal", `change.${want} must be the definition (an object).`);
       const b = bucket(want);
-      if (b[t.id] !== void 0) throw new SetupError("invalid-proposal", `${want} "${t.id}" already exists: propose an edit, not an addition.`);
+      if (ownEntry(b, t.id) !== void 0) throw new SetupError("invalid-proposal", `${want} "${t.id}" already exists: propose an edit, not an addition.`);
       const copy = JSON.parse(JSON.stringify(def));
       for (const k of ["certifiedBy", "certifiedAt", "unreviewed"]) delete copy[k];
       copy["trust"] = "reviewed";
@@ -294,4 +296,4 @@ export {
   formatProposals,
   formatReview
 };
-//# sourceMappingURL=chunk-GWHHWSB3.js.map
+//# sourceMappingURL=chunk-4YJMGK3W.js.map

@@ -2,7 +2,7 @@ import {
   PROPOSAL_KINDS,
   listProposals,
   propose
-} from "./chunk-GWHHWSB3.js";
+} from "./chunk-4YJMGK3W.js";
 import {
   SetupError,
   approveDraft,
@@ -14,15 +14,16 @@ import {
   formatRemove,
   isReadOnly,
   removeSource
-} from "./chunk-OKMJVVAA.js";
+} from "./chunk-S6FU2JAN.js";
 import {
   VERSION
-} from "./chunk-HCA7JAO4.js";
+} from "./chunk-43KD6K6H.js";
 import {
   loadConfig,
   openEngine,
+  ownEntry,
   pickSource
-} from "./chunk-EBQKDMAM.js";
+} from "./chunk-ERQINWPP.js";
 
 // src/mcp.ts
 import fs from "node:fs";
@@ -99,7 +100,7 @@ function createOntologyMCP(cfg, open, opts = {}) {
     const c = live();
     const id = n ?? pickSource(c, process.cwd()).name;
     if (!id && !Object.keys(c.sources ?? {}).length) return void 0;
-    const e = id ? c.sources?.[id] : void 0;
+    const e = id ? ownEntry(c.sources, id) : void 0;
     const key = JSON.stringify([id, e, stamp(e?.ontology), c.default, c.planner]);
     if (!cache.has(key)) {
       for (const k of [...cache.keys()]) if (k.startsWith(JSON.stringify([id]).slice(0, -1))) cache.delete(k);
@@ -235,4 +236,4 @@ function createOntologyMCP(cfg, open, opts = {}) {
 export {
   createOntologyMCP
 };
-//# sourceMappingURL=chunk-4RRENXXM.js.map
+//# sourceMappingURL=chunk-6VIJ2G54.js.map

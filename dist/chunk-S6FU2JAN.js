@@ -4,7 +4,7 @@ import {
   VERSION,
   introspect,
   schemaFromSource
-} from "./chunk-HCA7JAO4.js";
+} from "./chunk-43KD6K6H.js";
 import {
   OntologyError,
   SqliteSource,
@@ -17,6 +17,7 @@ import {
   ontologyHash,
   ontologyRevision,
   openSource,
+  ownEntry,
   pickSource,
   planSqliteOpen,
   readSqliteHeader,
@@ -24,7 +25,7 @@ import {
   siblingPath,
   sqliteAvailable,
   validateOntology
-} from "./chunk-EBQKDMAM.js";
+} from "./chunk-ERQINWPP.js";
 
 // src/setup.ts
 import fs2 from "node:fs";
@@ -685,12 +686,12 @@ async function connectSource(o) {
   if (o.name !== void 0 && String(o.name).trim()) {
     name = String(o.name).trim().toLowerCase();
     if (!NAME_RE.test(name)) throw new SetupError("bad-argument", `"${o.name}" is not a usable name (letters, digits, . _ - ; at most 63 characters).`);
-    if (sources[name]) throw new SetupError("id-in-use", `The name "${name}" is already used by another source; choose another name.`);
+    if (ownEntry(sources, name)) throw new SetupError("id-in-use", `The name "${name}" is already used by another source; choose another name.`);
     if (draftTaken(name)) throw new SetupError("draft-exists", `A draft file for "${name}" already exists (${path2.join(draftDir, `${name}.draft.json`)}). Delete it or choose another name; it is never overwritten.`);
   } else {
     const b = kebab(baseName);
     name = b;
-    for (let n = 2; sources[name] || draftTaken(name); n++) name = `${b}-${n}`;
+    for (let n = 2; ownEntry(sources, name) || draftTaken(name); n++) name = `${b}-${n}`;
   }
   const draftFile = path2.join(draftDir, `${name}.draft.json`);
   const notes = [];
@@ -750,7 +751,7 @@ async function connectSource(o) {
   const { report } = drafted;
   const excluded = (drafted.ontology.governance?.excludeColumns ?? []).slice().sort();
   const cur = existing?.default;
-  const curEntry = cur ? sources[cur] : void 0;
+  const curEntry = cur ? ownEntry(sources, cur) : void 0;
   const becomesDefault = !existing || !cur || !curEntry || curEntry.source?.type === "fixture";
   const real = (f) => path2.join(canon(path2.dirname(f)), path2.basename(f));
   const effective = configFiles(env, cwd).find((f) => {
@@ -789,9 +790,9 @@ async function connectSource(o) {
   try {
     await updateConfig(configFile, (doc, existed) => {
       const list = doc.sources ?? {};
-      if (list[name]) throw new SetupError("id-in-use", `The name "${name}" was just taken in ${configFile}; try again.`);
+      if (ownEntry(list, name)) throw new SetupError("id-in-use", `The name "${name}" was just taken in ${configFile}; try again.`);
       const curDefault = doc.default;
-      const makeDefault = !existed || !curDefault || !list[curDefault] || list[curDefault].source?.type === "fixture";
+      const makeDefault = !existed || !curDefault || !ownEntry(list, curDefault) || ownEntry(list, curDefault).source?.type === "fixture";
       return { ...doc, sources: { ...list, [name]: entry }, ...makeDefault ? { default: name } : {} };
     });
   } catch (e) {
@@ -1074,4 +1075,4 @@ export {
   formatRemove,
   formatSources
 };
-//# sourceMappingURL=chunk-OKMJVVAA.js.map
+//# sourceMappingURL=chunk-S6FU2JAN.js.map

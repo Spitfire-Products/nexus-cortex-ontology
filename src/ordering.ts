@@ -12,9 +12,37 @@ import { preprocess, stem, tokenize } from './util.js';
 export interface OrderAsk { /** the words that ask for the order ("newest", "top 5"): the key of a `choices` answer */ mention: string; word: string; direction: 'asc' | 'desc'; n?: number; top: boolean; /** what is ordered, in the question's words */ rest: string; by?: string }
 
 const SUP = 'newest|latest|most recent|oldest|earliest';
-export function parseOrdering(question: string, ont: Ontology): OrderAsk | undefined {
-  const s = preprocess(question).replace(/\s+/g, ' ').trim().replace(/\s*[?!.]+$/, '');
-  const lead = '(?:(?:what|which) (?:is|are|was|were) |(?:show|give|tell|list|get|find)(?: me| us)? )?(?:the )?';
+const LEAD = '(?:(?:what|which) (?:is|are|was|were) |(?:show|give|tell|list|get|find)(?: me| us)? )?(?:the )?';
+/** 0.2.9: the number words read as the number of an ordering */
+const NUMBER_WORDS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
+const WORD = NUMBER_WORDS.join('|');
+/** after "latest 3" such a word makes the number a size or a span, not how many rows are meant */
+const MEASURE = '(?:in|mm|cm|ft|days?|weeks?|months?|quarters?|years?)(?![a-z0-9])|\\d';
+const NUMBER_FORMS: Array<{ re: RegExp; /** the number stands after the ordering word, next to what is ordered */ adjacent: boolean; top?: boolean }> = [
+  { re: new RegExp(`^(?<lead>${LEAD})(?<sup>${SUP}) (?<num>[1-9]\\d{0,2}|${WORD}) (?<rest>(?!${MEASURE}).+)$`), adjacent: true },
+  { re: new RegExp(`^(?<lead>${LEAD})(?<num>${WORD}) (?<sup>${SUP}) (?<rest>.+)$`), adjacent: false },
+  { re: new RegExp(`^(?<lead>${LEAD})(?<sup>top|bottom) (?<num>${WORD}) (?<rest>.+)$`), adjacent: true, top: true },
+];
+/**
+ * 0.2.9: "latest 3 recipes", "three latest recipes" and "top three recipes" written as "3 latest recipes" / "top 3 recipes", so that they are the SAME question.
+ * Not where the number and the word after it are a stored value or a phrase of the definitions ("one piece", "three phase"): then the question stays as written.
+ */
+function numberFirst(s: string, ont: Ontology, holds: (phrase: string) => boolean): string {
+  for (const f of NUMBER_FORMS) {
+    const g = f.re.exec(s)?.groups; if (!g) continue;
+    const num = g['num']!; const at = NUMBER_WORDS.indexOf(num); const n = at >= 0 ? at + 1 : Number(num);
+    if (f.adjacent) {
+      const phrase = `${num} ${tokenize(g['rest']!)[0] ?? ''}`;
+      const defined = [...Object.values(ont.metrics).flatMap((m) => [...m.synonyms, ...(m.label ? [m.label] : [])]), ...Object.keys(ont.dimensions).flatMap((id) => dimWords(ont, id)), ...Object.entries(ont.entities).flatMap(([id, e]) => [humanize(id), ...(e.synonyms ?? [])])];
+      if (holds(phrase) || defined.some((p) => ` ${tokenize(p.toLowerCase()).join(' ')} `.includes(` ${phrase} `))) return s;
+    }
+    return f.top ? `${g['lead']}${g['sup']} ${n} ${g['rest']}` : `${g['lead']}${n} ${g['sup']} ${g['rest']}`;
+  }
+  return s;
+}
+export function parseOrdering(question: string, ont: Ontology, /** is this phrase a stored value of the data? */ holds: (phrase: string) => boolean = () => false): OrderAsk | undefined {
+  const s = numberFirst(preprocess(question).replace(/\s+/g, ' ').trim().replace(/\s*[?!.]+$/, ''), ont, holds);
+  const lead = LEAD;
   const before = new RegExp(`^${lead}(?:(?<sup>${SUP})|(?<top>top|bottom) (?<n1>[1-9]\\d{0,2})|(?<n2>[1-9]\\d{0,2}) (?<sup2>${SUP})) (?<rest>.+)$`).exec(s);
   const after = new RegExp(`^(?:which|what) (?<rest>.+?) (?:is|was) (?:the )?(?<sup>${SUP})$`).exec(s);
   const g = (before ?? after)?.groups; if (!g) return undefined;
@@ -29,6 +57,31 @@ export function parseOrdering(question: string, ont: Ontology): OrderAsk | undef
   // "newest documents" says no number: how many is meant is not certain
   if (n === undefined) { const words = tokenize(rest); const noun = words.find((w) => Object.entries(ont.entities).some(([id, e]) => [humanize(id), ...(e.synonyms ?? [])].some((x) => stem(x.toLowerCase()) === stem(w)))) ?? words[0] ?? ''; if (/[^s]s$/.test(noun)) return undefined; }
   return { mention: top ? `${word} ${n}` : word, word, direction: ['oldest', 'earliest', 'bottom'].includes(word) ? 'asc' : 'desc', ...(n !== undefined ? { n } : {}), top, rest, ...(by ? { by } : {}) };
+}
+
+/** 0.2.9: where a column's name ends and the question goes on: the words a period or a condition opens with */
+const GOES_ON = /^(?:this|last|past|previous|prior|current|today|yesterday|since|between|during|before|after|in|on|from|for|of|with|without|having|that|which|where|whose|not|no|excluding|except|missing|lacking|q[1-4]|(?:19|20)\d{2})(?![a-z0-9])/;
+/** is this what a column that can be ordered by is called (or "date")? */
+function namesColumn(ont: Ontology, words: string): boolean {
+  const want = tokenize(words).map(stem).join(' '); if (want === 'date') return true;
+  return Object.keys(ont.dimensions).some((id) => ont.dimensions[id]!.type !== 'string' && [dimLabel(ont, id), ...dimWords(ont, id)].some((w) => tokenize(w).map(stem).join(' ') === want));
+}
+/**
+ * 0.2.9: "top 4 jobs by hours this month": what stands after the column goes back to what is ordered ("jobs this month"), which then has to be read as a count with
+ * every word used, like any other. Only where all of the words after "by" name no column, and what follows the longest column name opens a period or a condition.
+ */
+export function conditionAfterColumn(ont: Ontology, o: OrderAsk): OrderAsk {
+  if (!o.by || namesColumn(ont, o.by)) return o;
+  const parts = `${o.rest} by ${o.by}`.split(' by ');
+  for (let i = 1; i < parts.length; i++) {
+    const tail = parts.slice(i).join(' by ').replace(/^the /, '').split(' ');
+    for (let k = tail.length - 1; k >= 1; k--) {
+      const column = tail.slice(0, k).join(' '); if (!namesColumn(ont, column)) continue;
+      const more = tail.slice(k).join(' ');
+      return GOES_ON.test(more) ? { ...o, rest: `${parts.slice(0, i).join(' by ')} ${more}`, by: column.replace(/[,;:]+$/, '') } : o;
+    }
+  }
+  return o;
 }
 
 const dimsOf = (ont: Ontology, entity: string): string[] => Object.keys(ont.dimensions).filter((id) => ont.dimensions[id]!.entity === entity);

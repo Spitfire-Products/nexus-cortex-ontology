@@ -7,6 +7,7 @@
  *   otherwise it takes the source's default: `reviewed` in a reviewed or hand-written source, `draft` in an unreviewed (auto-drafted) one.
  */
 import type { Ontology, Trust, TrustMarks } from './types.js';
+import { ownEntry } from './util.js';
 
 export const TRUSTS: readonly Trust[] = ['draft', 'reviewed', 'certified'];
 const RANK: Record<Trust, number> = { draft: 0, reviewed: 1, certified: 2 };
@@ -32,7 +33,7 @@ export const bucketOf = (k: DefKind): 'entities' | 'metrics' | 'dimensions' | 'j
 
 /** The definition object behind `kind` + `id`, undefined when there is none. */
 export function definitionOf(ont: Ontology, kind: DefKind, id: string): (TrustMarks & { unreviewed?: boolean }) | undefined {
-  const bucket = ont[BUCKET[kind]] as Record<string, TrustMarks & { unreviewed?: boolean }> | undefined; return bucket?.[id];
+  const bucket = ont[BUCKET[kind]] as Record<string, TrustMarks & { unreviewed?: boolean }> | undefined; return ownEntry(bucket, id);
 }
 export const trustOf = (ont: Ontology, kind: DefKind, id: string, fallback: Trust): Trust => effectiveTrust(definitionOf(ont, kind, id), fallback);
 

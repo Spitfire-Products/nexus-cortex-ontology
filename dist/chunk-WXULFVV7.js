@@ -5,14 +5,14 @@ import {
   proposalsFile,
   propose,
   readProposals
-} from "./chunk-GWHHWSB3.js";
+} from "./chunk-4YJMGK3W.js";
 import {
   SetupError,
   defaultWho,
   mutateOntology,
   needWritable,
   resolveSource
-} from "./chunk-OKMJVVAA.js";
+} from "./chunk-S6FU2JAN.js";
 import {
   FILLER,
   OPERATOR_WORDS,
@@ -23,13 +23,14 @@ import {
   loadOntology,
   ontologyHash,
   openEngine,
+  ownEntry,
   parseDefRef,
   readJsonl,
   resultHashOf,
   revisionsDir,
   stem,
   validateOntology
-} from "./chunk-EBQKDMAM.js";
+} from "./chunk-ERQINWPP.js";
 
 // src/eval.ts
 import fs from "node:fs";
@@ -98,7 +99,8 @@ async function runEval(engine, cases, oracle) {
     rep.lineage.of++;
     if (lin.pass) rep.lineage.pass++;
     else if (r.pass) r = { pass: false, why: `lineage: ${lin.why}` };
-    const category = { ok: "execution", ambiguous: "ambiguity", unanswerable: "unanswerable", refused: "refusal" }[c.expect.status];
+    const category = ownEntry({ ok: "execution", ambiguous: "ambiguity", unanswerable: "unanswerable", refused: "refusal" }, c.expect.status);
+    if (!category) throw new Error(`case "${c.question}": unknown expected status "${String(c.expect.status)}"`);
     rep[category].of++;
     if (r.pass) rep[category].pass++;
     rep.results.push({ question: c.question, pass: r.pass, category, got: a.status, ...r.why ? { why: r.why } : {}, value: a.rows[0] ? Object.values(a.rows[0]).pop() : void 0, engine: a.rows.length > 1 || a.columns.length > 1 ? a.rows : a.rows[0] ? Object.values(a.rows[0]).pop() : a.status, ...expected !== void 0 ? { expected } : {} });
@@ -235,7 +237,7 @@ async function learn(source, o = {}) {
     const a = lines[i];
     const b = lines[i + 1];
     const wa = unknownWords(a.ignored);
-    if (!failures.includes(a) || wa.length !== 1 || b.status !== "ok" || b.ignored?.length || !b.semanticQuery?.metric || !ont.metrics[b.semanticQuery.metric]) continue;
+    if (!failures.includes(a) || wa.length !== 1 || b.status !== "ok" || b.ignored?.length || !b.semanticQuery?.metric || !ownEntry(ont.metrics, b.semanticQuery.metric)) continue;
     const dt = Date.parse(b.at) - Date.parse(a.at);
     if (!(dt >= 0 && dt <= 10 * 6e4)) continue;
     const ta = new Set((a.question ?? "").toLowerCase().match(/[a-z0-9]+/g) ?? []);
@@ -399,4 +401,4 @@ export {
   replay,
   formatReplay
 };
-//# sourceMappingURL=chunk-7ZAIJJHW.js.map
+//# sourceMappingURL=chunk-WXULFVV7.js.map

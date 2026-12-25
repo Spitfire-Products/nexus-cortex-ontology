@@ -3,7 +3,7 @@
 /** DataSource adapters that need no I/O (memory) and the guard that enforces governance on every fetch. */
 import type { DataSource, FetchOptions, Ontology, Row } from './types.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { applyWhere, project, renderSelect } from './util.js';
+import { applyWhere, cell, ownEntry, project, renderSelect } from './util.js';
 import { isExcluded, maxRows } from './ontology.js';
 
 export type { DataSource, FetchOptions } from './types.js';
@@ -15,7 +15,7 @@ const DISTINCT_ROWS = 100_000;
 export async function distinctOf(source: DataSource, table: string, column: string, limit: number, maxRead: number = DISTINCT_ROWS): Promise<unknown[]> {
   if (source.distinct) return source.distinct(table, column, limit);
   const rows = await source.fetch(table, { columns: [column], limit: maxRead + 1 }); if (rows.length > maxRead) throw new Error(`the column holds more than ${maxRead} rows, too many to read for this check`);
-  const seen = [...new Set(rows.map((r) => r[column]))]; return [...seen.filter(isBlank), ...seen.filter((v) => !isBlank(v))].slice(0, limit);
+  const seen = [...new Set(rows.map((r) => cell(r, column)))]; return [...seen.filter(isBlank), ...seen.filter((v) => !isBlank(v))].slice(0, limit);
 }
 
 /** In-memory tables (arrays of row objects): tests, fixtures, small exports. */
@@ -23,13 +23,13 @@ export class MemorySource implements DataSource {
   readonly kind = 'memory';
   constructor(private readonly data: Record<string, Row[]>, private readonly schema: Record<string, string[]> = {}) {}
   async tables(): Promise<string[]> { return Object.keys(this.data); }
-  async count(table: string): Promise<number> { const rows = this.data[table]; if (!rows) throw new Error(`no such table: ${table}`); return rows.length; }
+  async count(table: string): Promise<number> { const rows = ownEntry(this.data, table); if (!rows) throw new Error(`no such table: ${table}`); return rows.length; }
   async columns(table: string): Promise<string[]> {
-    if (this.schema[table]) return this.schema[table]!; const rows = this.data[table]; if (!rows) throw new Error(`no such table: ${table}`);
+    const listed = ownEntry(this.schema, table); if (listed) return listed; const rows = ownEntry(this.data, table); if (!rows) throw new Error(`no such table: ${table}`);
     const s = new Set<string>(); for (const r of rows.slice(0, 200)) for (const k of Object.keys(r)) s.add(k); return [...s];
   }
   async fetch(table: string, opts: FetchOptions = {}): Promise<Row[]> {
-    const rows = this.data[table]; if (!rows) throw new Error(`no such table: ${table}`);
+    const rows = ownEntry(this.data, table); if (!rows) throw new Error(`no such table: ${table}`);
     let out = applyWhere(rows, opts.where); if (opts.limit !== undefined) out = out.slice(0, opts.limit); return out.map((r) => project(r, opts.columns));
   }
   /** a copy without some tables (used to exercise the UNANSWERABLE path) */

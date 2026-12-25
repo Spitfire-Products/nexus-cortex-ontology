@@ -11,7 +11,7 @@ import { joinPath, ownJoins } from './graph.js';
 import { validateSemanticQuery } from './planner.js';
 import { renderSelect } from './util.js';
 import { exclusiveEnd, isDay, isUtc, storedDay } from './time.js';
-import { addDaysIso, toMs } from './util.js';
+import { addDaysIso, cell, ownEntry, toMs } from './util.js';
 
 export class PlanRefusal extends Error {
   constructor(public readonly status: 'unanswerable' | 'refused', public readonly reason: string, public readonly missing: string[] = [], message?: string) { super(message ?? `${reason}: ${missing.join(', ')}`); this.name = 'PlanRefusal'; }
@@ -27,7 +27,7 @@ async function textDaysDiffer(source: DataSource, table: string, column: string,
   const late = new Promise<never>((_, rej) => { timer = setTimeout(() => { ctl.abort(); rej(new PlanRefusal('refused', 'timeout', [], `query exceeded the ${limit} ms statement timeout`)); }, limit); });
   const read = source.fetch(table, { columns: [column], where: [{ col: column, op: 'gte', value: from }, { col: column, op: 'lt', value: to }], limit: cap, signal: ctl.signal });
   const rows = await Promise.race([read, late]).finally(() => clearTimeout(timer));
-  return rows.length >= cap || rows.some((r) => { const v = r[column]; if (typeof v !== 'string' || v === '') return false; /* one that cannot be read is told apart in code too */ return storedDay(v, 'UTC', false) !== v.slice(0, 10); });
+  return rows.length >= cap || rows.some((r) => { const v = cell(r, column); if (typeof v !== 'string' || v === '') return false; /* one that cannot be read is told apart in code too */ return storedDay(v, 'UTC', false) !== v.slice(0, 10); });
 }
 
 export async function compile(ont: Ontology, sq: SemanticQuery, source: DataSource, linker: Linker, keep: string[] = [], /** the zone whose days a condition on a date column means */ zone: string = 'UTC', /** 0.2.8: a date column of the counted table that the engine reads to ORDER the rows ("newest"): the one date a group may hold */ orderedBy?: string,
@@ -158,7 +158,7 @@ export async function compile(ont: Ontology, sq: SemanticQuery, source: DataSour
     const plan = await compile(ont, { metric: sq.exists.metric, ...(sq.exists.filters ? { filters: sq.exists.filters } : {}) }, source, linker, [refer], dayZone);
     steps.push({ kind: 'exists', key, refer, plan }); explain.push(`${explain.length + 1}. [in code] keep ${j.to} rows that have at least one matching ${j.from}:`, ...plan.explain.slice(0, -1).map((x) => `     ${x}`));
   }
-  const aggText = `${m.agg.toUpperCase()}(${exprText(m.expr as Expr | undefined)})${groupBy.length ? ` GROUP BY ${groupBy.map((d) => (keys[d] ? `${keys[d]} (shown as ${d})` : d)).join(', ')}` : ''}${sq.orderBy ? ` ORDER BY ${sq.orderBy}` : ''}${sq.limit ? ` LIMIT ${sq.limit}` : ''}`;
+  const aggText = `${m.agg.toUpperCase()}(${exprText(m.expr as Expr | undefined)})${groupBy.length ? ` GROUP BY ${groupBy.map((d) => (ownEntry(keys, d) ? `${ownEntry(keys, d)} (shown as ${d})` : d)).join(', ')}` : ''}${sq.orderBy ? ` ORDER BY ${sq.orderBy}` : ''}${sq.limit ? ` LIMIT ${sq.limit}` : ''}`;
   steps.push({ kind: 'aggregate', agg: m.agg, ...(m.expr !== undefined ? { expr: m.expr } : {}), groupBy, text: aggText, ...(Object.keys(keys).length ? { keys } : {}) });
   explain.push(`${explain.length + 1}. [in code] ${aggText}`);
   return { metric: sq.metric, base: m.base, steps, explain };

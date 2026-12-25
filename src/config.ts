@@ -14,6 +14,7 @@ import { StdbHttpSource } from './stdb.js';
 import { FIXTURE_NOW, PLANT_ONTOLOGY, buildPlant, fixtureTableColumns } from './fixture.js';
 import { ModelPlanner, RulePlanner, type Planner } from './planner.js';
 import { siblingPath } from './lineage.js';
+import { ownEntry } from './util.js';
 
 export type SourceSpec = { type: 'fixture' } | { type: 'sqlite'; path: string } | { type: 'stdb'; database: string; host?: string; tables?: string[] } | { type: 'multi'; parts: SourceSpec[] };
 export interface SourceEntry {
@@ -82,10 +83,10 @@ export function auditFileFor(cfg: OntologyConfig, entry: SourceEntry | undefined
 }
 export function plannerFromConfig(cfg: OntologyConfig): Planner {
   const p = cfg.planner; if (p?.type !== 'model') return new RulePlanner();
-  const key = p.apiKeyEnv ? process.env[p.apiKeyEnv] : undefined; return new ModelPlanner({ baseUrl: p.baseUrl, model: p.model, ...(key ? { apiKey: key } : {}) });
+  const key = ownEntry(process.env, p.apiKeyEnv); return new ModelPlanner({ baseUrl: p.baseUrl, model: p.model, ...(key ? { apiKey: key } : {}) });
 }
 export async function openEngine(name?: string, cfg: OntologyConfig = loadConfig(), o: { cwd?: string; env?: NodeJS.ProcessEnv; /** 0.2.0: `false` = write no audit line (a replay) */ audit?: boolean; /** 0.2.0: answer from this ontology instead of the file (a replay against a logged revision) */ ontology?: Ontology; /** 0.2.3: overrides the configured time zone */ timezone?: string } = {}): Promise<OntologyEngine> {
-  const id = name ?? pickSource(cfg, o.cwd).name; const entry = id ? cfg.sources[id] : undefined; if (!id || !entry) throw new Error(`unknown data source "${name ?? ''}"; configured: ${Object.keys(cfg.sources).join(', ') || '(none)'}${Object.keys(cfg.sources).length ? '' : ' — connect one with: nexus-ontology connect --sqlite <file> | --stdb <database>'}`);
+  const id = name ?? pickSource(cfg, o.cwd).name; const entry = id ? ownEntry(cfg.sources, id) : undefined; if (!id || !entry) throw new Error(`unknown data source "${name ?? ''}"; configured: ${Object.keys(cfg.sources).join(', ') || '(none)'}${Object.keys(cfg.sources).length ? '' : ' — connect one with: nexus-ontology connect --sqlite <file> | --stdb <database>'}`);
   // 0.1.2: a draft written by an older package version is re-drafted when nobody approved it, and flagged (a warning on the answers, never a changed status) when it was approved
   const stale = typeof entry.reviewed === 'boolean' && entry.ontology ? await (await import('./setup.js')).refreshStaleDraft(id, entry, { env: o.env ?? process.env, ...(o.cwd ? { cwd: o.cwd } : {}) }) : {};
   const src = await openSource(entry.source); const ontology = o.ontology ?? (entry.ontology ? loadOntology(entry.ontology) : src.ontology); if (!ontology) throw new Error(`source "${id}" needs an "ontology" file`);

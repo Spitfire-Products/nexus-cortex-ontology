@@ -12,7 +12,7 @@ import type { Cluster, Linker } from './linker.js';
 import { ownJoins, reachableDimensions, reachableEntities } from './graph.js';
 import { exprRefs, metricText } from './ontology.js';
 import { parseTime } from './time.js';
-import { FILLER, STOP, contentTokens, preprocess, stem, tokenize } from './util.js';
+import { FILLER, STOP, contentTokens, ownEntry, preprocess, stem, tokenize } from './util.js';
 import { operatorsIn } from './operators.js';
 import { defaultZone, isUtc, wallClock } from './time.js';
 import { EXCLUDING, LIMITERS, NEGATORS, NOT_VALUE, codeKey, cuePhrases, dateColumnWords, dimLabel, dimWords, entityWordsOf, escRe, findCodes, groupWords, humanize, namePhrases, negationsIn, skippable, tokOffsets, verbRoot, complementOf, type Tok } from './language.js';
@@ -69,10 +69,10 @@ export function howMuch(ont: Ontology, countId: string, q: string, choices: Reco
   const base = ont.metrics[countId]!.base; const out: HowMuch = {};
   const qty = Object.entries(ont.dimensions).filter(([, d]) => d.entity === base && d.type === 'number' && !/_id$/i.test(d.column) && QTY.test(d.column));
   const sumOf = (dimId: string): string | undefined => { const d = ont.dimensions[dimId]!; const ms = Object.entries(ont.metrics).filter(([, m]) => m.agg === 'sum' && m.base === base && m.expr === `${d.entity}.${d.column}` && !m.joins?.length && !m.where?.length).map(([id]) => id); return ms.find((x) => /_total$/.test(x)) ?? ms[0]; };
-  const pick = choices['how much'] ?? choices['metric'];
+  const pick = ownEntry(choices, 'how much') ?? ownEntry(choices, 'metric');
   const options = qty.map(([id]) => ({ dim: id, metric: sumOf(id) })).filter((x): x is { dim: string; metric: string } => !!x.metric);
   // (0.2.7: also a sum that is offered when there is no quantity-like column; choosing it asked the same question again)
-  if (pick && (pick === countId || options.some((o) => o.metric === pick) || (!qty.length && ont.metrics[pick]?.agg === 'sum' && ont.metrics[pick]!.base === base))) { if (pick !== countId) out.metric = pick; }
+  if (pick && (pick === countId || options.some((o) => o.metric === pick) || (!qty.length && ownEntry(ont.metrics, pick)?.agg === 'sum' && ownEntry(ont.metrics, pick)!.base === base))) { if (pick !== countId) out.metric = pick; }
   else if (qty.length === 1 && options.length === 1) out.metric = options[0]!.metric;
   else if (qty.length === 1) out.unanswerable = `a metric that sums ${base}.${ont.dimensions[qty[0]![0]]!.column} (the one quantity column of ${base}); add a sum metric to the definitions, or ask "how many" for a row count`;
   else {
@@ -89,7 +89,7 @@ export function howMuch(ont: Ontology, countId: string, q: string, choices: Reco
 export function whereOf(ont: Ontology, base: string, q: string, choices: Record<string, string>): HowMuch['where'] {
   if (!/(?<![a-z0-9])where(?![a-z0-9])/.test(q)) return undefined;
   const loc = Object.entries(ont.dimensions).filter(([, d]) => d.entity === base && d.type !== 'date' && LOC.test(d.column)).map(([id]) => id);
-  const wpick = choices['where'];
+  const wpick = ownEntry(choices, 'where');
   if (wpick && loc.includes(wpick)) return { dimension: wpick };
   if (loc.length === 1) return { dimension: loc[0]! };
   if (loc.length > 1) return { clarification: { kind: 'dimension', mention: 'where', question: `"where" could mean more than one column of ${base}. Group by which?`, interpretations: loc.map((d) => ({ id: d, label: d })) } };
@@ -309,7 +309,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
       const none = excluding || (!joins && commas > 0);
       if (items.length < 2 || (!none && !joins)) continue;
       const mention = s.slice(allToks[items[0]![0]]!.start, allToks[items[items.length - 1]![1] - 1]!.end);
-      const pick = none ? undefined : choices[mention];
+      const pick = none ? undefined : ownEntry(choices, mention);
       negLists.push({ neg: a, excluding, items, mention, all: none || pick === 'scope:all', first: pick === 'scope:first' });
       if (none || pick === 'scope:all' || pick === 'scope:first') continue;
       // two readings: the negation reaches every item, or only the first
@@ -599,7 +599,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
   if (!tiedAll.length) return { ...out, ignored: unmatched.filter((t) => !FILLER.has(t)), status: 'unanswerable', reason: 'no_metric', missing: [`a metric definition for ${unmatched.length ? unmatched.map((w) => `"${w}"`).join(' ') : 'this question'}`], interpretation: [`Known metrics: ${Object.entries(ont.metrics).map(([id, m]) => `${id} (${m.synonyms[0]})`).join('; ')}`] };
   const mention = [...new Set(tiedAll.flatMap((c) => c.idx))].sort((a, b) => a - b).map((i) => toks0[i]!.t).join(' ');
   // a person's explicit choice (answering an earlier clarification) wins over any trust ordering
-  const pick = tiedAll.length > 1 ? (choices[mention] ?? choices['metric']) : undefined; const picked = pick !== undefined ? tiedAll.find((c) => c.id === pick) : undefined;
+  const pick = tiedAll.length > 1 ? (ownEntry(choices, mention) ?? ownEntry(choices, 'metric')) : undefined; const picked = pick !== undefined ? tiedAll.find((c) => c.id === pick) : undefined;
   const tied = tiedAll.length > 1 && !picked ? moreTrusted(tiedAll, 'metric', (c) => c.id, mention) : tiedAll;
   let chosen: Cand | undefined = picked ?? (tied.length === 1 ? tied[0] : undefined);
   if (!chosen) out.clarifications.push({ kind: 'metric', mention, question: `"${mention}" can mean more than one thing here. Which do you want?`, interpretations: tied.map((c) => ({ id: c.id, label: ont.metrics[c.id]!.label ?? humanize(c.id), definition: metricText(ont, c.id) })) });
@@ -707,7 +707,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
       const entityWords = new Set(Object.keys(ont.entities).flatMap((e) => entityWordsOf(ont, e)));
       const said = allToks.filter((t) => !STOP.has(t.t) && (/ed$/.test(t.t) || !entityWords.has(stem(t.t))));
       const spoken = several.map((d) => ({ d, toks: said.filter((t) => dateColumnWords(dimOf(d).column).some((w) => verbRoot(w) === verbRoot(t.t))) })).filter((x) => x.toks.length);
-      const chosenDate = choices['time'] ?? choices[timeText];
+      const chosenDate = ownEntry(choices, 'time') ?? ownEntry(choices, timeText);
       if (chosenDate && several.includes(chosenDate)) {
         timeDim = chosenDate;
         // (0.2.8) "changed last week": a change word names no one date, so the person's choice of the date is what it means. Without a choice it stays unused
@@ -764,7 +764,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
   for (const [i, c] of cons.entries()) {
     if (c.dims?.length) continue;
     const nb = [cons[i + 1], cons[i - 1]].find((x) => x?.dims?.length); if (nb) { c.dims = nb.dims; continue; }
-    const unitOk = numDims.filter((id) => !c.unit || (dimOf(id).unit && UNIT_M[dimOf(id).unit!] !== undefined));
+    const unitOk = numDims.filter((id) => !c.unit || (dimOf(id).unit && ownEntry(UNIT_M, dimOf(id).unit) !== undefined));
     c.dims = prefer(unitOk, (x) => x);
   }
   for (const c of cons) {
@@ -776,11 +776,11 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
     }
     let dim = dims.length === 1 ? dims[0]! : undefined;
     if (!dim) {
-      const pick = choices[phrase] ?? choices[`${c.a}`]; dim = dims.find((d) => d === pick);
+      const pick = ownEntry(choices, phrase) ?? ownEntry(choices, `${c.a}`); dim = dims.find((d) => d === pick);
       if (!dim) { out.clarifications.push({ kind: 'dimension', mention: phrase, question: `"${phrase}" could apply to more than one measurement. Which one?`, interpretations: dims.map((d) => ({ id: d, label: `${d} (${dimOf(d).unit ?? 'no unit'})`, definition: dimOf(d).description })) }); continue; }
     }
     const firstFilter = filters.length;
-    const du = dimOf(dim).unit; const conv = (n: number): number => (c.unit && du && UNIT_M[c.unit] && UNIT_M[du] && c.unit !== du ? Math.round((n * UNIT_M[c.unit]! / UNIT_M[du]!) * 1e6) / 1e6 : n);
+    const du = dimOf(dim).unit; const conv = (n: number): number => (c.unit && du && ownEntry(UNIT_M, c.unit) && ownEntry(UNIT_M, du) && c.unit !== du ? Math.round((n * UNIT_M[c.unit]! / UNIT_M[du]!) * 1e6) / 1e6 : n);
     const a = conv(c.a); const b = c.b !== undefined ? conv(c.b) : undefined; const col = dim; const uTxt = du ?? '';
     const note = (t: string): void => { out.interpretation.push(t); };
     const conversion = c.unit && du && c.unit !== du ? ` (${c.a} ${c.unit} = ${a} ${du})` : '';
@@ -806,13 +806,13 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
       const v = view(); const re = new RegExp(`(?<![a-z0-9])(?:${BY})\\s+(?:(?:the|a|an)\\s+)?(${all.map(escRe).join('|')})(?![a-z0-9])`, 'g');
       for (const m of v.matchAll(re)) {
         const hits = moreTrusted(prefer(gdims.filter((id) => gwords.get(id)!.includes(m[1]!)), (x) => x), 'dimension', (x) => x, m[1]!); consume(m.index!, m.index! + m[0].length); groupSpans.push([m.index!, m.index! + m[0].length]);
-        const g = hits.length === 1 ? hits[0] : hits.find((d) => d === (choices[m[1]!] ?? choices[`by ${m[1]}`]));
+        const g = hits.length === 1 ? hits[0] : hits.find((d) => d === (ownEntry(choices, m[1]!) ?? ownEntry(choices, `by ${m[1]}`)));
         if (!g) { out.clarifications.push({ kind: 'dimension', mention: `by ${m[1]}`, question: `Group by which "${m[1]}"?`, interpretations: hits.map((d) => ({ id: d, label: d })) }); continue; }
         addGroup(g, m[1]!);
         // "by type and department": every name of the list groups
         for (let end = m.index! + m[0].length; ;) {
           const next = new RegExp(`^\\s*(?:(?:,\\s*)?and\\s+(?:then\\s+)?(?:(?:by|per)\\s+)?|,\\s*)(?:(?:the|a|an)\\s+)?(${all.map(escRe).join('|')})(?![a-z0-9])`).exec(view().slice(end)); if (!next) break;
-          const more = moreTrusted(prefer(gdims.filter((id) => gwords.get(id)!.includes(next[1]!)), (x) => x), 'dimension', (x) => x, next[1]!); const h = more.length === 1 ? more[0] : more.find((d) => d === (choices[next[1]!] ?? choices[`by ${next[1]}`]));
+          const more = moreTrusted(prefer(gdims.filter((id) => gwords.get(id)!.includes(next[1]!)), (x) => x), 'dimension', (x) => x, next[1]!); const h = more.length === 1 ? more[0] : more.find((d) => d === (ownEntry(choices, next[1]!) ?? ownEntry(choices, `by ${next[1]}`)));
           consume(end, end + next[0].length); groupSpans.push([end, end + next[0].length]); end += next[0].length;
           if (h) addGroup(h, next[1]!); else out.clarifications.push({ kind: 'dimension', mention: `by ${next[1]}`, question: `Group by which "${next[1]}"?`, interpretations: more.map((d) => ({ id: d, label: d })) });
         }
@@ -841,7 +841,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
   };
   /** (0.2.7) the column a `choices` answer names for these words, also where it stores them in the plural or singular ("Procedure" / "procedures") */
   const chosenValue = (dims: string[], text: string): Hit | undefined => {
-    const id = choices[text]; const at = id?.indexOf('=') ?? -1; if (!id || at < 0 || id.startsWith('not:')) return undefined;
+    const id = ownEntry(choices, text); const at = id?.indexOf('=') ?? -1; if (!id || at < 0 || id.startsWith('not:')) return undefined;
     const d = id.slice(0, at); const label = id.slice(at + 1); if (!dims.includes(d)) return undefined;
     const last = text.split(' ').pop()!;
     for (const t of [text, ...(stem(last) === last ? [] : [text.slice(0, -1)]), `${text}s`]) { const cl = linker.lookup(d, t).find((x) => x.label === label && asWritten(x, t)); if (cl) return { d, cl }; }
@@ -855,7 +855,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
   const otherSpellings = (cl: Cluster): string => ([...cl.raws].filter((r) => r !== cl.label).length ? ` (also stored as: ${[...cl.raws].filter((r) => r !== cl.label).slice(0, 6).join(', ')})` : '');
   /** one value, from the hits of an exact (or whole-code) lookup */
   const addExact = (hits: Hit[], text: string, start: number, end: number, cueStart?: number): Mention | undefined => {
-    const pick = hits.length === 1 ? hits[0] : hits.find((h) => `${h.d}=${h.cl.label}` === choices[text]);
+    const pick = hits.length === 1 ? hits[0] : hits.find((h) => `${h.d}=${h.cl.label}` === ownEntry(choices, text));
     if (!pick) { out.clarifications.push({ kind: 'value', mention: text, question: `"${text}" matches more than one value. Which do you mean?`, interpretations: hits.map((h) => ({ id: `${h.d}=${h.cl.label}`, label: `${h.cl.label} (${h.d})` })) }); return undefined; }
     const note = `"${text}" -> ${pick.d} = ${pick.cl.label}${otherSpellings(pick.cl)}`; out.interpretation.push(note);
     const def: DefinitionUsed = { id: `${pick.d}=${pick.cl.label}`, kind: 'value', definition: `${pick.d} IN [${[...pick.cl.raws].slice(0, 8).join(', ')}]` }; out.definitions.push(def);
@@ -936,7 +936,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
         ...(definition ? [{ id: `metric:${metricId}`, label: `the definition "${w}" (${metricId}); answer with choices`, definition: metricText(ont, metricId) }] : []),
         ...(grammatical ? [{ id: 'grammar', label: `no condition: "${w}" is only part of the sentence; ask: ${ask(x.start, x.end, '') || `how many ${counted}`}`, definition: undefined }] : []),
       ];
-      const pick = readings.find((r) => r.id === choices[w]);
+      const pick = readings.find((r) => r.id === ownEntry(choices, w));
       if (pick) {
         // (0.2.6) a choice takes its words: nothing else reads them again; a negation before them belongs to the chosen reading
         const taken = (): void => { consume(negated ? from : x.start, x.end); claimed.push([negated ? from : x.start, x.end]); for (const t of allToks) if (t.start >= x.start && t.end <= x.end) pinned.add(t.start); };
@@ -1145,7 +1145,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
       }
       const own = noun.dims.filter((d) => dimOf(d).entity === metric.base); const pool = prefer(own.length ? own : noun.dims, (x) => x);
       const columns = [...new Set(pool.map(where))]; const words = s.slice(start, noun.end);
-      const dim = columns.length === 1 ? pool[0]! : pool.find((d) => d === choices[words]);
+      const dim = columns.length === 1 ? pool[0]! : pool.find((d) => d === ownEntry(choices, words));
       const kinds = (dim ? [dim] : pool).map((d) => ({ d, k: linker.columnKind(d) }));
       const unread = kinds.filter((x) => !x.k); if (unread.length) { for (const x of unread) need.add(x.d); return { why: cannot(pool[0]!, 'the column has not been read') }; }
       const yesno = kinds.every((x) => x.k!.kind === 'yesno');

@@ -35,6 +35,19 @@ export function vocabulary(ont: Ontology, linker: Linker): Vocabulary {
   };
 }
 
+/** 0.2.9: the openings that ask how something is done, or whom to ask */
+const HOW_TO = /^[\s"'“‘(]*(?:(?:please|so|ok|okay|hi|hello|hey)[\s,!:]+)*(how do i|how to|how can i|how should|what is the procedure|what['’]s the procedure|where do i|who do i)(?![a-z0-9])/;
+/** the words that ask for a figure after all ("how do I find the number of open jobs") */
+const COUNTING = /(?<![a-z0-9])(?:how many|how much|number of|count|counts|total|totals|sum|average|avg|mean|median|percent|percentage|ratio|share of|amount of|quantity of)(?![a-z0-9])/;
+/**
+ * 0.2.9: "how do I open a job" is a question for content also where a noun or a value of the definitions follows ("open" is a status). Such an opening with no
+ * counting word, no period and no record code. Returns the words of the opening, or nothing.
+ */
+export function howTo(question: string, ont: Ontology, now: Date): string[] | undefined {
+  const s = preprocess(question); const m = HOW_TO.exec(s);
+  return m && !COUNTING.test(s) && !findCodes(s).length && !parseTime(s, ont.time, now) ? wordsOfQuestion(m[1]!) : undefined;
+}
+
 /** the question's words, lower-cased, a code kept whole */
 function wordsOfQuestion(question: string): string[] {
   const s = preprocess(question); const codes = findCodes(s);

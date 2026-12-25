@@ -14,7 +14,7 @@ import { OntologyError, validateOntology } from './ontology.js';
 import { SetupError, needWritable, withLock, type Common } from './setup.js';
 import { appendJsonl, canonicalJson, readJsonl, sha256, siblingPath } from './lineage.js';
 import { defaultWho, mutateOntology, resolveSource, type Json, type MutateOptions } from './mutate.js';
-import { contentTokens } from './util.js';
+import { contentTokens, ownEntry } from './util.js';
 
 export const PROPOSAL_KINDS = ['add_synonym', 'add_value_alias', 'add_metric', 'add_join', 'add_dimension', 'edit_description'] as const;
 export type ProposalKind = (typeof PROPOSAL_KINDS)[number];
@@ -80,13 +80,13 @@ export function applyChange(raw: Json, p: { kind: string; target: string; change
       const values = (d['values'] = isObj(d['values']) ? d['values'] : {}) as Json; const canon = (values['canonical'] = isObj(values['canonical']) ? values['canonical'] : {}) as Json;
       const all = Object.entries(canon).flatMap(([k, v]) => [k, ...(Array.isArray(v) ? v : [])]).map((x) => norm(String(x)));
       if (all.includes(norm(alias))) throw new SetupError('invalid-proposal', `"${alias}" is already a spelling of a value of ${t.id}.`);
-      canon[value] = [...(Array.isArray(canon[value]) ? canon[value] : []), alias]; edited(d, notes, `dimension ${t.id}`); return notes;
+      const before = ownEntry(canon, value); canon[value] = [...(Array.isArray(before) ? before : []), alias]; edited(d, notes, `dimension ${t.id}`); return notes;
     }
     case 'add_metric': case 'add_dimension': case 'add_join': {
       const want = p.kind === 'add_metric' ? 'metric' : p.kind === 'add_dimension' ? 'dimension' : 'join'; if (t.kind !== want) throw new SetupError('invalid-proposal', `${p.kind} targets ${want}:<new id>.`);
       if (!/^[A-Za-z_][A-Za-z0-9_.]*$/.test(t.id)) throw new SetupError('invalid-proposal', `"${t.id}" is not a usable id.`);
       const def = c[want]; if (!isObj(def)) throw new SetupError('invalid-proposal', `change.${want} must be the definition (an object).`);
-      const b = bucket(want); if (b[t.id] !== undefined) throw new SetupError('invalid-proposal', `${want} "${t.id}" already exists: propose an edit, not an addition.`);
+      const b = bucket(want); if (ownEntry(b, t.id) !== undefined) throw new SetupError('invalid-proposal', `${want} "${t.id}" already exists: propose an edit, not an addition.`);
       const copy = JSON.parse(JSON.stringify(def)) as Json; for (const k of ['certifiedBy', 'certifiedAt', 'unreviewed']) delete copy[k]; copy['trust'] = 'reviewed'; b[t.id] = copy; return notes;
     }
     case 'edit_description': {

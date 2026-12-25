@@ -2,6 +2,18 @@
 
 Releases before 0.2.0 were described in the git log of the monorepo and in the harness's changelogs; this file starts with 0.2.0.
 
+## 0.2.9
+
+A crash on an ordinary word, and the small points of the 0.2.8 validation pass. Ontology files and configs load unchanged.
+
+**Behaviour changes.** `ask` and `run` no longer throw for an unexpected exception: they answer `refused`, reason `internal_error`. "how do I …", "how to …" and the openings like them are `not_a_count` also when a noun or a value of the definitions follows. Some "newest / oldest / top N" questions that were refused are now answered or asked back. With `try: false` the readings of an ambiguous date carry no reworded question. A definition, table or column called `__proto__` in an ontology file is refused when the file is loaded.
+
+- Fixed (on npm since 0.2.7 or earlier): the word "constructor" in a question made the engine throw `TypeError` (the CLI printed `error:`). The cause was a lookup of a word in a plain object. Every lookup by a name that comes from outside (question words, `choices`, source and definition names, ids in files and queries, column names of rows) now sees only the object's own entries.
+- Ordering: "latest 3 recipes", "three latest recipes" and "top three recipes by servings" are read as "3 latest recipes" / "top 3 recipes by servings"; a period or a condition may follow the column ("top 4 jobs by hours this month").
+- `try: false` also leaves the reworded questions of a date choice unchecked (and not offered).
+- README: tied last places are listed up to 25 rows, or N when N is larger, with a warning.
+- Known: "approved" in "how many approved recipes last month" is read as the column `approved_on`, not as status = approved, where the definitions have both (`interpretation` says so, `summary` does not); it needs a preference between value and column, and its own measurement. "how do we …" is not one of the openings above. A period after the column that two date columns could take ("oldest recipe by tested date in 2025") is refused until the date is chosen.
+
 ## 0.2.8
 
 A refusal a page can act on, and questions that are answered or asked back instead of refused. Ontology files and configs load unchanged. See README "When the engine refuses".

@@ -5,8 +5,8 @@ import type { Answer, AnswerSources, Clarification, DataSource, DefinitionUsed, 
 import { GuardedSource } from './source.js';
 import { Linker } from './linker.js';
 import { checkRefusal, resolve, type Resolution } from './resolver.js';
-import { causeWords, knownList, notACount, rewordings } from './refusal.js';
-import { identityColumns, numberColumns, orderColumns, parseOrdering, type OrderAsk } from './ordering.js';
+import { causeWords, howTo, knownList, notACount, rewordings } from './refusal.js';
+import { conditionAfterColumn, identityColumns, numberColumns, orderColumns, parseOrdering, type OrderAsk } from './ordering.js';
 import { account, kindsNeeded, type Verdict } from './accounting.js';
 import { RulePlanner, validateSemanticQuery, type Planner } from './planner.js';
 import { PlanRefusal, allSteps, compile, validatePlan } from './compiler.js';
@@ -14,7 +14,7 @@ import { defaultZone, isUtc, isZone, storedDay, wallClock } from './time.js';
 import { execute } from './executor.js';
 import { metricText } from './ontology.js';
 import { dimLabel, humanize } from './language.js';
-import { toMs, unreviewedWarning } from './util.js';
+import { cell, ownEntry, toMs, unreviewedWarning } from './util.js';
 import { maxRows, timeoutMs } from './ontology.js';
 import { appendJsonl, canonicalJson, ontologyHash, ontologyRevision, resultHashOf, sha256, sourcesOfLog, sourcesOfPlan } from './lineage.js';
 import { defaultTrust, lowestTrust, trustOf } from './trust.js';
@@ -26,7 +26,7 @@ export interface EngineOptions { ontology: Ontology; source: DataSource; planner
   notices?: string[];
   /** sentences added to the warnings of the FIRST answer only (e.g. "an unreviewed draft was re-drafted automatically …"). */
   onceNotices?: string[];
-  /** 0.2.8: `false` = a refusal carries no `try` (no rewording is checked, no extra statement) */ try?: boolean;
+  /** 0.2.8: `false` = a refusal carries no `try` (no rewording is checked, no extra statement); 0.2.9: nor are a date choice's reworded questions checked (they are not offered) */ try?: boolean;
   /** 0.2.8: the time all checks of one refusal's rewordings may take, in milliseconds (default 250). What was not checked in it is not suggested */ tryBudgetMs?: number;
   /** 0.2.0: the source's name (written into every audit entry, so a shared audit file can be told apart per source) */ sourceName?: string; }
 /**
@@ -56,6 +56,8 @@ export function formatValue(v: number | null, unit?: string): string {
 
 /** how one question is being answered */
 interface Context { choices?: Record<string, string>; allowPartial?: boolean; kind?: 'ask' | 'query' }
+/** 0.2.9: the sentence of a refusal for a failure of the engine itself */
+export const INTERNAL_ERROR = 'the engine failed on this question; no figure is given';
 /** 0.2.8: a question for what something says, not for a figure */
 const notACountAnswer = (words: string[]): Pick<Answer, 'status' | 'reason' | 'missing' | 'summary'> => {
   const list = words.map((w) => `"${w}"`).join(', ');
@@ -202,7 +204,7 @@ export class OntologyEngine {
         // (only a definite refusal of the plan makes a choice dead: a source that fails for the moment does not)
         else { try { await compile(this.ontology, r.query, this.guarded, this.linker, [], this.zone); } catch (e) { if (e instanceof PlanRefusal) { found.add(DATA_ONLY); return found; } } found.add(this.planKey(r.query)); return found; }
       }
-      if (choices[next.mention] !== undefined) return found;   // (asked again for what was just answered)
+      if (ownEntry(choices, next.mention) !== undefined) return found;   // (asked again for what was just answered)
       asksOn.add(key);
       // (how far a negation reaches, asked by the accounting check: both ways can be counted, or the question is refused, as before 0.2.7)
       const both = r.status !== 'ambiguous' && isScope(next);
@@ -234,7 +236,7 @@ export class OntologyEngine {
       // (a definition the data cannot answer is still named, as before 0.2.7: the person learns that it lacks a date or a column)
       if ((!kept.length && !noData.length) || (fromCheck && isScope(c) && dead.length)) return { list: [], dead: c };
       const only = kept.length === 1 && !noData.length ? kept[0]! : undefined;
-      if (only && c.kind !== 'dimension' && given[c.mention] === undefined && choices[c.mention] === undefined && (!dead.length || asksOn.has(only.key)))
+      if (only && c.kind !== 'dimension' && ownEntry(given, c.mention) === undefined && ownEntry(choices, c.mention) === undefined && (!dead.length || asksOn.has(only.key)))
         return { list: [], take: { mention: c.mention, id: only.i.id, dropped: dead.map((x) => bare(x.i.label)) } };
       const offered = all.filter((x) => kept.includes(x) || noData.includes(x)).map((x) => x.i);
       let ask = c.question;
@@ -250,13 +252,14 @@ export class OntologyEngine {
    * 0.2.6: nothing is suggested that does not work. A question offered for a reading is asked of this engine first; one that does not get that reading is
    * taken out and the reading is offered through `choices` only.
    */
-  private async verified(question: string, list: Clarification[], choices: Record<string, string>, check: boolean): Promise<Clarification[]> {
+  private async verified(question: string, list: Clarification[], choices: Record<string, string>, check: boolean, /** 0.2.9: false (`try: false`) = a date choice is offered without its reworded question, which is then not checked */ wordings: boolean): Promise<Clarification[]> {
     const out: Clarification[] = [];
     for (const c of list) {
       const kept: Clarification['interpretations'] = [];
       for (const i of c.interpretations) {
         let label = i.label; const ask = /; ask: (.+)$/.exec(label); let suggested: string | undefined;
-        if (ask) {
+        if (ask && !wordings && c.kind === 'dimension' && c.mention === 'time') label = label.slice(0, ask.index);
+        else if (ask) {
           // a suggested question is printed only when it makes the very plan its reading makes
           const chosen = await this.wouldRun(question, { ...choices, [c.mention]: i.id }); const got = await this.wouldRun(ask[1]!);
           if (!got.query || !chosen.query || this.planKey(got.query) !== this.planKey(chosen.query)) label = `${label.slice(0, ask.index)}; answer with choices`;
@@ -295,9 +298,21 @@ export class OntologyEngine {
    * `try` / `tryBudgetMs` (0.2.8): the rewordings of a refusal, see `EngineOptions`.
    */
   async ask(question: string, opts: { choices?: Record<string, string>; allowPartial?: boolean; try?: boolean; tryBudgetMs?: number } = {}): Promise<Answer> {
-    const a = await this.guarded.scoped([], () => this.answer(question, opts));
+    // 0.2.9: a caller (a page's request handler) is never thrown at
+    try { return await this.asked(question, opts); } catch (e) { return this.failed(e, question, 'ask'); }
+  }
+  /** 0.2.9: an unexpected exception as an answer: `refused`, reason `internal_error`, no figure; the error's message is in `warnings` */
+  private failed(e: unknown, question: string | null, kind: 'ask' | 'query'): Answer {
+    let message = 'unknown error'; try { message = String((e as Error)?.message ?? e); } catch { /* (a thrown value that cannot be said) */ }
+    const a = (): Answer => ({ ...empty(), status: 'refused', reason: 'internal_error', ...(typeof question === 'string' ? { question } : {}), summary: INTERNAL_ERROR, warnings: [message] });
+    // (written to the audit like any refusal; where writing it is what fails, the bare answer)
+    try { return this.record(typeof question === 'string' ? question : null, a(), { kind }); } catch { return a(); }
+  }
+  private async asked(question: string, opts: { choices?: Record<string, string>; allowPartial?: boolean; try?: boolean; tryBudgetMs?: number }): Promise<Answer> {
+    // (caught inside the scope: the audit line of a failure holds the statements the call had made)
+    const a = await this.guarded.scoped([], () => this.answer(question, opts).catch((e) => this.failed(e, question, 'ask')));
     // 0.2.8: a refusal as fields. Nothing below changes the status or gives a figure
-    if (a.status === 'ok' || a.reason === 'source_error') return a;
+    if (a.status === 'ok' || a.reason === 'source_error' || a.reason === 'internal_error') return a;
     a.words ??= causeWords(question, a, this.ontology, this.linker, this.wall());
     if (a.status === 'ambiguous' || a.reason === 'not_a_count' || a.reason === 'write_or_ddl') return a;
     if (a.status === 'unanswerable') a.known = knownList(a, this.ontology);
@@ -326,7 +341,7 @@ export class OntologyEngine {
   private async wouldAnswer(question: string, spent: () => boolean): Promise<string | undefined> {
     const ont = this.ontology;
     try {
-      if (parseOrdering(question, ont)) return undefined;
+      if (parseOrdering(question, ont) || howTo(question, ont, this.wall())) return undefined;
       const r = await this.read(question, undefined, spent);
       if (spent() || r.status !== 'resolved' || !r.query || r.ignored.length || r.need?.length || r.probe?.length) return undefined;
       if (r.codes?.length && ont.metrics[r.query.metric]!.where?.length) return undefined;
@@ -337,13 +352,19 @@ export class OntologyEngine {
       return this.planKey(r.query);
     } catch { return undefined; }   // (a suggestion that cannot be checked is not made)
   }
-  private async answer(question: string, opts: { choices?: Record<string, string>; allowPartial?: boolean }): Promise<Answer> {
+  private async answer(question: string, opts: { choices?: Record<string, string>; allowPartial?: boolean; try?: boolean }): Promise<Answer> {
     const cx: Context = { ...(opts.choices ? { choices: opts.choices } : {}), ...(opts.allowPartial ? { allowPartial: true } : {}), kind: 'ask' as const };
     try { await this.init(); } catch (e) { return this.record(question, { ...empty(), status: 'refused', question, reason: 'source_error', summary: `Could not read the data source: ${(e as Error).message}` }, cx); }
     this.linker.forget(true);
-    let ordered: Answer | undefined;
-    try { ordered = await this.ordering(question, opts.choices ?? {}, cx); }
-    catch (e) { return this.record(question, { ...empty(), status: 'refused', question, reason: 'source_error', summary: `The data source failed: ${(e as Error).message}` }, cx); }
+    // 0.2.9: "how do I …" asks how something is done. Decided before anything is read: a word of it that is also a stored value gives no figure
+    const opening = checkRefusal(question, this.ontology) ? undefined : howTo(question, this.ontology, this.wall());
+    if (opening) {
+      const unknown = notACount(question, this.ontology, this.linker, this.wall());
+      return this.record(question, { ...empty(), question, ...(unknown ? { ...notACountAnswer(unknown), unmatchedWords: unknown } : {
+        status: 'unanswerable' as const, reason: 'not_a_count', missing: ['a question for a figure'], words: { unknown: [], unsupported: opening, ambiguous: [] },
+        summary: 'This asks how something is done, not for a count. No figure is given. A text search can look for it.' }) }, cx);
+    }
+    const ordered = await this.ordering(question, opts.choices ?? {}, cx);
     if (ordered) return ordered;
     const given = opts.choices ?? {}; const choices: Record<string, string> = { ...given };
     /** 0.2.7: the readings taken because only one can be counted */
@@ -368,7 +389,7 @@ export class OntologyEngine {
           said.words = { ...others, ambiguous: causeWords(question, { ...said, status: 'ambiguous', clarifications: [s.dead] }, this.ontology, this.linker, this.wall()).ambiguous };
           return this.record(question, said, cx);
         }
-        const asked = await this.verified(question, s.take ? r.clarifications : s.list, choices, false);
+        const asked = await this.verified(question, s.take ? r.clarifications : s.list, choices, false, opts.try ?? this.o.try ?? true);
         return this.record(question, { ...base, status: 'ambiguous', reason: r.reason ?? 'ambiguous', clarifications: asked, summary: clarificationText(asked) }, cx);
       }
       if (r.status === 'unanswerable') {
@@ -393,7 +414,7 @@ export class OntologyEngine {
         if (v.kind === 'ambiguous') {
           const s = await this.sift(question, [v.clarification!], choices, given, !!opts.allowPartial, true);
           if (s.take && taken.length < 4) { take(s.take); continue; }
-          if (!s.dead && s.list.length) { const asked = await this.verified(question, s.list, choices, true); return this.record(question, { ...base, ...answer, clarifications: asked, summary: clarificationText(asked) }, cx); }
+          if (!s.dead && s.list.length) { const asked = await this.verified(question, s.list, choices, true, opts.try ?? this.o.try ?? true); return this.record(question, { ...base, ...answer, clarifications: asked, summary: clarificationText(asked) }, cx); }
           return this.record(question, { ...base, ...vetoAnswer({ ok: false, kind: 'unknown_value', words: v.words, message: v.message }) }, cx);
         }
         return this.record(question, { ...base, ...answer }, cx);
@@ -409,7 +430,9 @@ export class OntologyEngine {
   }
 
   /** run a SemanticQuery directly (the data_sql surface) */
-  async run(sq: SemanticQuery): Promise<Answer> { return this.guarded.scoped([], () => this.runScoped(sq)); }
+  async run(sq: SemanticQuery): Promise<Answer> {
+    try { return await this.guarded.scoped([], () => this.runScoped(sq).catch((e) => this.failed(e, null, 'query'))); } catch (e) { return this.failed(e, null, 'query'); }
+  }
   private async runScoped(sq: SemanticQuery): Promise<Answer> {
     const issues = validateSemanticQuery(this.ontology, sq); if (issues.length) return this.record(null, { ...empty(), status: 'refused', reason: 'invalid_query', summary: `Invalid semantic query: ${issues.join('; ')}` }, { kind: 'query' });
     if (sq.time) sq = { ...sq, time: { ...sq.time, kind: sq.time.kind ?? 'explicit', label: sq.time.label ?? 'explicit range', ...(sq.time.zone || isUtc(this.zone) ? {} : { zone: this.zone }) } };
@@ -441,7 +464,7 @@ export class OntologyEngine {
       try {
         const late = new Promise<never>((_, rej) => { timer = setTimeout(() => { ctl.abort(); rej(new Error(`no answer within ${timeoutMs(ont)} ms`)); }, timeoutMs(ont)); });
         const rows = await Promise.race([this.guarded.fetch(table, { columns: [d.column], limit: cap + 1, signal: ctl.signal }), late]);
-        const bad = rows.slice(0, cap).filter((r) => { const v = r[d.column]; return v !== null && v !== undefined && v !== '' && storedDay(v, 'UTC', d.format === 'epoch_ms') === undefined; }).length;
+        const bad = rows.slice(0, cap).filter((r) => { const v = cell(r, d.column); return v !== null && v !== undefined && v !== '' && storedDay(v, 'UTC', d.format === 'epoch_ms') === undefined; }).length;
         if (bad) notes.push(`UNREADABLE DATES: ${bad} row(s) of ${table}.${d.column} hold a value that is not a readable date (${d.format === 'epoch_ms' ? 'a number of milliseconds' : 'YYYY-MM-DD, or an ISO 8601 date-time'}); no period and no day matches them (a "not on that day" condition counts them).`);
         if (rows.length > cap) notes.push(`Only the first ${cap} rows of ${table}.${d.column} were checked for unreadable dates.`);
       } catch (e) { notes.push(`${table}.${d.column} could not be checked for unreadable dates (${(e as Error).message}); rows with one are in no period and on no day.`); }
@@ -455,7 +478,11 @@ export class OntologyEngine {
    * nothing is returned and the question takes the usual way (where the ordering word refuses it).
    */
   private async ordering(question: string, choices: Record<string, string>, cx: Context): Promise<Answer | undefined> {
-    const ont = this.ontology; const o = parseOrdering(question, ont); if (!o || checkRefusal(question, ont)) return undefined;
+    const ont = this.ontology;
+    // 0.2.9: a number and the word after it that the data holds together are not taken apart
+    const holds = (phrase: string): boolean => Object.keys(ont.dimensions).some((d) => this.linker.has(d) && (this.linker.lookup(d, phrase).length > 0 || this.linker.lookupPartial(d, phrase).length > 0));
+    const read = parseOrdering(question, ont, holds); if (!read || checkRefusal(question, ont)) return undefined;
+    const o = conditionAfterColumn(ont, read);
     const rest = Object.fromEntries(Object.entries(choices).filter(([k]) => k !== o.mention));
     const chosen = Object.keys(rest).length ? rest : undefined;
     const r = await this.read(o.rest, chosen);
@@ -463,7 +490,7 @@ export class OntologyEngine {
     const m = ont.metrics[r.query.metric]!; if (m.agg !== 'count' || !(await this.vet(o.rest, r.query, chosen)).ok) return undefined;
     const numbers = numberColumns(ont, m.base); if (numbers.length) await this.linker.classify(this.guarded, numbers);
     const { columns, why } = orderColumns(ont, this.linker, m.base, o); if (!columns.length) return undefined;
-    const dim = columns.length === 1 ? columns[0]! : columns.find((c) => c === choices[o.mention]);
+    const dim = columns.length === 1 ? columns[0]! : columns.find((c) => c === ownEntry(choices, o.mention));
     if (!dim) {
       // the reworded question keeps the number of "3 latest recipes" (its `mention` is the word alone): without it the offered wording was refused
       const lead = o.top || o.n === undefined ? o.mention : `${o.n} ${o.word}`;
@@ -474,7 +501,7 @@ export class OntologyEngine {
     const identity = identityColumns(ont, m.base);
     const sq: SemanticQuery = { ...r.query, groupBy: [...identity, dim] };
     const way = o.direction === 'asc' ? (ont.dimensions[dim]!.type === 'date' ? 'earliest first' : 'smallest first') : ont.dimensions[dim]!.type === 'date' ? 'latest first' : 'largest first';
-    const how = `"${o.mention}" -> ordered by ${dimLabel(ont, dim)} (${choices[o.mention] === dim ? 'your choice' : why ?? 'named in the question'}), ${way}`;
+    const how = `"${o.mention}" -> ordered by ${dimLabel(ont, dim)} (${ownEntry(choices, o.mention) === dim ? 'your choice' : why ?? 'named in the question'}), ${way}`;
     const definitions = [...r.definitions, ...[...identity, dim].map((id): DefinitionUsed => ({ id, kind: 'dimension', definition: `${ont.dimensions[id]!.entity}.${ont.dimensions[id]!.column}` }))];
     return this.finish(question, sq, { ...r, definitions, interpretation: [...r.interpretation, how] }, cx, '', { ...o, dim });
   }

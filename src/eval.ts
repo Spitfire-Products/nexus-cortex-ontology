@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import type { Answer, Row, Trust } from './types.js';
 import type { OntologyEngine } from './engine.js';
 import type { FetchRecord } from './source.js';
+import { ownEntry } from './util.js';
 
 export interface GoldenCase {
   question: string; now?: string; choices?: Record<string, string>;
@@ -54,7 +55,7 @@ export async function runEval(engine: OntologyEngine, cases: GoldenCase[], oracl
     let cc = c; let expected: unknown;
     if (c.expect.oracle) { if (!oracle) throw new Error(`case "${c.question}" needs an oracle (--oracle FILE)`); const o = await oracle(c.expect.oracle); expected = o.rows ?? o.value; cc = { ...c, expect: { ...c.expect, ...(o.value !== undefined ? { value: o.value } : {}), ...(o.rows ? { rows: o.rows } : {}) } }; }
     let r = checkCase(cc, a); rep.lineage.of++; if (lin.pass) rep.lineage.pass++; else if (r.pass) r = { pass: false, why: `lineage: ${lin.why}` };
-    const category = ({ ok: 'execution', ambiguous: 'ambiguity', unanswerable: 'unanswerable', refused: 'refusal' } as const)[c.expect.status];
+    const category = ownEntry({ ok: 'execution', ambiguous: 'ambiguity', unanswerable: 'unanswerable', refused: 'refusal' } as const, c.expect.status); if (!category) throw new Error(`case "${c.question}": unknown expected status "${String(c.expect.status)}"`);
     rep[category].of++; if (r.pass) rep[category].pass++;
     rep.results.push({ question: c.question, pass: r.pass, category, got: a.status, ...(r.why ? { why: r.why } : {}), value: a.rows[0] ? Object.values(a.rows[0]).pop() : undefined, engine: a.rows.length > 1 || a.columns.length > 1 ? a.rows : a.rows[0] ? Object.values(a.rows[0]).pop() : a.status, ...(expected !== undefined ? { expected } : {}) });
   }
