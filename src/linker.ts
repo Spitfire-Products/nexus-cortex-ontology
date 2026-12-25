@@ -74,12 +74,13 @@ export class Linker {
   /** the dimensions without a value list that hold this word; undefined = not asked yet */
   holders(word: string): string[] | undefined { return this.held.get(word); }
   /** ask every such column for the word, as written and capitalised: one short query per column */
-  async probe(source: DataSource, words: string[]): Promise<void> {
+  async probe(source: DataSource, words: string[], /** 0.2.8: true = make no further statement; a word not asked of every column is not recorded */ stop?: () => boolean): Promise<void> {
     for (const w of words) {
       if (this.held.has(w)) continue;
       const found: string[] = []; const spellings = [...new Set([w, w.toUpperCase(), w.charAt(0).toUpperCase() + w.slice(1)])];
       for (const [id, d] of Object.entries(this.ont.dimensions)) {
         if (d.type !== 'string' || d.bands || this.idx.has(id)) continue;
+        if (stop?.()) return;
         try { if ((await source.fetch(this.ont.entities[d.entity]!.table, { columns: [d.column], where: [{ col: d.column, op: 'in', value: spellings }], limit: 1 })).length) found.push(id); }
         catch (e) { const why = (e as Error).message; const note = `value check skipped for ${id}: ${why}`; if (!why.startsWith('refused:') && !this.problems.includes(note)) this.problems.push(note); }   // (an excluded column is never looked into)
       }
@@ -96,8 +97,9 @@ export class Linker {
    * lone "F", "Y" or a lone "1" in a text column may be a grade or a code: then the file's declared values or the name decide, else nobody can tell. Where the
    * file, the type or the name promise yes/no and the values are something else, nobody can tell either.
    */
-  async classify(source: DataSource, dims: string[]): Promise<void> {
+  async classify(source: DataSource, dims: string[], stop?: () => boolean): Promise<void> {
     for (const id of dims) {
+      if (stop?.()) return;
       const d = this.ont.dimensions[id]; if (!d || this.kinds.has(id)) continue;
       try {
         const table = this.ont.entities[d.entity]!.table;

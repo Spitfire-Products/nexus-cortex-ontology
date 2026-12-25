@@ -2,6 +2,23 @@
 
 Releases before 0.2.0 were described in the git log of the monorepo and in the harness's changelogs; this file starts with 0.2.0.
 
+## 0.2.8
+
+A refusal a page can act on, and questions that are answered or asked back instead of refused. Ontology files and configs load unchanged. See README "When the engine refuses".
+
+**Behaviour changes.** `summary` of a refusal no longer holds the list of definitions or metrics (it is in `interpretation` and in the new field `known`). Some questions that were `no_metric` or `dropped_words` are now `not_a_count`. Some "newest / oldest / top N" questions that were `operator_not_supported` are now answered or asked back. The readings of an ambiguous date are labelled with the column's name from the definitions (the ids are unchanged).
+
+- New fields: `words` (`unknown` / `unsupported` / `ambiguous`) on every answer of `ask` that is not `ok`; `known` on `unanswerable`; `try` (at most three other questions, each run before it is offered; marked `differentQuestion`).
+- New reason `not_a_count`: a question for content typed where a count is asked.
+- A period with several possible date columns offers its readings with a reworded question each; "changed" / "updated" / "modified" are used once a date is chosen (before, every choice was refused and the question said "none of these readings can be counted").
+- "newest", "latest", "oldest", "earliest", "top N", "bottom N" order the counted rows by a date or number column that the definitions single out or the person chooses (new reason `no_value_to_order`).
+- The checks behind `try` are bounded: at most three, no row read (tables are counted), one time budget per refusal (`tryBudgetMs`, default 250), and `try: false` to switch them off. New optional `DataSource.count(table)` (built into the sqlite, memory, stdb and multi sources).
+- An ordered answer carries `ordering: { by, rowsWithoutValue, rowsTotal }`.
+- The fetch log has a third purpose, `check` (a rewording being checked); such statements are not part of any answer's `sources` and write no audit line.
+- Fixed: on one engine, requests that overlap no longer see each other's statements (the audit line and a refusal's `sources` were taken from a shared log, as in 0.2.7). Statements are collected per call.
+- `learn` counts `not_a_count` lines as it counts `no_metric` lines.
+- Found by the pre-publish pass and fixed before release: the reworded question of an ordering choice keeps the number ("3 latest recipes" offered "latest recipes by tested date", which was then refused; it now offers "3 latest recipes by tested date"). Known, for 0.2.9: the word "constructor" in a question makes the engine throw (older than this release); "how do I open a job" gets a count where a noun of the definitions follows "open" (older); a condition after "by <column>" ("top 4 jobs by hours this month") is refused; `try: false` does not switch off the checks of a date choice's wordings.
+
 ## 0.2.7
 
 Questions that 0.2.6 refused, or asked back with choices that could only be refused. Ontology files and configs load unchanged.

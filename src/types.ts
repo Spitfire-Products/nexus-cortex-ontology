@@ -15,6 +15,8 @@ export interface DataSource {
   fetch(table: string, opts?: FetchOptions): Promise<Row[]>;
   /** 0.2.2, optional: the distinct values of a column, at most `limit` of them, "no value" first. Without it the engine reads the column (up to the row cap). */
   distinct?(table: string, column: string, limit: number): Promise<unknown[]>;
+  /** 0.2.8, optional: how many rows a table holds (undefined = cannot say). Lets a suggested rewording be checked without reading the rows */
+  count?(table: string): Promise<number | undefined>;
   /** 0.2.2, optional: the declared type of a column, as the database names it */
   columnType?(table: string, column: string): Promise<string | undefined>;
 }
@@ -125,4 +127,15 @@ export interface Answer {
   /** 0.2.0: the citation: what this answer was derived from (always present; empty lists when nothing was read). */
   sources?: AnswerSources;
   /** 0.2.0: words of an unanswerable question that matched no metric (what `learn` mines) */ unmatchedWords?: string[];
+  /** 0.2.8, on every answer of `ask` that is not `ok`: the question's own words that caused it, as typed, lower-cased, in order */
+  words?: QuestionWords;
+  /** 0.2.8, on `unanswerable` (not `not_a_count`): what can be asked about. The same list stays in `interpretation`; it is no longer in `summary`. */
+  known?: { definitions: string[]; metrics: string[] };
+  /** 0.2.8, on a refusal: at most three OTHER questions the engine answers (each was run). Never the same question: show them as such and let the person choose. */
+  try?: Rewording[];
+  /** 0.2.8, on an ordered answer ("newest ...", "top 5 ..."): the column ordered by, the rows counted, and how many of them hold no (readable) value in it and are not ordered */
+  ordering?: { by: string; rowsWithoutValue: number; rowsTotal: number };
 }
+/** `unknown`: no definition, column or value has the word. `unsupported`: the engine knows it but cannot honour it here. `ambiguous`: it has several readings. */
+export interface QuestionWords { unknown: string[]; unsupported: string[]; ambiguous: string[] }
+export interface Rewording { question: string; /** words of the original question this one leaves out or replaces */ leftOut: string[]; differentQuestion: true }

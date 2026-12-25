@@ -30,8 +30,9 @@ async function textDaysDiffer(source: DataSource, table: string, column: string,
   return rows.length >= cap || rows.some((r) => { const v = r[column]; if (typeof v !== 'string' || v === '') return false; /* one that cannot be read is told apart in code too */ return storedDay(v, 'UTC', false) !== v.slice(0, 10); });
 }
 
-export async function compile(ont: Ontology, sq: SemanticQuery, source: DataSource, linker: Linker, keep: string[] = [], /** the zone whose days a condition on a date column means */ zone: string = 'UTC'): Promise<ExecutionPlan> {
-  const issues = validateSemanticQuery(ont, sq); if (issues.length) throw new PlanRefusal('refused', 'invalid_query', issues);
+export async function compile(ont: Ontology, sq: SemanticQuery, source: DataSource, linker: Linker, keep: string[] = [], /** the zone whose days a condition on a date column means */ zone: string = 'UTC', /** 0.2.8: a date column of the counted table that the engine reads to ORDER the rows ("newest"): the one date a group may hold */ orderedBy?: string,
+  /** 0.2.8: read no row while planning: conditions on days are tested in code (a check of a rewording only needs to know that a plan exists) */ planOnly = false): Promise<ExecutionPlan> {
+  const issues = validateSemanticQuery(ont, orderedBy ? { ...sq, groupBy: sq.groupBy?.filter((g) => g !== orderedBy) } : sq); if (issues.length) throw new PlanRefusal('refused', 'invalid_query', issues);
   const m = ont.metrics[sq.metric]!; const dim = (id: string) => ont.dimensions[id]!; const all = ont.joins ?? {};
   const top = sq.filters ?? []; const flat = top.flatMap((f) => (f.op === 'any' ? (f.value as SemanticFilter[]) : [f]));
   const linkOf = (f: SemanticFilter) => (f.op === 'linked' || f.op === 'unlinked' ? all[f.join!]! : undefined);
@@ -116,7 +117,7 @@ export async function compile(ont: Ontology, sq: SemanticQuery, source: DataSour
   for (const f of top) apply(f);
   if (sq.time && timeDim) {
     const fmt = dim(timeDim).format ?? 'iso'; const zone = sq.time.zone ?? 'UTC';
-    const inCode = !isUtc(zone) || loose.has(dim(timeDim).entity) || (fmt !== 'epoch_ms' && (await textDaysDiffer(source, ont.entities[dim(timeDim).entity]!.table, dim(timeDim).column, addDaysIso(sq.time.from, -2), addDaysIso(exclusiveEnd(sq.time), 2), maxRows(ont) + 1, timeoutMs(ont))));
+    const inCode = !isUtc(zone) || loose.has(dim(timeDim).entity) || (fmt !== 'epoch_ms' && (planOnly || await textDaysDiffer(source, ont.entities[dim(timeDim).entity]!.table, dim(timeDim).column, addDaysIso(sq.time.from, -2), addDaysIso(exclusiveEnd(sq.time), 2), maxRows(ont) + 1, timeoutMs(ont))));
     // another zone than UTC: ask for two days more on each side and keep the rows whose day in that zone is in the range
     const from = inCode ? addDaysIso(sq.time.from, -2) : sq.time.from; const to = inCode ? addDaysIso(exclusiveEnd(sq.time), 2) : exclusiveEnd(sq.time);
     if (!loose.has(dim(timeDim).entity)) { push(timeDim, { op: 'gte', value: fmt === 'epoch_ms' ? toMs(from) : from }); push(timeDim, { op: 'lt', value: fmt === 'epoch_ms' ? toMs(to) : to }); }

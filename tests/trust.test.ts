@@ -90,12 +90,13 @@ describe('the resolver prefers the more trusted definition on a tie', () => {
 
 describe('a 0.1.x ontology file answers exactly as before', () => {
   const legacy = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, 'fixtures', 'legacy-0.1.4-answers.json'), 'utf8')) as { capturedFrom: string; variants: Record<string, Array<{ question: string; choices?: Record<string, string>; answer: Answer }>> };
-  const strip = (a: Answer): Record<string, unknown> => { const { sources: _s, trust: _t, draftDefinitions: _d, unmatchedWords: _u, ...rest } = a as Answer & Record<string, unknown>; return { ...rest, definitionsUsed: a.definitionsUsed.map(({ trust: _x, ...d }) => d) }; };
+  const strip = (a: Answer): Record<string, unknown> => { const { sources: _s, trust: _t, draftDefinitions: _d, unmatchedWords: _u, words: _w, known: _k, try: _y, ...rest } = a as Answer & Record<string, unknown>; return { ...rest, definitionsUsed: a.definitionsUsed.map(({ trust: _x, ...d }) => d) }; };
   for (const variant of ['plain', 'unreviewed']) {
     it(`${variant}: ${legacy.variants[variant]!.length} questions, every answer equal to what 0.1.4 returned once the 0.2.0 fields are removed`, async () => {
       const e = new OntologyEngine({ ontology: loadOntology(EX), source: new MemorySource(buildPlant()), now: FIXTURE_NOW, ...(variant === 'unreviewed' ? { unreviewed: { source: 'plant' } } : {}) });
       expect(legacy.capturedFrom).toMatch(/0\.1\.4/);
-      for (const c of legacy.variants[variant]!) { const got = await e.ask(c.question, c.choices ? { choices: c.choices } : {}); expect(strip(got), c.question).toEqual(c.answer); }
+      for (const c of legacy.variants[variant]!) { const got = await e.ask(c.question, c.choices ? { choices: c.choices } : {}); // (0.2.8: the list of what can be asked left `summary`; it is still in `interpretation`, which is compared as it was)
+        expect(strip(got), c.question).toEqual({ ...c.answer, summary: c.answer.summary.replace(/ (?:Known metrics|Definitions on [^:]+): .*$/, '') }); }
     });
   }
 });

@@ -72,6 +72,7 @@ export class SqliteSource implements DataSource {
     return new SqliteSource(db);
   }
   async tables(): Promise<string[]> { return (this.db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%'").all() as Array<{ name: string }>).map((r) => r.name); }
+  async count(table: string): Promise<number> { return Number((this.db.prepare(`SELECT COUNT(*) AS n FROM ${ident(table)}`).all() as Array<{ n: unknown }>)[0]!.n); }
   async columns(table: string): Promise<string[]> { return (this.db.prepare(`PRAGMA table_info(${ident(table)})`).all() as Array<{ name: string }>).map((r) => r.name); }
   async distinct(table: string, column: string, limit: number): Promise<unknown[]> {
     const c = ident(column); return (this.db.prepare(`SELECT DISTINCT ${c} AS v FROM ${ident(table)} ORDER BY ${c} LIMIT ${Math.max(1, Math.floor(limit))}`).all() as Array<{ v: unknown }>).map((r) => r.v);

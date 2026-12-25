@@ -45,6 +45,7 @@ function show(a: Answer): string {
   if (a.rows.length) { const cols = a.columns.map((c) => c.name); L.push('', cols.join('\t'), ...a.rows.slice(0, 40).map((r) => cols.map((c) => { const v = r[c]; return typeof v === 'number' && !Number.isInteger(v) ? formatValue(v) : String(v ?? ''); }).join('\t'))); }
   if (a.clarifications?.length) for (const c of a.clarifications) L.push('', `? ${c.question}`, ...c.interpretations.map((i) => `   [${i.id}] ${i.label}${i.definition ? '  = ' + i.definition : ''}`), '   re-ask with one of:', ...c.interpretations.map((i) => `     ${chooseCommand(a.question ?? '', c.mention, i.id)}`));
   if (a.missing?.length) L.push('', 'missing: ' + a.missing.join(', '));
+  if (a.try?.length) L.push('', 'other questions that are answered (NOT the one you asked):', ...a.try.map((t) => `   ${t.question}${t.leftOut.length ? `   (leaves out: ${t.leftOut.join(', ')})` : ''}`));
   if (a.interpretedTime) L.push('', `time: ${a.interpretedTime.label ?? a.interpretedTime.kind} -> ${a.interpretedTime.from}..${a.interpretedTime.to}`);
   if (a.interpretation.length) L.push('', 'interpretation:', ...a.interpretation.map((x) => '  - ' + x));
   if (a.explain.length) L.push('', 'how it was computed:', ...a.explain.map((x) => '  ' + x));

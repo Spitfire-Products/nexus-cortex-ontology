@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Spitfire-Commercial
 // Copyright (c) 2025-2026 Spitfire Products. See LICENSE and LICENSE-COMMERCIAL.md.
 /** The query path: resolve -> plan -> compile+validate -> execute -> answer. Every step is code except the optional ModelPlanner call. */
-import type { Answer, AnswerSources, Clarification, DataSource, DefinitionUsed, Ontology, Row, SemanticFilter, SemanticQuery, Trust } from './types.js';
+import type { Answer, AnswerSources, Clarification, DataSource, DefinitionUsed, Ontology, QuestionWords, Rewording, Row, SemanticFilter, SemanticQuery, Trust } from './types.js';
 import { GuardedSource } from './source.js';
 import { Linker } from './linker.js';
-import { resolve, type Resolution } from './resolver.js';
+import { checkRefusal, resolve, type Resolution } from './resolver.js';
+import { causeWords, knownList, notACount, rewordings } from './refusal.js';
+import { identityColumns, numberColumns, orderColumns, parseOrdering, type OrderAsk } from './ordering.js';
 import { account, kindsNeeded, type Verdict } from './accounting.js';
 import { RulePlanner, validateSemanticQuery, type Planner } from './planner.js';
 import { PlanRefusal, allSteps, compile, validatePlan } from './compiler.js';
-import { defaultZone, isUtc, isZone, storedDay } from './time.js';
+import { defaultZone, isUtc, isZone, storedDay, wallClock } from './time.js';
 import { execute } from './executor.js';
 import { metricText } from './ontology.js';
 import { dimLabel, humanize } from './language.js';
-import { unreviewedWarning } from './util.js';
+import { toMs, unreviewedWarning } from './util.js';
 import { maxRows, timeoutMs } from './ontology.js';
 import { appendJsonl, canonicalJson, ontologyHash, ontologyRevision, resultHashOf, sha256, sourcesOfLog, sourcesOfPlan } from './lineage.js';
 import { defaultTrust, lowestTrust, trustOf } from './trust.js';
@@ -24,6 +26,8 @@ export interface EngineOptions { ontology: Ontology; source: DataSource; planner
   notices?: string[];
   /** sentences added to the warnings of the FIRST answer only (e.g. "an unreviewed draft was re-drafted automatically …"). */
   onceNotices?: string[];
+  /** 0.2.8: `false` = a refusal carries no `try` (no rewording is checked, no extra statement) */ try?: boolean;
+  /** 0.2.8: the time all checks of one refusal's rewordings may take, in milliseconds (default 250). What was not checked in it is not suggested */ tryBudgetMs?: number;
   /** 0.2.0: the source's name (written into every audit entry, so a shared audit file can be told apart per source) */ sourceName?: string; }
 /**
  * One line of the audit file. 0.1.x wrote `{at, question, statements, rows, status}`; 0.2.0 adds what a replay and `learn` need. Every new field is optional so old lines still read.
@@ -50,6 +54,14 @@ export function formatValue(v: number | null, unit?: string): string {
   return `${Number.isInteger(v) ? v.toLocaleString('en-US') : v.toLocaleString('en-US', { maximumFractionDigits: fractionDigits(v) })}${unit ? ' ' + unit : ''}`;
 }
 
+/** how one question is being answered */
+interface Context { choices?: Record<string, string>; allowPartial?: boolean; kind?: 'ask' | 'query' }
+/** 0.2.8: a question for what something says, not for a figure */
+const notACountAnswer = (words: string[]): Pick<Answer, 'status' | 'reason' | 'missing' | 'summary'> => {
+  const list = words.map((w) => `"${w}"`).join(', ');
+  return { status: 'unanswerable', reason: 'not_a_count', missing: [`a question for a figure: no definition holds ${list}`], summary: `This asks for content, not for a count: no definition holds ${list}. No figure is given. A text search can look for it.` };
+};
+
 const choiceKey = (choices: Record<string, string>): string => JSON.stringify(Object.entries(choices).sort());
 const isScope = (c: Clarification): boolean => c.interpretations.every((i) => i.id.startsWith('scope:'));
 /** 0.2.7: refusals that are about the data behind a definition, not about the words of the question */
@@ -64,12 +76,15 @@ function vetoAnswer(v: Extract<Verdict, { ok: false }>): Partial<Answer> & Pick<
 }
 const clarificationText = (list: Clarification[]): string => list.map((c) => `${c.question} ${c.interpretations.map((i) => `[${i.id}] ${i.label}`).join(' | ')}`).join(' ');
 
+/** 0.2.8: the long lists of what can be asked: kept in `interpretation` (and `known`), no longer part of `summary` */
+const isList = (line: string): boolean => line.startsWith('Definitions on ') || line.startsWith('Known metrics: ');
+
 /** the answer of a question with words nothing used: no figure, the words, and what is closest to them */
 function droppedAnswer(r: Resolution): Pick<Answer, 'status' | 'reason' | 'missing' | 'droppedWords' | 'partial' | 'ignored' | 'summary'> {
   const problems = r.problems ?? []; const has = (k: string): boolean => problems.some((p) => p.kind === k);
   const reason = has('value') ? 'unknown_value' : has('reading') ? 'ambiguous_value' : has('operator') || has('or') ? 'operator_not_supported' : has('negation') ? 'negation_not_supported' : has('subject') ? 'subject_not_supported' : 'dropped_words';
   const missing = problems.length ? problems.map((p) => p.message) : [`a definition for ${r.ignored.map((w) => `"${w}"`).join(', ')}`];
-  const summary = `Cannot answer: ${problems.length ? problems.map((p) => p.message).join('; ') : `no definition for ${r.ignored.map((w) => `"${w}"`).join(', ')}`}. Not used: ${r.ignored.join(', ')}. No figure is given, because it would answer a different question.${r.suggestions?.length ? ' ' + r.suggestions.join(' ') : ''}`;
+  const summary = `Cannot answer: ${problems.length ? problems.map((p) => p.message).join('; ') : `no definition for ${r.ignored.map((w) => `"${w}"`).join(', ')}`}. Not used: ${r.ignored.join(', ')}. No figure is given, because it would answer a different question.${r.suggestions?.filter((x) => !isList(x)).map((x) => ' ' + x).join('') ?? ''}`;
   return { status: 'unanswerable', reason, missing, droppedWords: [...r.ignored], partial: true, ignored: [...r.ignored], summary };
 }
 
@@ -93,7 +108,7 @@ export class OntologyEngine {
   /** re-sample value spellings on the next question */
   refresh(): void { this.ready = undefined; this.linker.forget(); }
   private init(): Promise<void> {
-    this.ready ??= (async () => { this.guarded.purpose = 'values'; try { await this.linker.build(this.guarded); } finally { this.guarded.purpose = 'answer'; } })();
+    this.ready ??= this.guarded.sampling(() => this.linker.build(this.guarded));
     return this.ready;
   }
   /** the trust level of the definition behind one `definitionsUsed` line */
@@ -105,12 +120,12 @@ export class OntologyEngine {
     if (d.kind === 'value') { const dim = d.id.split(/[=~]/)[0]!; return ont.dimensions[dim] ? trustOf(ont, 'dimension', dim, fb) : undefined; }
     return undefined;
   }
-  private record(question: string | null, a: Answer, before: number, ctx: { choices?: Record<string, string>; allowPartial?: boolean; kind?: 'ask' | 'query'; sources?: AnswerSources } = {}): Answer {
+  private record(question: string | null, a: Answer, ctx: Context & { sources?: AnswerSources } = {}): Answer {
     if (this.o.unreviewed) { const w = unreviewedWarning(this.o.unreviewed.source); a.warnings = [w, ...a.warnings.filter((x) => x !== w)]; a.unreviewed = true; }
     const extra = [...(this.o.notices ?? []), ...this.pendingOnce.splice(0)]; if (extra.length) a.warnings = [...a.warnings, ...extra.filter((x) => !a.warnings.includes(x))];
     // 0.2.0: trust per definition, the citation, the lowest level
     for (const d of a.definitionsUsed) { const t = this.trustOfUsed(d); if (t) d.trust = t; else if (d.kind === 'time' && a.semanticQuery?.metric) { const td = a.semanticQuery.time?.dimension ?? this.ontology.metrics[a.semanticQuery.metric]?.time; if (td && this.ontology.dimensions[td]) d.trust = trustOf(this.ontology, 'dimension', td, this.fallbackTrust); } }
-    const log = this.guarded.log.slice(before);
+    const log = this.guarded.own() ?? [];
     a.sources = ctx.sources ?? sourcesOfLog(this.ontology, log);
     if (a.status === 'ok' && a.sources.definitions.length) {
       a.trust = lowestTrust(a.sources.definitions.map((d) => d.trust));
@@ -135,19 +150,19 @@ export class OntologyEngine {
   }
 
   /** one reading of the question by the resolver, asking the source for what it needs first */
-  private async read(question: string, choices?: Record<string, string>): Promise<Resolution> {
+  private async read(question: string, choices?: Record<string, string>, stop?: () => boolean): Promise<Resolution> {
     const once = (): Resolution => resolve(question, this.ontology, this.linker, { now: this.now(), zone: this.zone, defaultTrust: this.fallbackTrust, ...(choices ? { choices } : {}) });
     // 0.2.2: "with X" / "no X" depend on what the column holds: ask the source for the columns the question named (once each), then read the question again
-    let r = once(); for (let i = 0; i < 3 && (r.need?.length || r.probe?.length); i++) {
-      if (r.need?.length) await this.linker.classify(this.guarded, r.need);
-      if (r.probe?.length) { this.guarded.purpose = 'values'; try { await this.linker.probe(this.guarded, r.probe); } finally { this.guarded.purpose = 'answer'; } }
+    let r = once(); for (let i = 0; i < 3 && (r.need?.length || r.probe?.length) && !stop?.(); i++) {
+      if (r.need?.length) await this.linker.classify(this.guarded, r.need, stop);
+      const words = r.probe; if (words?.length) await this.guarded.sampling(() => this.linker.probe(this.guarded, words, stop));
       r = once();
     }
     return r;
   }
   /** 0.2.6: the accounting check (`accounting.ts`): it can only veto the plan */
-  private async vet(question: string, sq: SemanticQuery, choices?: Record<string, string>, excused?: string[]): Promise<Verdict> {
-    const need = kindsNeeded(question, this.ontology, this.linker); if (need.length) await this.linker.classify(this.guarded, need);
+  private async vet(question: string, sq: SemanticQuery, choices?: Record<string, string>, excused?: string[], stop?: () => boolean): Promise<Verdict> {
+    const need = kindsNeeded(question, this.ontology, this.linker); if (need.length) await this.linker.classify(this.guarded, need, stop);
     return account({ question, ontology: this.ontology, linker: this.linker, query: sq, now: this.now(), zone: this.zone, defaultTrust: this.fallbackTrust, ...(choices ? { choices } : {}), ...(excused ? { excused } : {}) });
   }
   /** the query a question would be answered with, when it would be answered (nothing is executed) */
@@ -275,11 +290,61 @@ export class OntologyEngine {
     return `Counted as: ${head}${having}${where ? ` whose ${where}` : ''}${sq.time ? ` from ${sq.time.from} to ${sq.time.to}` : ''}${sq.groupBy?.length ? `, by ${sq.groupBy.map((g) => dimLabel(ont, g)).join(' and ')}` : ''}.`;
   }
 
-  /** `allowPartial` (0.2.1, default off): answer even though words of the question were not used (`partial` / `ignored` name them), as 0.2.0 did */
-  async ask(question: string, opts: { choices?: Record<string, string>; allowPartial?: boolean } = {}): Promise<Answer> {
-    const before = this.guarded.log.length; const cx = { ...(opts.choices ? { choices: opts.choices } : {}), ...(opts.allowPartial ? { allowPartial: true } : {}), kind: 'ask' as const };
-    try { await this.init(); } catch (e) { return this.record(question, { ...empty(), status: 'refused', question, reason: 'source_error', summary: `Could not read the data source: ${(e as Error).message}` }, before, cx); }
+  /**
+   * `allowPartial` (0.2.1, default off): answer even though words of the question were not used (`partial` / `ignored` name them), as 0.2.0 did.
+   * `try` / `tryBudgetMs` (0.2.8): the rewordings of a refusal, see `EngineOptions`.
+   */
+  async ask(question: string, opts: { choices?: Record<string, string>; allowPartial?: boolean; try?: boolean; tryBudgetMs?: number } = {}): Promise<Answer> {
+    const a = await this.guarded.scoped([], () => this.answer(question, opts));
+    // 0.2.8: a refusal as fields. Nothing below changes the status or gives a figure
+    if (a.status === 'ok' || a.reason === 'source_error') return a;
+    a.words ??= causeWords(question, a, this.ontology, this.linker, this.wall());
+    if (a.status === 'ambiguous' || a.reason === 'not_a_count' || a.reason === 'write_or_ddl') return a;
+    if (a.status === 'unanswerable') a.known = knownList(a, this.ontology);
+    if (opts.try ?? this.o.try ?? true) { const tried = await this.checked(question, a.words, opts.tryBudgetMs ?? this.o.tryBudgetMs ?? 250); if (tried.length) a.try = tried; }
+    return a;
+  }
+  private wall(): Date { return wallClock(this.now(), this.zone); }
+  /**
+   * 0.2.8: the rewordings the engine would answer. At most three candidates are checked, within `budget` ms in all: once it is spent no further statement is made,
+   * and what was not checked is left out (nothing is said about it).
+   */
+  private async checked(question: string, words: QuestionWords, budget: number): Promise<Rewording[]> {
+    const out: Rewording[] = []; const seen = new Set<string>(); const end = Date.now() + budget; const spent = (): boolean => Date.now() >= end;
+    for (const c of rewordings(question, words, this.ontology, this.linker).slice(0, 3)) {
+      if (spent()) break;
+      const key = await this.guarded.scoped([], () => this.wouldAnswer(c.question, spent), 'check');
+      if (key !== undefined && !seen.has(key)) { seen.add(key); out.push({ question: c.question, leftOut: c.leftOut, differentQuestion: true }); }
+    }
+    return out;
+  }
+  /**
+   * 0.2.8: the plan of a question that `ask` would answer, proven without reading its rows: read, vetted, planned, and every table of the plan counted and within
+   * the row cap. Undefined = would not be answered, OR could not be proven (an ordering, a record code against a definition with conditions, a larger table,
+   * the time spent): such a question is not suggested.
+   */
+  private async wouldAnswer(question: string, spent: () => boolean): Promise<string | undefined> {
+    const ont = this.ontology;
+    try {
+      if (parseOrdering(question, ont)) return undefined;
+      const r = await this.read(question, undefined, spent);
+      if (spent() || r.status !== 'resolved' || !r.query || r.ignored.length || r.need?.length || r.probe?.length) return undefined;
+      if (r.codes?.length && ont.metrics[r.query.metric]!.where?.length) return undefined;
+      if (!(await this.vet(question, r.query, undefined, undefined, spent)).ok || spent()) return undefined;
+      const plan = await compile(ont, r.query, this.guarded, this.linker, [], this.zone, undefined, true);
+      if (validatePlan(ont, plan).length) return undefined;
+      for (const step of allSteps(plan)) if (step.kind === 'fetch') { if (spent() || (await this.guarded.rowsUpTo(step.table, maxRows(ont))) > maxRows(ont)) return undefined; }
+      return this.planKey(r.query);
+    } catch { return undefined; }   // (a suggestion that cannot be checked is not made)
+  }
+  private async answer(question: string, opts: { choices?: Record<string, string>; allowPartial?: boolean }): Promise<Answer> {
+    const cx: Context = { ...(opts.choices ? { choices: opts.choices } : {}), ...(opts.allowPartial ? { allowPartial: true } : {}), kind: 'ask' as const };
+    try { await this.init(); } catch (e) { return this.record(question, { ...empty(), status: 'refused', question, reason: 'source_error', summary: `Could not read the data source: ${(e as Error).message}` }, cx); }
     this.linker.forget(true);
+    let ordered: Answer | undefined;
+    try { ordered = await this.ordering(question, opts.choices ?? {}, cx); }
+    catch (e) { return this.record(question, { ...empty(), status: 'refused', question, reason: 'source_error', summary: `The data source failed: ${(e as Error).message}` }, cx); }
+    if (ordered) return ordered;
     const given = opts.choices ?? {}; const choices: Record<string, string> = { ...given };
     /** 0.2.7: the readings taken because only one can be counted */
     const taken: Array<{ mention: string; id: string; dropped: string[] }> = [];
@@ -289,35 +354,49 @@ export class OntologyEngine {
       const interpretation = r.interpretation.map((line) => (taken.some((t) => line.startsWith(`"${t.mention}"`)) ? line.replace(' (your choice)', ' (the only reading that can be counted)') : line));
       const base = { ...empty(), question, interpretation, definitionsUsed: r.definitions };
       const take = (t: { mention: string; id: string; dropped: string[] }): void => { taken.push(t); choices[t.mention] = t.id; };
-      if (r.status === 'refused') return this.record(question, { ...base, status: 'refused', reason: r.reason ?? 'refused', summary: `Refused: ${r.interpretation[0] ?? 'this question cannot be run'}` }, before, cx);
+      if (r.status === 'refused') return this.record(question, { ...base, status: 'refused', reason: r.reason ?? 'refused', summary: `Refused: ${r.interpretation[0] ?? 'this question cannot be run'}` }, cx);
       if (r.status === 'ambiguous') {
         const s = await this.sift(question, r.clarifications, choices, given, !!opts.allowPartial);
         if (s.take && taken.length < 4) { take(s.take); continue; }
         if (s.dead) {
           const readings = s.dead.interpretations.map((i) => i.label.replace(/; (ask: .*|answer with choices)$/, '')).join('; ');
           const why = `"${s.dead.mention}" can be read in more than one way (${readings}), and none of these readings can be counted in this question. Name the column ("with <column> <value>"), or ask about one condition at a time`;
-          return this.record(question, { ...base, status: 'unanswerable', reason: 'ambiguous_value', missing: [why], droppedWords: [s.dead.mention], partial: true, ignored: [s.dead.mention], summary: `Cannot answer: ${why}. No figure is given.` }, before, cx);
+          // (0.2.8) which words stand in the way: the ambiguous one, and what is still unused once one of its readings is taken
+          const probe = await this.read(question, { ...choices, [s.dead.mention]: s.dead.interpretations[0]!.id });
+          const said: Answer = { ...base, status: 'unanswerable', reason: 'ambiguous_value', missing: [why], droppedWords: [s.dead.mention], partial: true, ignored: [s.dead.mention], summary: `Cannot answer: ${why}. No figure is given.` };
+          const others = causeWords(question, { ...said, droppedWords: probe.ignored }, this.ontology, this.linker, this.wall());
+          said.words = { ...others, ambiguous: causeWords(question, { ...said, status: 'ambiguous', clarifications: [s.dead] }, this.ontology, this.linker, this.wall()).ambiguous };
+          return this.record(question, said, cx);
         }
         const asked = await this.verified(question, s.take ? r.clarifications : s.list, choices, false);
-        return this.record(question, { ...base, status: 'ambiguous', reason: r.reason ?? 'ambiguous', clarifications: asked, summary: clarificationText(asked) }, before, cx);
+        return this.record(question, { ...base, status: 'ambiguous', reason: r.reason ?? 'ambiguous', clarifications: asked, summary: clarificationText(asked) }, cx);
       }
-      if (r.status === 'unanswerable') return this.record(question, { ...base, status: 'unanswerable', reason: r.reason ?? 'unanswerable', missing: r.missing, ...(r.reason === 'no_metric' && r.ignored.length ? { unmatchedWords: r.ignored } : {}), summary: `Cannot answer: missing ${r.missing.join('; ')}.${r.interpretation[0] ? ' ' + r.interpretation[0] : ''}` }, before, cx);
+      if (r.status === 'unanswerable') {
+        const content = r.reason === 'no_metric' ? notACount(question, this.ontology, this.linker, this.wall()) : undefined;
+        if (content) return this.record(question, { ...empty(), question, ...notACountAnswer(content), unmatchedWords: r.ignored }, cx);
+        return this.record(question, { ...base, status: 'unanswerable', reason: r.reason ?? 'unanswerable', missing: r.missing, ...(r.reason === 'no_metric' && r.ignored.length ? { unmatchedWords: r.ignored } : {}), summary: `Cannot answer: missing ${r.missing.join('; ')}.${r.interpretation[0] && !isList(r.interpretation[0]) ? ' ' + r.interpretation[0] : ''}` }, cx);
+      }
       // 0.2.1: a figure that answers a different question is worse than none: every word must have been used
       // `allowPartial` is about words that were not used; an operator, a negation or a subject that cannot be honoured never yields a figure
-      if (r.ignored.length && (!opts.allowPartial || r.problems?.some((p) => p.kind !== 'value' && p.kind !== 'reading'))) return this.record(question, { ...base, ...droppedAnswer(r) }, before, cx);
-      let sq: SemanticQuery; try { sq = await this.planner.plan({ question, resolution: r, ontology: this.ontology, linker: this.linker }); } catch (e) { return this.record(question, { ...base, status: 'refused', reason: 'plan_failed', summary: `Planning failed: ${(e as Error).message}` }, before, cx); }
+      if (r.ignored.length && (!opts.allowPartial || r.problems?.some((p) => p.kind !== 'value' && p.kind !== 'reading'))) {
+        const dropped = droppedAnswer(r);
+        const content = !r.problems?.some((p) => p.kind !== 'value') ? notACount(question, this.ontology, this.linker, this.wall()) : undefined;
+        if (content) return this.record(question, { ...empty(), question, ...dropped, ...notACountAnswer(content) }, cx);
+        return this.record(question, { ...base, ...dropped, interpretation: [...base.interpretation, ...(r.suggestions?.filter(isList) ?? [])] }, cx);
+      }
+      let sq: SemanticQuery; try { sq = await this.planner.plan({ question, resolution: r, ontology: this.ontology, linker: this.linker }); } catch (e) { return this.record(question, { ...base, status: 'refused', reason: 'plan_failed', summary: `Planning failed: ${(e as Error).message}` }, cx); }
       // 0.2.6: the second reading of the question. It can only veto: no figure for a plan that does not account for what was asked
       let v: Verdict; try { v = await this.vet(question, sq, Object.keys(choices).length ? choices : undefined, opts.allowPartial ? r.ignored : undefined); }
-      catch (e) { return this.record(question, { ...base, status: 'refused', reason: 'internal_mismatch', summary: `The accounting check could not run (${(e as Error).message}). No figure is given.` }, before, cx); }   // (it fails closed)
+      catch (e) { return this.record(question, { ...base, status: 'refused', reason: 'internal_mismatch', summary: `The accounting check could not run (${(e as Error).message}). No figure is given.` }, cx); }   // (it fails closed)
       if (!v.ok) {
         const answer = vetoAnswer(v);
         if (v.kind === 'ambiguous') {
           const s = await this.sift(question, [v.clarification!], choices, given, !!opts.allowPartial, true);
           if (s.take && taken.length < 4) { take(s.take); continue; }
-          if (!s.dead && s.list.length) { const asked = await this.verified(question, s.list, choices, true); return this.record(question, { ...base, ...answer, clarifications: asked, summary: clarificationText(asked) }, before, cx); }
-          return this.record(question, { ...base, ...vetoAnswer({ ok: false, kind: 'unknown_value', words: v.words, message: v.message }) }, before, cx);
+          if (!s.dead && s.list.length) { const asked = await this.verified(question, s.list, choices, true); return this.record(question, { ...base, ...answer, clarifications: asked, summary: clarificationText(asked) }, cx); }
+          return this.record(question, { ...base, ...vetoAnswer({ ok: false, kind: 'unknown_value', words: v.words, message: v.message }) }, cx);
         }
-        return this.record(question, { ...base, ...answer }, before, cx);
+        return this.record(question, { ...base, ...answer }, cx);
       }
       const notes = [...(v.notes ?? [])]; let said = '';
       if (taken.length) {
@@ -325,16 +404,16 @@ export class OntologyEngine {
         notes.push(said);
       }
       interpretation.push(...notes.filter((n) => !interpretation.includes(n)));
-      return this.finish(question, sq, { ...r, interpretation }, before, cx, said);
+      return this.finish(question, sq, { ...r, interpretation }, cx, said);
     }
   }
 
   /** run a SemanticQuery directly (the data_sql surface) */
-  async run(sq: SemanticQuery): Promise<Answer> {
-    const before = this.guarded.log.length;
-    const issues = validateSemanticQuery(this.ontology, sq); if (issues.length) return this.record(null, { ...empty(), status: 'refused', reason: 'invalid_query', summary: `Invalid semantic query: ${issues.join('; ')}` }, before, { kind: 'query' });
+  async run(sq: SemanticQuery): Promise<Answer> { return this.guarded.scoped([], () => this.runScoped(sq)); }
+  private async runScoped(sq: SemanticQuery): Promise<Answer> {
+    const issues = validateSemanticQuery(this.ontology, sq); if (issues.length) return this.record(null, { ...empty(), status: 'refused', reason: 'invalid_query', summary: `Invalid semantic query: ${issues.join('; ')}` }, { kind: 'query' });
     if (sq.time) sq = { ...sq, time: { ...sq.time, kind: sq.time.kind ?? 'explicit', label: sq.time.label ?? 'explicit range', ...(sq.time.zone || isUtc(this.zone) ? {} : { zone: this.zone }) } };
-    try { await this.init(); } catch (e) { return this.record(null, { ...empty(), status: 'refused', reason: 'source_error', summary: `Could not read the data source: ${(e as Error).message}` }, before, { kind: 'query' }); }
+    try { await this.init(); } catch (e) { return this.record(null, { ...empty(), status: 'refused', reason: 'source_error', summary: `Could not read the data source: ${(e as Error).message}` }, { kind: 'query' }); }
     const defs: DefinitionUsed[] = [{ id: sq.metric, kind: 'metric', definition: metricText(this.ontology, sq.metric) }];
     if (sq.exists) defs.push({ id: sq.exists.metric, kind: 'metric', definition: metricText(this.ontology, sq.exists.metric) });
     // only what a filter really names: `any` names what its members name; `linked` / `unlinked` name a join (listed with the joins of the plan)
@@ -343,7 +422,7 @@ export class OntologyEngine {
     if (sq.time) defs.push({ id: 'time', kind: 'time', definition: `${sq.time.label}: ${sq.time.from} to ${sq.time.to} inclusive` });
     const dated = [...dimensions(sq.filters), ...dimensions(sq.exists?.filters)].some((id) => this.ontology.dimensions[id]!.type === 'date');
     const r: Resolution = { status: 'resolved', clarifications: [], missing: [], interpretation: dated ? [`conditions on a date column compare calendar days in time zone ${sq.time?.zone ?? this.zone}`] : [], definitions: defs, ignored: [], query: sq };
-    return this.finish(null, sq, r, before, { kind: 'query' });
+    return this.finish(null, sq, r, { kind: 'query' });
   }
 
   /**
@@ -371,34 +450,79 @@ export class OntologyEngine {
     return notes;
   }
 
-  private async finish(question: string | null, sq: SemanticQuery, r: Resolution, before: number, cx: { choices?: Record<string, string>; allowPartial?: boolean; kind?: 'ask' | 'query' } = {}, said = ''): Promise<Answer> {
+  /**
+   * 0.2.8: "newest ...", "top 5 ..." (`ordering.ts`). Only when everything but the ordering words is read as a count of rows with every word used; else
+   * nothing is returned and the question takes the usual way (where the ordering word refuses it).
+   */
+  private async ordering(question: string, choices: Record<string, string>, cx: Context): Promise<Answer | undefined> {
+    const ont = this.ontology; const o = parseOrdering(question, ont); if (!o || checkRefusal(question, ont)) return undefined;
+    const rest = Object.fromEntries(Object.entries(choices).filter(([k]) => k !== o.mention));
+    const chosen = Object.keys(rest).length ? rest : undefined;
+    const r = await this.read(o.rest, chosen);
+    if (r.status !== 'resolved' || !r.query || r.ignored.length || r.problems?.length || r.query.groupBy?.length || r.query.exists) return undefined;
+    const m = ont.metrics[r.query.metric]!; if (m.agg !== 'count' || !(await this.vet(o.rest, r.query, chosen)).ok) return undefined;
+    const numbers = numberColumns(ont, m.base); if (numbers.length) await this.linker.classify(this.guarded, numbers);
+    const { columns, why } = orderColumns(ont, this.linker, m.base, o); if (!columns.length) return undefined;
+    const dim = columns.length === 1 ? columns[0]! : columns.find((c) => c === choices[o.mention]);
+    if (!dim) {
+      // the reworded question keeps the number of "3 latest recipes" (its `mention` is the word alone): without it the offered wording was refused
+      const lead = o.top || o.n === undefined ? o.mention : `${o.n} ${o.word}`;
+      const interpretations = columns.map((c) => ({ id: c, label: dimLabel(ont, c), ask: `${lead} ${o.rest} by ${dimLabel(ont, c)}` }));
+      const clarifications: Clarification[] = [{ kind: 'dimension', mention: o.mention, question: `"${o.mention}" by which column?`, interpretations }];
+      return this.record(question, { ...empty(), question, status: 'ambiguous', reason: 'ambiguous_dimension', clarifications, summary: clarificationText(clarifications) }, cx);
+    }
+    const identity = identityColumns(ont, m.base);
+    const sq: SemanticQuery = { ...r.query, groupBy: [...identity, dim] };
+    const way = o.direction === 'asc' ? (ont.dimensions[dim]!.type === 'date' ? 'earliest first' : 'smallest first') : ont.dimensions[dim]!.type === 'date' ? 'latest first' : 'largest first';
+    const how = `"${o.mention}" -> ordered by ${dimLabel(ont, dim)} (${choices[o.mention] === dim ? 'your choice' : why ?? 'named in the question'}), ${way}`;
+    const definitions = [...r.definitions, ...[...identity, dim].map((id): DefinitionUsed => ({ id, kind: 'dimension', definition: `${ont.dimensions[id]!.entity}.${ont.dimensions[id]!.column}` }))];
+    return this.finish(question, sq, { ...r, definitions, interpretation: [...r.interpretation, how] }, cx, '', { ...o, dim });
+  }
+
+  private async finish(question: string | null, sq: SemanticQuery, r: Resolution, cx: Context = {}, said = '', order?: OrderAsk & { dim: string }): Promise<Answer> {
     const ont = this.ontology; const m = ont.metrics[sq.metric]!;
     const base: Answer = { ...empty(), status: 'ok', ...(question ? { question } : {}), interpretation: r.interpretation, definitionsUsed: [...r.definitions], semanticQuery: sq, summary: '' };
     try {
-      const plan = await compile(ont, sq, this.guarded, this.linker, [], this.zone); base.explain = plan.explain;
+      const plan = await compile(ont, sq, this.guarded, this.linker, [], this.zone, order?.dim); base.explain = plan.explain;
+      // 0.2.8: the query an answer shows is one `run` takes: it groups by the naming columns; the column ordered by is said in `interpretation`
+      if (order) base.semanticQuery = { ...sq, groupBy: sq.groupBy!.filter((g) => g !== order.dim) };
       const unrevJoins: string[] = [];
       for (const s of allSteps(plan)) if (s.kind === 'join' && !base.definitionsUsed.some((d) => d.kind === 'join' && d.id === s.join)) {
         const j = ont.joins![s.join]!; const keys = j.on.map((x) => `${x.left}=${x.right}`).join(',');
         base.definitionsUsed.push({ id: s.join, kind: 'join', definition: `${j.from} -> ${j.to} on ${keys}${j.asof ? ` as-of ${j.asof.right}` : ''}${j.unreviewed ? ' (PROPOSED by the draft, UNREVIEWED)' : ''}` });
         if (j.unreviewed) unrevJoins.push(`${j.from} -> ${j.to} on ${keys}`);
       }
-      const bad = validatePlan(ont, plan); if (bad.length) return this.record(question, { ...base, status: 'refused', reason: 'plan_rejected', summary: `Plan rejected: ${bad.join('; ')}` }, before, cx);
+      const bad = validatePlan(ont, plan); if (bad.length) return this.record(question, { ...base, status: 'refused', reason: 'plan_rejected', summary: `Plan rejected: ${bad.join('; ')}` }, cx);
       const res = await execute(ont, plan, this.guarded, this.linker); base.warnings = [...res.warnings, ...this.linker.problems];
-      this.guarded.purpose = 'values'; try { base.warnings.push(...(await this.unreadableDates(sq))); } finally { this.guarded.purpose = 'answer'; }
+      base.warnings.push(...(await this.guarded.sampling(() => this.unreadableDates(sq))));
       // a count of 0 for a thing NAMED by its code, that is there but outside the definition's own conditions, would read as "there is none"
       if (r.codes?.length && m.where?.length && !sq.groupBy?.length && m.agg === 'count' && !res.groups[0]?.value) {
         const open: Ontology = { ...ont, metrics: { ...ont.metrics, [sq.metric]: { ...m, where: [] } } };
         const found = await execute(open, await compile(open, sq, this.guarded, this.linker, [], this.zone), this.guarded, this.linker);
         if (found.groups[0]?.value) {
           const why = `${found.groups[0].value} row(s) match, but all are left out by the conditions of "${m.label ?? sq.metric}" (${metricText(ont, sq.metric)}); ask with a definition that includes them`;
-          return this.record(question, { ...base, status: 'unanswerable', reason: 'outside_definition', missing: [why], summary: `Cannot answer: ${why}.` }, before, cx);
+          return this.record(question, { ...base, status: 'unanswerable', reason: 'outside_definition', missing: [why], summary: `Cannot answer: ${why}.` }, cx);
         }
       }
       if (unrevJoins.length) { base.unreviewedJoins = unrevJoins; base.warnings.unshift(`UNREVIEWED JOIN: this answer uses ${unrevJoins.length === 1 ? 'a join' : 'joins'} the draft proposed from a shared column and nobody has confirmed (${unrevJoins.join('; ')}). If the key repeats in the joined table the figure can count rows more than once. Check it in the draft and delete the "unreviewed": true line from the join once it is right.`); }
       const gdims = sq.groupBy ?? []; const unit = m.unit;
-      let groups = res.groups; const ord = sq.orderBy ?? (gdims.length ? 'value_desc' : undefined);
+      let left = ''; let groups = res.groups; const ord = sq.orderBy ?? (gdims.length ? 'value_desc' : undefined);
       if (ord === 'value_desc') groups = [...groups].sort((a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity)); else if (ord === 'value_asc') groups = [...groups].sort((a, b) => (a.value ?? Infinity) - (b.value ?? Infinity)); else if (ord === 'group') groups = [...groups].sort((a, b) => JSON.stringify(a.key).localeCompare(JSON.stringify(b.key)));
       if (sq.limit) groups = groups.slice(0, sq.limit);
+      if (order) {
+        const d = ont.dimensions[order.dim]!; const at = gdims.indexOf(order.dim); const label = dimLabel(ont, order.dim);
+        const rank = (v: unknown): number => (v === null || v === undefined || v === '' ? NaN : d.type === 'date' && d.format !== 'epoch_ms' ? toMs(v) : Number(v));
+        const ranked = groups.map((g) => ({ g, k: rank(g.key[at]) })).filter((x) => Number.isFinite(x.k)).sort((a, b) => (order.direction === 'asc' ? a.k - b.k : b.k - a.k) || JSON.stringify(a.g.key).localeCompare(JSON.stringify(b.g.key)));
+        const unranked = groups.reduce((n, g) => n + (Number.isFinite(rank(g.key[at])) ? 0 : g.n), 0);
+        base.ordering = { by: order.dim, rowsWithoutValue: unranked, rowsTotal: groups.reduce((n, g) => n + g.n, 0) };
+        if (unranked) base.warnings.push(`${unranked} row(s) have no ${d.type === 'date' ? 'readable ' : ''}${label} and are not ordered.`);
+        if (!ranked.length) { const why = `no row counted here has a value in "${label}" to order by`; return this.record(question, { ...base, status: 'unanswerable', reason: 'no_value_to_order', missing: [why], summary: `Cannot answer: ${why}. No figure is given.`, words: { unknown: [], unsupported: order.mention.split(' ').slice(0, 1), ambiguous: [] } }, cx); }
+        const n = order.n ?? 1; const last = ranked[Math.min(n, ranked.length) - 1]!.k;
+        const kept = ranked.filter((x, i) => i < n || x.k === last); const most = Math.max(n, 25);
+        if (kept.length > n) base.warnings.push(`${kept.length} rows are listed, not ${n}: rows with the same ${label} share the last place.${kept.length > most ? ` Only the first ${most} are shown.` : ''}`);
+        groups = kept.slice(0, most).map((x) => x.g);
+        if (unranked) left = ` ${unranked} row(s) have no ${label} and are not ordered.`;
+      }
       base.columns = [...gdims.map((d) => ({ name: d, ...(ont.dimensions[d]!.unit ? { unit: ont.dimensions[d]!.unit! } : {}) })), { name: sq.metric, ...(unit ? { unit } : {}) }];
       for (const c of base.columns) if (c.unit) base.units[c.name] = c.unit;
       base.rows = groups.map((g): Row => { const o: Row = {}; gdims.forEach((d, i) => { o[d] = g.key[i]; }); o[sq.metric] = g.value; return o; });
@@ -411,13 +535,13 @@ export class OntologyEngine {
       const having = sq.exists ? [`at least one ${ont.metrics[sq.exists.metric]!.base} matches: ${[...(sq.exists.filters ?? []).map(sayFilter), metricText(ont, sq.exists.metric)].join(', ')}`] : [];
       const label = m.label ?? sq.metric.replace(/_/g, ' '); const flt = [...(sq.filters ?? []).map(sayFilter), ...having].join(', ');
       const scope = `${flt ? ` where ${flt}` : ''}${sq.time ? ` during ${sq.time.from}..${sq.time.to} (${sq.time.kind})` : ''}`;
-      base.summary = gdims.length ? `${label}${scope}, by ${gdims.join(', ')}: ${base.rows.length} group(s)${base.rows[0] ? `; highest ${gdims.map((d) => String(base.rows[0]![d])).join(' / ')} = ${formatValue(groups[0]!.value, unit)}` : ''}.` : `${label}${scope} = ${formatValue(groups[0]?.value ?? null, unit)} (from ${res.rowsJoined} row(s)).`;
+      base.summary = order ? `${label}${scope}, ${order.mention} by ${dimLabel(ont, order.dim)}: ${base.rows.slice(0, 5).map((row) => gdims.map((d) => String(row[d] ?? '')).join(' / ')).join('; ')}${base.rows.length > 5 ? ` (and ${base.rows.length - 5} more)` : ''}.${left}` : gdims.length ? `${label}${scope}, by ${gdims.join(', ')}: ${base.rows.length} group(s)${base.rows[0] ? `; highest ${gdims.map((d) => String(base.rows[0]![d])).join(' / ')} = ${formatValue(groups[0]!.value, unit)}` : ''}.` : `${label}${scope} = ${formatValue(groups[0]?.value ?? null, unit)} (from ${res.rowsJoined} row(s)).`;
       if (said) base.summary += ` ${said}`;
       if (r.ignored.length) { base.partial = true; base.ignored = [...r.ignored]; base.warnings = [`PARTIAL: these words of the question were not used by any definition: ${r.ignored.join(', ')}. The figure answers the question without them; rephrase, or check the interpretation.`, ...base.warnings]; }
-      return this.record(question, base, before, { ...cx, sources: sourcesOfPlan(ont, plan, sq, this.fallbackTrust) });
+      return this.record(question, base, { ...cx, sources: sourcesOfPlan(ont, plan, sq, this.fallbackTrust) });
     } catch (e) {
-      if (e instanceof PlanRefusal) return this.record(question, { ...base, status: e.status, reason: e.reason, missing: e.missing, summary: e.status === 'unanswerable' ? `Cannot answer: missing ${e.missing.join(', ')}. ${e.message}` : `Refused: ${e.message}` }, before, cx);
-      return this.record(question, { ...base, status: 'refused', reason: 'source_error', summary: `The data source failed: ${(e as Error).message}` }, before, cx);
+      if (e instanceof PlanRefusal) return this.record(question, { ...base, status: e.status, reason: e.reason, missing: e.missing, summary: e.status === 'unanswerable' ? `Cannot answer: missing ${e.missing.join(', ')}. ${e.message}` : `Refused: ${e.message}` }, cx);
+      return this.record(question, { ...base, status: 'refused', reason: 'source_error', summary: `The data source failed: ${(e as Error).message}` }, cx);
     }
   }
 

@@ -5,14 +5,14 @@ import {
   proposalsFile,
   propose,
   readProposals
-} from "./chunk-YIO4XYXU.js";
+} from "./chunk-GWHHWSB3.js";
 import {
   SetupError,
   defaultWho,
   mutateOntology,
   needWritable,
   resolveSource
-} from "./chunk-QVZDE4ZD.js";
+} from "./chunk-OKMJVVAA.js";
 import {
   FILLER,
   OPERATOR_WORDS,
@@ -29,7 +29,7 @@ import {
   revisionsDir,
   stem,
   validateOntology
-} from "./chunk-FQTCR3RE.js";
+} from "./chunk-EBQKDMAM.js";
 
 // src/eval.ts
 import fs from "node:fs";
@@ -191,9 +191,10 @@ async function learn(source, o = {}) {
   if (!auditFile || !fs2.existsSync(auditFile)) throw new SetupError("no-audit", `No questions have been recorded for "${src.name}" yet${auditFile ? ` (${auditFile} does not exist)` : " (audit is switched off for this source)"}. Questions are recorded as they are asked (turn it off with ONTOLOGY_NO_AUDIT=1); ask some, then run learn again.`);
   const ont = loadOntology(src.ontologyFile);
   const lines = readJsonl(auditFile).filter((e) => typeof e.question === "string" && e.kind !== "query" && (!e.source || e.source === src.name));
-  const unused = (e) => !!e.ignored?.length && (e.status === "ok" || e.status === "unanswerable" && e.reason !== "no_metric");
-  const failures = lines.filter((e) => e.status === "unanswerable" && e.reason === "no_metric" || unused(e));
-  const stats = { lines: lines.length, failures: { noMetric: lines.filter((e) => e.status === "unanswerable" && e.reason === "no_metric").length, partial: lines.filter(unused).length, ambiguous: lines.filter((e) => e.status === "ambiguous").length, otherUnanswerable: lines.filter((e) => e.status === "unanswerable" && e.reason !== "no_metric" && !unused(e)).length }, considered: failures.length };
+  const unmatchedLine = (e) => e.status === "unanswerable" && (e.reason === "no_metric" || e.reason === "not_a_count");
+  const unused = (e) => !!e.ignored?.length && (e.status === "ok" || e.status === "unanswerable" && !unmatchedLine(e));
+  const failures = lines.filter((e) => unmatchedLine(e) || unused(e));
+  const stats = { lines: lines.length, failures: { noMetric: lines.filter(unmatchedLine).length, partial: lines.filter(unused).length, ambiguous: lines.filter((e) => e.status === "ambiguous").length, otherUnanswerable: lines.filter((e) => e.status === "unanswerable" && !unmatchedLine(e) && !unused(e)).length }, considered: failures.length };
   const understood = new Set(lines.filter((e) => e.status === "ok" && !e.ignored?.length).flatMap((e) => (e.question ?? "").toLowerCase().match(/[a-z]+/g) ?? []));
   const vocab = vocabulary(ont);
   const vocabTokens = new Set(vocab.map((v) => v.token));
@@ -260,7 +261,7 @@ async function learn(source, o = {}) {
   }
   for (const [w, n] of [...count.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) if (n >= minCount && !covered.has(w) && !understood.has(w)) gaps.push({ word: w, count: n, examples: examples.get(w) ?? [] });
   const other = /* @__PURE__ */ new Map();
-  for (const e of lines.filter((x) => x.status === "unanswerable" && x.reason !== "no_metric" && !unused(x))) {
+  for (const e of lines.filter((x) => x.status === "unanswerable" && !unmatchedLine(x) && !unused(x))) {
     const k = `${e.reason}|${(e.missing ?? []).join(",")}`;
     const g = other.get(k) ?? { n: 0, ex: [], reason: e.reason ?? "unanswerable", missing: e.missing ?? [] };
     g.n++;
@@ -398,4 +399,4 @@ export {
   replay,
   formatReplay
 };
-//# sourceMappingURL=chunk-QGC7ZZOY.js.map
+//# sourceMappingURL=chunk-7ZAIJJHW.js.map

@@ -11,14 +11,14 @@ import {
   replay,
   runEval,
   uncertify
-} from "./chunk-QGC7ZZOY.js";
+} from "./chunk-7ZAIJJHW.js";
 import {
   acceptAll,
   formatProposals,
   formatReview,
   listProposals,
   reviewProposal
-} from "./chunk-YIO4XYXU.js";
+} from "./chunk-GWHHWSB3.js";
 import {
   SetupError,
   approveDraft,
@@ -32,17 +32,17 @@ import {
   isReadOnly,
   listSources,
   removeSource
-} from "./chunk-QVZDE4ZD.js";
+} from "./chunk-OKMJVVAA.js";
 import {
   VERSION
-} from "./chunk-OMQO4LTM.js";
+} from "./chunk-HCA7JAO4.js";
 import {
   StdbHttpSource,
   formatValue,
   loadConfig,
   openEngine,
   unreviewedWarning
-} from "./chunk-FQTCR3RE.js";
+} from "./chunk-EBQKDMAM.js";
 
 // src/cli.ts
 import fs from "node:fs";
@@ -127,6 +127,7 @@ function show(a) {
   }
   if (a.clarifications?.length) for (const c of a.clarifications) L.push("", `? ${c.question}`, ...c.interpretations.map((i) => `   [${i.id}] ${i.label}${i.definition ? "  = " + i.definition : ""}`), "   re-ask with one of:", ...c.interpretations.map((i) => `     ${chooseCommand(a.question ?? "", c.mention, i.id)}`));
   if (a.missing?.length) L.push("", "missing: " + a.missing.join(", "));
+  if (a.try?.length) L.push("", "other questions that are answered (NOT the one you asked):", ...a.try.map((t) => `   ${t.question}${t.leftOut.length ? `   (leaves out: ${t.leftOut.join(", ")})` : ""}`));
   if (a.interpretedTime) L.push("", `time: ${a.interpretedTime.label ?? a.interpretedTime.kind} -> ${a.interpretedTime.from}..${a.interpretedTime.to}`);
   if (a.interpretation.length) L.push("", "interpretation:", ...a.interpretation.map((x) => "  - " + x));
   if (a.explain.length) L.push("", "how it was computed:", ...a.explain.map((x) => "  " + x));
@@ -262,8 +263,8 @@ try {
     const id = flag("--source") ?? cfg.default ?? Object.keys(cfg.sources)[0];
     const entry = id ? cfg.sources[id] : void 0;
     if (!id || !entry) throw new Error("no data source configured for introspect");
-    const { introspect, schemaFromSource } = await import("./introspect-25SBX6MR.js");
-    const { openSource } = await import("./config-AYBXZ2ZF.js");
+    const { introspect, schemaFromSource } = await import("./introspect-VJGVQBE3.js");
+    const { openSource } = await import("./config-DRFWI5LW.js");
     const { ontology, report } = introspect(await schemaFromSource((await openSource(entry.source)).source), { name: flag("--name") ?? flag("--source") ?? "draft" });
     const out = flag("--out");
     if (out) fs.writeFileSync(out, JSON.stringify(ontology, null, 2) + "\n");

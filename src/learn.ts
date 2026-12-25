@@ -69,9 +69,11 @@ export async function learn(source: string | undefined, o: LearnOptions = {}): P
   const ont = loadOntology(src.ontologyFile);
   const lines = readJsonl<AuditEntry>(auditFile).filter((e) => typeof e.question === 'string' && e.kind !== 'query' && (!e.source || e.source === src.name));
   // 0.2.1: a question with a word nothing used is `unanswerable` (with `ignored`); 0.2.0 logged it as a partial `ok`. Both count.
-  const unused = (e: AuditEntry): boolean => !!e.ignored?.length && (e.status === 'ok' || (e.status === 'unanswerable' && e.reason !== 'no_metric'));
-  const failures = lines.filter((e) => (e.status === 'unanswerable' && e.reason === 'no_metric') || unused(e));
-  const stats = { lines: lines.length, failures: { noMetric: lines.filter((e) => e.status === 'unanswerable' && e.reason === 'no_metric').length, partial: lines.filter(unused).length, ambiguous: lines.filter((e) => e.status === 'ambiguous').length, otherUnanswerable: lines.filter((e) => e.status === 'unanswerable' && e.reason !== 'no_metric' && !unused(e)).length }, considered: failures.length };
+  // 0.2.8: `not_a_count` is a question nothing in the definitions matched, as `no_metric` is (its `ignored` words are the ones that matched nothing)
+  const unmatchedLine = (e: AuditEntry): boolean => e.status === 'unanswerable' && (e.reason === 'no_metric' || e.reason === 'not_a_count');
+  const unused = (e: AuditEntry): boolean => !!e.ignored?.length && (e.status === 'ok' || (e.status === 'unanswerable' && !unmatchedLine(e)));
+  const failures = lines.filter((e) => unmatchedLine(e) || unused(e));
+  const stats = { lines: lines.length, failures: { noMetric: lines.filter(unmatchedLine).length, partial: lines.filter(unused).length, ambiguous: lines.filter((e) => e.status === 'ambiguous').length, otherUnanswerable: lines.filter((e) => e.status === 'unanswerable' && !unmatchedLine(e) && !unused(e)).length }, considered: failures.length };
 
   // words that appear in understood questions are not unknown
   const understood = new Set(lines.filter((e) => e.status === 'ok' && !e.ignored?.length).flatMap((e) => (e.question ?? '').toLowerCase().match(/[a-z]+/g) ?? []));
@@ -120,7 +122,7 @@ export async function learn(source: string | undefined, o: LearnOptions = {}): P
   // gaps: the rest
   for (const [w, n] of [...count.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) if (n >= minCount && !covered.has(w) && !understood.has(w)) gaps.push({ word: w, count: n, examples: examples.get(w) ?? [] });
   const other = new Map<string, { n: number; ex: string[]; reason: string; missing: string[] }>();
-  for (const e of lines.filter((x) => x.status === 'unanswerable' && x.reason !== 'no_metric' && !unused(x))) { const k = `${e.reason}|${(e.missing ?? []).join(',')}`; const g = other.get(k) ?? { n: 0, ex: [], reason: e.reason ?? 'unanswerable', missing: e.missing ?? [] }; g.n++; if (g.ex.length < 5 && !g.ex.includes(e.question!)) g.ex.push(e.question!); other.set(k, g); }
+  for (const e of lines.filter((x) => x.status === 'unanswerable' && !unmatchedLine(x) && !unused(x))) { const k = `${e.reason}|${(e.missing ?? []).join(',')}`; const g = other.get(k) ?? { n: 0, ex: [], reason: e.reason ?? 'unanswerable', missing: e.missing ?? [] }; g.n++; if (g.ex.length < 5 && !g.ex.includes(e.question!)) g.ex.push(e.question!); other.set(k, g); }
   for (const g of [...other.values()].sort((a, b) => b.n - a.n)) if (g.n >= minCount) gaps.push({ reason: g.reason, missing: g.missing, count: g.n, examples: g.ex, note: 'the data cannot answer this (a table, a column or a time column is missing)' });
   const amb = new Map<string, { n: number; chosen: Record<string, number> }>();
   for (const e of lines.filter((x) => x.status === 'ambiguous')) { const k = (e.ambiguousBetween ?? []).join(' | ') || e.question!; const g = amb.get(k) ?? { n: 0, chosen: {} }; g.n++; amb.set(k, g); }

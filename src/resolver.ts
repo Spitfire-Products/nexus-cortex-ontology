@@ -29,6 +29,7 @@ export interface Resolution {
   /** 0.2.1: the nearest definitions to the unused words, ready to show */ suggestions?: string[];
   /** 0.2.5: words to look for in the columns that list no values (`linker.probe`) before they can be skipped as grammar */ probe?: string[];
   /** 0.2.2: dimensions whose column has to be read (`linker.classify`) before "with" / "no" can be understood; resolve again after that */ need?: string[];
+  /** 0.2.8: the governance term that refused the question */ term?: string;
 }
 export interface ResolveOptions { now: Date; /** 0.2.3: the time zone whose days the question's time words mean */ zone?: string; /** mention text -> chosen interpretation id (answers an earlier clarification) */ choices?: Record<string, string>;
   /** 0.2.0: the level of a definition that carries no `trust` mark (reviewed, or draft in an unapproved source). Only used to break ties between candidates of unequal trust. */ defaultTrust?: Trust; }
@@ -40,10 +41,10 @@ const WRITE_PATTERNS: RegExp[] = [
   /\b(grant|revoke)\s+\w+/i, /;\s*(drop|delete|insert|update|alter|truncate|create)\b/i,
   /^\s*(please\s+|can you\s+|could you\s+)?(delete|remove|erase|wipe|purge|truncate|drop|insert|update|modify|overwrite|alter|create|rename|set)\b/i,
 ];
-export function checkRefusal(q: string, ont: Ontology): { reason: string; detail: string } | undefined {
+export function checkRefusal(q: string, ont: Ontology): { reason: string; detail: string; term?: string } | undefined {
   for (const p of WRITE_PATTERNS) if (p.test(q)) return { reason: 'write_or_ddl', detail: 'This package is read-only: it answers questions, it never inserts, updates, deletes or changes schema.' };
   const toks = contentTokens(q).join(' ');
-  for (const term of ont.governance?.excludeTerms ?? []) { const t = contentTokens(term).join(' '); if (t && new RegExp(`(^| )${t}( |$)`).test(toks)) return { reason: 'excluded_term', detail: `"${term}" refers to data that governance excludes from this ontology.` }; }
+  for (const term of ont.governance?.excludeTerms ?? []) { const t = contentTokens(term).join(' '); if (t && new RegExp(`(^| )${t}( |$)`).test(toks)) return { reason: 'excluded_term', term, detail: `"${term}" refers to data that governance excludes from this ontology.` }; }
   return undefined;
 }
 
@@ -96,6 +97,15 @@ export function whereOf(ont: Ontology, base: string, q: string, choices: Record<
 }
 
 // ───────────── the resolver ─────────────
+/** 0.2.8: words that say a row changed and name no one date column */
+const CHANGE_WORDS = new Set(['changed', 'updated', 'modified']);
+/** 0.2.8: the question with the column's own word in place of the change word, else before the period: "recipes tested last week" */
+function dateRewording(question: string, period: string, column: string): string | undefined {
+  const word = dateColumnWords(column)[0]; if (!word) return undefined;
+  const changed = new RegExp(`(?<![\\p{L}\\p{N}])(?:${[...CHANGE_WORDS].join('|')})(?![\\p{L}\\p{N}])`, 'iu');
+  if (changed.test(question)) return question.replace(changed, word);
+  const at = question.toLowerCase().indexOf(period); return at < 0 ? undefined : `${question.slice(0, at)}${word} ${question.slice(at)}`;
+}
 /** the words that end the head phrase of a question: an entity named after one of them is not what is counted */
 const SUBJECT_END = new Set(['with', 'without', 'in', 'on', 'at', 'of', 'from', 'by', 'per', 'for', 'that', 'which', 'where', 'who', 'whose', 'handled', 'have', 'has', 'had', 'having', 'are', 'is', 'was', 'were', 'not', 'no', 'excluding', 'except', 'missing', 'and', 'or', 'since', 'before', 'after', 'during', 'within', 'under', 'over', 'than', 'to']);
 /** the words that say "one group per ..." */
@@ -134,7 +144,7 @@ export function nounCount(text: string, start: number, end: number, entity: stri
 
 export function resolve(question: string, ont: Ontology, linker: Linker, opts: ResolveOptions): Resolution {
   const out: Resolution = { status: 'resolved', clarifications: [], missing: [], interpretation: [], definitions: [], ignored: [] };
-  const ref = checkRefusal(question, ont); if (ref) return { ...out, status: 'refused', reason: ref.reason, interpretation: [ref.detail] };
+  const ref = checkRefusal(question, ont); if (ref) return { ...out, status: 'refused', reason: ref.reason, interpretation: [ref.detail], ...(ref.term ? { term: ref.term } : {}) };
   const s = preprocess(question); const mask = new Array<boolean>(s.length).fill(false);
   const consume = (a: number, b: number): void => { for (let i = Math.max(0, a); i < Math.min(s.length, b); i++) mask[i] = true; };
   // by UTF-16 unit, so that offsets stay the same for every script
@@ -698,9 +708,14 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
       const said = allToks.filter((t) => !STOP.has(t.t) && (/ed$/.test(t.t) || !entityWords.has(stem(t.t))));
       const spoken = several.map((d) => ({ d, toks: said.filter((t) => dateColumnWords(dimOf(d).column).some((w) => verbRoot(w) === verbRoot(t.t))) })).filter((x) => x.toks.length);
       const chosenDate = choices['time'] ?? choices[timeText];
-      if (chosenDate && several.includes(chosenDate)) timeDim = chosenDate;
+      if (chosenDate && several.includes(chosenDate)) {
+        timeDim = chosenDate;
+        // (0.2.8) "changed last week": a change word names no one date, so the person's choice of the date is what it means. Without a choice it stays unused
+        for (const [k, t] of allToks.entries()) if (CHANGE_WORDS.has(t.t) && free(t.start, t.end) && !isStored(t.t) && !namedBy(t.t).length && !NEGATORS.has(allToks[k - 1]?.t ?? '')) { consume(t.start, t.end); out.interpretation.push(`"${t.t}" -> read as the ${dimLabel(ont, chosenDate)} (your choice)`); }
+      }
       else if (spoken.length === 1) { timeDim = spoken[0]!.d; for (const t of spoken[0]!.toks) consume(t.start, t.end); out.interpretation.push(`"${spoken[0]!.toks[0]!.t}" -> the period is applied to ${timeDim}`); }
-      else return { ...out, status: 'ambiguous', reason: 'ambiguous_time', clarifications: [{ kind: 'dimension', mention: 'time', question: `Which date does "${timeText}" mean?`, interpretations: several.map((d) => ({ id: d, label: d })) }] };
+      // (0.2.8) each reading is named as the definitions call the column, with the question that asks for it (the engine offers it only when it makes this plan)
+      else return { ...out, status: 'ambiguous', reason: 'ambiguous_time', clarifications: [{ kind: 'dimension', mention: 'time', question: `Which date does "${timeText}" mean?`, interpretations: several.map((d) => { const ask = dateRewording(question, timeText, dimOf(d).column); return { id: d, label: `${dimLabel(ont, d)}${ask ? `; ask: ${ask}` : ''}` }; }) }] };
     }
     if (!timeDim) return { ...out, status: 'unanswerable', reason: 'no_time_dimension', missing: [`a time dimension for metric ${metricId} (its source has no date column)`], interpretation: out.interpretation };
     time = { ...time, dimension: timeDim };

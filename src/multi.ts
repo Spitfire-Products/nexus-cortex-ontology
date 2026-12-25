@@ -17,6 +17,7 @@ export class MultiSource implements DataSource {
   }
   async tables(): Promise<string[]> { await this.load(); return [...this.owner.keys()]; }
   private async of(table: string): Promise<DataSource> { await this.load(); const p = this.owner.get(table); if (!p) throw new Error(`no such table: ${table}`); return p; }
+  async count(table: string): Promise<number | undefined> { return (await this.of(table)).count?.(table); }
   async columns(table: string): Promise<string[]> { return (await this.of(table)).columns(table); }
   async fetch(table: string, opts?: FetchOptions): Promise<Row[]> { return (await this.of(table)).fetch(table, opts); }
   async distinct(table: string, column: string, limit: number): Promise<unknown[]> { return distinctOf(await this.of(table), table, column, limit); }
