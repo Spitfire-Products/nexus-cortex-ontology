@@ -848,7 +848,7 @@ var reachableDimensions = (ont, metricId, o = {}) => {
 // src/time.ts
 var MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
 var NUM_WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
-var MONTH_RE = `(${MONTHS.map((m) => m.slice(0, 3)).join("|")})[a-z]*`;
+var MONTH_RE = `(${[...MONTHS, "sept", ...MONTHS.map((m) => m.slice(0, 3))].join("|")})(?![\\p{L}\\p{M}\\p{N}])(?<!\\bmay(?=\\s+(?:be|have|need)\\b))(?:\\.(?![\\p{L}\\p{N}]))?`;
 function quarterStart(now, kind, fyStart, offset) {
   const base = kind === "fiscal" ? fyStart - 1 : 0;
   const m0 = now.getUTCMonth();
@@ -966,8 +966,8 @@ function parseTime(q, cfg, now) {
     return { matched: m[0], range: { from: y, to: y, kind: "day", label: y } };
   }
   if (m = /\btoday\b/.exec(q)) return { matched: m[0], range: { from: today, to: today, kind: "day", label: today } };
-  if (m = new RegExp(`\\b(?:in|during|for|of)\\s+${MONTH_RE}(?:\\s+(\\d{4}))?\\b`).exec(q)) {
-    const mi = MONTHS.findIndex((x) => x.startsWith(m[1]));
+  if (m = new RegExp(`\\b(?:in|during|for|of)\\s+${MONTH_RE}(?:\\s+(\\d{4})(?![\\p{L}\\p{N}]))?`, "u").exec(q)) {
+    const mi = MONTHS.findIndex((x) => x.startsWith(m[1].slice(0, 3)));
     let y = m[2] ? Number(m[2]) : now.getUTCFullYear();
     if (!m[2] && new Date(Date.UTC(y, mi, 1)) > now) y -= 1;
     return { matched: m[0], range: { from: ymd(y, mi, 1), to: ymd(y, mi + 1, 0), kind: "calendar_month", label: `month ${monthName(y, mi)}` } };
@@ -1319,6 +1319,224 @@ function readGrammar(c) {
   return out;
 }
 
+// src/symbols.ts
+var SYMBOL = /[^\p{L}\p{M}\p{N}\s]/gu;
+var HAS_SYMBOL = /[^\p{L}\p{M}\p{N}\s]/u;
+var HAS_WORD = /[\p{L}\p{N}]/u;
+var QUOTE = `["'\u201C\u2018\xAB\u201E\`]?`;
+var symbolSentence = (symbol) => `the symbol "${symbol}" is not read: say it in words, for example "not open"`;
+var GROUPING = "brackets that group conditions are not read: ask it as separate questions, or say it without brackets";
+function connectives(q, benign, greeting) {
+  const joins = [];
+  const nots = [];
+  for (const m of q.matchAll(/(?<![\p{L}\p{N}])(?:and|or|nor|but)(?![\p{L}\p{N}])/giu)) joins.push(m.index);
+  for (const m of q.matchAll(/[&+]/g)) joins.push(m.index);
+  for (const m of q.matchAll(/,/g)) {
+    const i = m.index;
+    if (i >= greeting && !(/\d$/.test(q.slice(0, i)) && /^\d{3}(?!\d)/.test(q.slice(i + 1))) && !/^\s*(?:(?:please|thanks|thank you)(?![\p{L}\p{N}]))?[\s?!.…]*$/iu.test(q.slice(i + 1))) joins.push(i);
+  }
+  for (const m of q.matchAll(/(?<![\p{L}\p{N}])([\p{L}]+(?:['’]t)?)(?![\p{L}\p{N}])/gu)) {
+    const w = m[1].toLowerCase();
+    if (!benign[m.index] && (NEGATORS.has(w) || /n['’]t$/.test(w) || w === "other" && /^\s+than(?![\p{L}])/iu.test(q.slice(m.index + m[0].length)))) nots.push(m.index);
+  }
+  return { joins, nots };
+}
+function literals(ont, linker) {
+  const out = [];
+  const add = (x) => {
+    if (typeof x === "string" && HAS_SYMBOL.test(x) && HAS_WORD.test(x)) out.push(x.trim());
+  };
+  for (const [id, m] of Object.entries(ont.metrics)) {
+    for (const x of m.synonyms) add(x);
+    add(m.label);
+    add(humanize(id));
+  }
+  for (const [id, e] of Object.entries(ont.entities)) {
+    add(humanize(id));
+    for (const x of e.synonyms ?? []) add(x);
+  }
+  for (const [id, d] of Object.entries(ont.dimensions)) {
+    for (const x of dimWords(ont, id)) add(x);
+    for (const [label, aliases] of Object.entries(d.values?.canonical ?? {})) {
+      add(label);
+      for (const x of aliases) add(x);
+    }
+    if (linker.has(id)) for (const c of linker.clusters(id)) {
+      add(c.label);
+      for (const x of c.raws) add(x);
+    }
+  }
+  for (const x of ont.governance?.excludeTerms ?? []) add(x);
+  return [...new Set(out)];
+}
+function readSymbols(question, ont, linker) {
+  let q = question;
+  const same2 = { question, read: [], unread: [] };
+  if (!HAS_SYMBOL.test(q.replace(/[?!.…\s]+$/u, ""))) return same2;
+  const benign = new Uint8Array(q.length);
+  const mark = (a, b) => {
+    benign.fill(1, a, b);
+  };
+  const markAll = (re) => {
+    for (const m of q.matchAll(re)) mark(m.index, m.index + m[0].length);
+  };
+  const lower = q.toLowerCase();
+  for (const phrase of literals(ont, linker)) {
+    const parts = phrase.toLowerCase().split(/(\s+|[^\p{L}\p{M}\p{N}\s])/u).filter(Boolean);
+    if (parts.some((p) => HAS_WORD.test(p) && !lower.includes(p))) continue;
+    const body = parts.map((p) => /^\s+$/.test(p) ? "\\s*" : HAS_SYMBOL.test(p) ? `\\s*${escRe(p)}\\s*` : escRe(p)).join("").replace(/^\\s\*|\\s\*$/g, "");
+    const head = /^[\p{L}\p{N}]/u.test(phrase) ? "(?<![\\p{L}\\p{N}])" : "";
+    const tail = /[\p{L}\p{N}]$/u.test(phrase) ? "(?![\\p{L}\\p{N}])" : "";
+    markAll(new RegExp(`${head}${body}${tail}`, "giu"));
+  }
+  if (lower.length === q.length) for (const c of findCodes(lower)) mark(c.start, c.end);
+  const pairs = [];
+  const opened = [];
+  for (let i = 0; i < q.length; i++) {
+    if (benign[i]) continue;
+    if (q[i] === "(") opened.push(i);
+    else if (q[i] === ")") {
+      const a = opened.pop();
+      if (a !== void 0 && HAS_WORD.test(q.slice(a + 1, i))) pairs.push([a, i]);
+    }
+  }
+  if (pairs.length) {
+    const c = q.split("");
+    for (const [a, b] of pairs) {
+      c[a] = " ";
+      c[b] = " ";
+    }
+    q = c.join("");
+  }
+  markAll(/(?<=[\p{L}\p{M}\p{N}])[-_‐‑](?=[\p{L}\p{N}])/gu);
+  markAll(new RegExp("(?<=\\p{L})\u2013(?=\\p{L})", "gu"));
+  markAll(/(?<![\p{L}\p{N}_])__[\p{L}\p{N}]+(?:_[\p{L}\p{N}]+)*__(?![\p{L}\p{N}_])/gu);
+  markAll(/(?<=\d)\.(?=\d)/gu);
+  markAll(new RegExp("(?<![\\p{L}\\p{N}])(?:jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|vs|no|st|mr|mrs|ms|dr|inc|co|ltd|corp|approx|dept|etc|excl|incl|\\p{L})\\.", "giu"));
+  markAll(/(?<=\d\s?(?:in|mm|cm|ft))\./giu);
+  const greeting = /^\s*(?:(?:please|so|ok|okay|hi|hello|hey|thanks|thank you)(?![\p{L}\p{N}])[,!:.]*(?:\s+|$))+/iu.exec(q)?.[0].length ?? 0;
+  mark(0, greeting);
+  const end = /(?:[?!.…]["'”’»)\]]*\s*)+(?:(?:thanks|thank you|please)(?![\p{L}\p{N}])[\s?!.…]*)?$/iu.exec(q);
+  if (end) {
+    for (let i = end.index; i < q.length; i++) if ("?!.\u2026".includes(q[i])) mark(i, i + 1);
+  }
+  const first = q.search(HAS_WORD);
+  if (first >= 0) {
+    for (let i = first; i < q.length; i++) if (q[i] === ",") mark(i, i + 1);
+  }
+  for (const [open, close] of [['"', '"'], ["'", "'"], ["`", "`"], ["\u201C", "\u201D"], ["\u2018", "\u2019"], ["\xAB", "\xBB"], ["\u201E", "\u201C"]]) {
+    for (let i = 0; i < q.length; i++) {
+      if (q[i] !== open || benign[i] || HAS_WORD.test(q[i - 1] ?? "") || !/^\S/.test(q.slice(i + 1))) continue;
+      for (let j = i + 2; j < q.length; j++) if (q[j] === close && !benign[j] && /\S/.test(q[j - 1]) && !HAS_WORD.test(q[j + 1] ?? "")) {
+        mark(i, i + 1);
+        mark(j, j + 1);
+        break;
+      }
+    }
+  }
+  for (const m of q.matchAll(/(?<=\d\s{0,2})(?:''|["”″])/gu)) mark(m.index, m.index + m[0].length);
+  markAll(new RegExp("(?<=[\\p{L}\\p{M}\\p{N}])['\u2019](?=\\p{L})", "gu"));
+  markAll(/(?<=[sS])['’](?![\p{L}\p{N}])/gu);
+  const columns = Object.entries(ont.dimensions).map(([id, d]) => ({ type: d.type, re: new RegExp(`(?<![\\p{L}\\p{N}])(?:${[...new Set(dimWords(ont, id))].map(escRe).join("|") || "(?!)"})$`, "iu") }));
+  const caps = q === q.toUpperCase() && q !== q.toLowerCase();
+  const read = [];
+  const unread = [];
+  const unreadAt = [];
+  const edits = [];
+  const negatedAt = [];
+  const write = (a, b, word2) => {
+    if (word2 === "not") negatedAt.push(a);
+    read.push({ symbol: q.slice(a, b), as: word2 });
+    edits.push({ a, b, to: ` ${caps ? word2.toUpperCase() : word2} ` });
+  };
+  const starts = (rest, what) => new RegExp(`^\\s*${QUOTE}${what}`, "u").test(rest);
+  const negatorBefore = (before) => {
+    const w = /([\p{L}\p{N}]+(?:['’]t)?)\s*$/u.exec(before)?.[1]?.toLowerCase();
+    return !!w && (NEGATORS.has(w) || /n['’]t$/.test(w));
+  };
+  const negates = (before, rest) => starts(rest, "[\\p{L}\\p{N}]") && !negatorBefore(before) && !NEGATORS.has(/^[^\p{L}\p{N}]*([\p{L}\p{N}]+)/u.exec(rest)?.[1]?.toLowerCase() ?? "");
+  SYMBOL.lastIndex = 0;
+  let done = 0;
+  for (const m of q.matchAll(SYMBOL)) {
+    const i = m.index;
+    if (i < done || benign[i]) continue;
+    const before = q.slice(0, i);
+    const at = (op) => q.startsWith(op, i) && ![...Array(op.length).keys()].some((k) => benign[i + k]);
+    const after = (op) => q.slice(i + op.length);
+    const multi = ["!==", "=/=", "!=", "<>", "\u2260"].find(at);
+    if (multi && !/[!=<>~]$/.test(before) && negates(before, after(multi))) {
+      write(i, i + multi.length, "not");
+      done = i + multi.length;
+      continue;
+    }
+    const one = ["!", "-", "~"].find(at);
+    if (one && (i === 0 || /[\s([]$/.test(before)) && new RegExp(`^${QUOTE}\\p{L}`, "u").test(after(one)) && negates(before, after(one))) {
+      write(i, i + 1, "not");
+      done = i + 1;
+      continue;
+    }
+    const cmp2 = [">=", "<=", "\u2265", "\u2264", ">", "<"].find(at);
+    if (cmp2 && !/[<>=!~-]$/.test(before) && /^\s*\d+(?:,\d{3})*(?:\.\d+)?(?![\d\-/:]|[.,]\d)/.test(after(cmp2))) {
+      if (cmp2 === "\u2265") write(i, i + 1, "at least");
+      else if (cmp2 === "\u2264") write(i, i + 1, "at most");
+      done = i + cmp2.length;
+      continue;
+    }
+    const eq = ["==", "=", ":"].find(at);
+    if (eq) {
+      if (eq === "=" && /(?<![\p{L}\p{N}])not$/iu.test(before) && starts(after(eq), "\\p{L}")) {
+        read.push({ symbol: "not=", as: "not" });
+        edits.push({ a: i, b: i + 1, to: " " });
+        done = i + 1;
+        continue;
+      }
+      const head = before.trimEnd();
+      const column = columns.filter((c) => c.re.test(head));
+      if (column.length && !/[!<>=~]$/.test(before) && (starts(after(eq), "\\p{L}") || (eq === ":" || column.some((c) => c.type !== "number")) && starts(after(eq), "[\\p{L}\\p{N}]"))) {
+        if (eq === "==") edits.push({ a: i, b: i + 2, to: "=" });
+        done = i + eq.length;
+        continue;
+      }
+    }
+    const joins2 = at("&") || at("+") && [...before.matchAll(/[\p{L}\p{N}]+/gu)].some((w) => NEGATORS.has(w[0].toLowerCase()));
+    if (joins2 && /[\p{L}\p{N}"'”’]\s*$/u.test(before) && starts(q.slice(i + 1), "[\\p{L}\\p{N}]")) {
+      write(i, i + 1, "and");
+      done = i + 1;
+      continue;
+    }
+    let j = i;
+    while (j < q.length) {
+      const c = String.fromCodePoint(q.codePointAt(j));
+      if (benign[j] || /\s/u.test(c) || /[\p{L}\p{N}]/u.test(c)) break;
+      j += c.length;
+    }
+    const run = q.slice(i, j);
+    done = j;
+    unreadAt.push(i);
+    const shown = /^[\p{C}\p{M}]+$/u.test(run) ? [...run].map((c) => `U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`).join(" ") : run;
+    if (!unread.includes(shown)) unread.push(shown);
+  }
+  if (pairs.some(([a, b]) => unreadAt.some((i) => i > a && i < b))) {
+    for (const x of ["(", ")"]) if (!unread.includes(x)) unread.push(x);
+  }
+  const { joins, nots } = pairs.length ? connectives(q, benign, greeting) : { joins: [], nots: [] };
+  const grouped = pairs.length > 0 && (joins.length > 0 || nots.length > 0 || negatedAt.length > 0 || unread.some((x) => /[!~¬≠]|<>|^[-–—]+$/u.test(x)));
+  if (unread.length || grouped) {
+    const why = [...unread.filter((x) => !(grouped && (x === "(" || x === ")"))).map(symbolSentence), ...grouped ? [GROUPING] : []];
+    return { question, read, unread: grouped ? [.../* @__PURE__ */ new Set([...unread, "(", ")"])] : unread, why };
+  }
+  if (!edits.length && !pairs.length) return { question, read, unread };
+  let out = "";
+  let from = 0;
+  for (const e of edits) {
+    out += q.slice(from, e.a) + e.to;
+    from = e.b;
+  }
+  let text = (out + q.slice(from)).replace(/ {2,}/g, " ").trim();
+  if (pairs.length) text = text.replace(/ (?=[?!.,…]+(?: |$))/g, "");
+  return { question: text, read, unread };
+}
+
 // src/resolver.ts
 var WRITE_PATTERNS = [
   /\b(drop|truncate|alter|create)\s+(table|database|schema|index|view|column|user|role)\b/i,
@@ -1431,7 +1649,7 @@ function nounCount(text, start, end, entity, ont, linker, opts) {
   const inside2 = nouns.filter((n) => n.a >= start && n.b <= end).sort((x, y) => y.b - x.b || x.a - y.a)[0];
   const noun = inside2 ? text.slice(inside2.a, inside2.b) : e.synonyms?.find((x) => x.endsWith("s")) ?? humanize(entity);
   const read = (q) => {
-    const r = resolve(q, ont, linker, opts);
+    const r = resolve(q, ont, linker, { ...opts, symbolsRead: true });
     const more = { ...r.need ? { need: r.need } : {}, ...r.probe ? { probe: r.probe } : {} };
     if (r.query?.exists) return more;
     const metric = r.query?.metric ?? r.definitions.find((d) => d.kind === "metric")?.id;
@@ -1447,6 +1665,14 @@ function resolve(question, ont, linker, opts) {
   const out = { status: "resolved", clarifications: [], missing: [], interpretation: [], definitions: [], ignored: [] };
   const ref = checkRefusal(question, ont);
   if (ref) return { ...out, status: "refused", reason: ref.reason, interpretation: [ref.detail], ...ref.term ? { term: ref.term } : {} };
+  if (!opts.symbolsRead) {
+    const sym = readSymbols(question, ont, linker);
+    if (sym.unread.length) {
+      const missing = sym.why ?? [];
+      return { ...out, status: "unanswerable", reason: "symbol_not_read", missing, ignored: [...sym.unread], problems: missing.map((message) => ({ kind: "operator", message })) };
+    }
+    question = sym.question;
+  }
   const s = preprocess(question);
   const mask = new Array(s.length).fill(false);
   const consume = (a, b) => {
@@ -3395,12 +3621,15 @@ function vocabulary(ont, linker) {
     known: (w) => words2.has(stem(w)) || value(w)
   };
 }
-var HOW_TO = /^[\s"'“‘(]*(?:(?:please|so|ok|okay|hi|hello|hey)[\s,!:]+)*(how do i|how to|how can i|how should|what is the procedure|what['’]s the procedure|where do i|who do i)(?![a-z0-9])/;
+var OPENINGS = "how do i|how to|how can i|how should|what is the procedure|what['\u2019]s the procedure|where do i|who do i";
+var LEAD_INS = "(?:can|could|would|will) you (?:please )?(?:tell|show) (?:me|us)|(?:tell|show) (?:me|us)|do you know|i (?:need|want) to know|let me know";
+var INDIRECT = "how i|what the procedure is|(?:where|who) i (?:can|should|need to|have to)";
+var HOW_TO = new RegExp(`^[\\s"'\u201C\u2018(]*(?:(?:please|so|ok|okay|hi|hello|hey)[\\s,!:]+)*(?:(?:${LEAD_INS})[\\s,:]+(?:please[\\s,]+)?(${OPENINGS}|${INDIRECT})|(${OPENINGS}))(?![a-z0-9])`);
 var COUNTING = /(?<![a-z0-9])(?:how many|how much|number of|count|counts|total|totals|sum|average|avg|mean|median|percent|percentage|ratio|share of|amount of|quantity of)(?![a-z0-9])/;
 function howTo(question, ont, now) {
   const s = preprocess(question);
   const m = HOW_TO.exec(s);
-  return m && !COUNTING.test(s) && !findCodes(s).length && !parseTime(s, ont.time, now) ? wordsOfQuestion(m[1]) : void 0;
+  return m && !COUNTING.test(s) && !findCodes(s).length && !parseTime(s, ont.time, now) ? wordsOfQuestion(m[1] ?? m[2]) : void 0;
 }
 function wordsOfQuestion(question) {
   const s = preprocess(question);
@@ -5100,6 +5329,13 @@ function formatValue(v, unit) {
   if (unit === "USD") return money(v);
   return `${Number.isInteger(v) ? v.toLocaleString("en-US") : v.toLocaleString("en-US", { maximumFractionDigits: fractionDigits(v) })}${unit ? " " + unit : ""}`;
 }
+function badChoices(choices) {
+  if (choices === void 0 || choices === null) return void 0;
+  const form = 'give the id of one reading, for example {"time": "<dimension id>"}';
+  if (typeof choices !== "object" || Array.isArray(choices)) return `\`choices\` is not an object of strings: ${form}`;
+  const bad = Object.entries(choices).find(([, v]) => typeof v !== "string");
+  return bad ? `the value of the choice "${bad[0]}" is not a string: ${form}` : void 0;
+}
 var INTERNAL_ERROR = "the engine failed on this question; no figure is given";
 var notACountAnswer = (words2) => {
   const list = words2.map((w) => `"${w}"`).join(", ");
@@ -5153,6 +5389,8 @@ var OntologyEngine = class {
   /** 0.2.3: the time zone day, week and month words are read in */
   zone;
   nowOverride;
+  /** 0.2.10: answers to a question with symbols: no rewording is offered (one that drops a symbol can ask the opposite) */
+  noRewording = /* @__PURE__ */ new WeakSet();
   /** pin `now` (golden cases carry their own clock); undefined restores the configured one */
   setNow(d) {
     this.nowOverride = d;
@@ -5185,6 +5423,17 @@ var OntologyEngine = class {
     return void 0;
   }
   record(question, a, ctx = {}) {
+    if (ctx.symbols) {
+      const { asked, text, read } = ctx.symbols;
+      if (read.length) this.noRewording.add(a);
+      question = asked;
+      a.question = asked;
+      a.interpretation = [.../* @__PURE__ */ new Set([...read.map((x) => `"${x.symbol}" -> read as "${x.as}"`), ...a.interpretation])];
+      if (read.length && a.status !== "ok") {
+        const w = a.words ?? causeWords(text, a, this.ontology, this.linker, this.wall());
+        a.words = a.status === "ambiguous" ? w : { ...w, unsupported: [.../* @__PURE__ */ new Set([...w.unsupported, ...read.map((x) => x.symbol)])] };
+      }
+    }
     if (this.o.unreviewed) {
       const w = unreviewedWarning(this.o.unreviewed.source);
       a.warnings = [w, ...a.warnings.filter((x) => x !== w)];
@@ -5451,12 +5700,14 @@ var OntologyEngine = class {
     }
   }
   async asked(question, opts) {
+    const wrong = badChoices(opts.choices);
+    if (wrong) return this.record(question, { ...empty(), question, status: "refused", reason: "invalid_choice", missing: [wrong], words: { unknown: [], unsupported: [], ambiguous: [] }, summary: `Refused: ${wrong}. No figure is given.` }, { kind: "ask" });
     const a = await this.guarded.scoped([], () => this.answer(question, opts).catch((e) => this.failed(e, question, "ask")));
     if (a.status === "ok" || a.reason === "source_error" || a.reason === "internal_error") return a;
     a.words ??= causeWords(question, a, this.ontology, this.linker, this.wall());
     if (a.status === "ambiguous" || a.reason === "not_a_count" || a.reason === "write_or_ddl") return a;
     if (a.status === "unanswerable") a.known = knownList(a, this.ontology);
-    if (opts.try ?? this.o.try ?? true) {
+    if (!this.noRewording.has(a) && a.reason !== "symbol_not_read" && (opts.try ?? this.o.try ?? true)) {
       const tried = await this.checked(question, a.words, opts.tryBudgetMs ?? this.o.tryBudgetMs ?? 250);
       if (tried.length) a.try = tried;
     }
@@ -5492,6 +5743,9 @@ var OntologyEngine = class {
   async wouldAnswer(question, spent) {
     const ont = this.ontology;
     try {
+      const sym = readSymbols(question, ont, this.linker);
+      if (sym.unread.length) return void 0;
+      question = sym.question;
       if (parseOrdering(question, ont) || howTo(question, ont, this.wall())) return void 0;
       const r = await this.read(question, void 0, spent);
       if (spent() || r.status !== "resolved" || !r.query || r.ignored.length || r.need?.length || r.probe?.length) return void 0;
@@ -5515,6 +5769,11 @@ var OntologyEngine = class {
       return this.record(question, { ...empty(), status: "refused", question, reason: "source_error", summary: `Could not read the data source: ${e.message}` }, cx);
     }
     this.linker.forget(true);
+    const sym = checkRefusal(question, this.ontology) ? void 0 : readSymbols(question, this.ontology, this.linker);
+    if (sym && !sym.unread.length && sym.question !== question) {
+      cx.symbols = { asked: question, text: sym.question, read: sym.read };
+      question = sym.question;
+    }
     const opening = checkRefusal(question, this.ontology) ? void 0 : howTo(question, this.ontology, this.wall());
     if (opening) {
       const unknown = notACount(question, this.ontology, this.linker, this.wall());
@@ -5525,6 +5784,23 @@ var OntologyEngine = class {
         words: { unknown: [], unsupported: opening, ambiguous: [] },
         summary: "This asks how something is done, not for a count. No figure is given. A text search can look for it."
       } }, cx);
+    }
+    if (sym?.unread.length) {
+      const content = notACount(question, this.ontology, this.linker, this.wall());
+      if (content) return this.record(question, { ...empty(), question, ...notACountAnswer(content), unmatchedWords: content }, cx);
+      const missing = sym.why ?? [];
+      return this.record(question, {
+        ...empty(),
+        question,
+        status: "unanswerable",
+        reason: "symbol_not_read",
+        missing,
+        droppedWords: [...sym.unread],
+        partial: true,
+        ignored: [...sym.unread],
+        words: { unknown: [], unsupported: [...sym.unread], ambiguous: [] },
+        summary: `Cannot answer: ${missing.join("; ")}. No figure is given, because it would answer a different question.`
+      }, cx);
     }
     const ordered = await this.ordering(question, opts.choices ?? {}, cx);
     if (ordered) return ordered;
@@ -5779,14 +6055,15 @@ var OntologyEngine = class {
         groups = kept.slice(0, most).map((x) => x.g);
         if (unranked) left = ` ${unranked} row(s) have no ${label2} and are not ordered.`;
       }
-      base.columns = [...gdims.map((d) => ({ name: d, ...ont.dimensions[d].unit ? { unit: ont.dimensions[d].unit } : {} })), { name: sq.metric, ...unit ? { unit } : {} }];
+      const listed = !!order && groups.every((g) => g.value === 1);
+      base.columns = [...gdims.map((d) => ({ name: d, ...ont.dimensions[d].unit ? { unit: ont.dimensions[d].unit } : {} })), ...listed ? [] : [{ name: sq.metric, ...unit ? { unit } : {} }]];
       for (const c of base.columns) if (c.unit) base.units[c.name] = c.unit;
       base.rows = groups.map((g) => {
         const o = {};
         gdims.forEach((d, i) => {
           o[d] = g.key[i];
         });
-        o[sq.metric] = g.value;
+        if (!listed) o[sq.metric] = g.value;
         return o;
       });
       if (sq.time) base.interpretedTime = { from: sq.time.from, to: sq.time.to, kind: sq.time.kind, label: sq.time.label, ...sq.time.zone ? { zone: sq.time.zone } : {} };
@@ -6408,7 +6685,7 @@ async function openEngine(name, cfg = loadConfig(), o = {}) {
   const id = name ?? pickSource(cfg, o.cwd).name;
   const entry = id ? ownEntry(cfg.sources, id) : void 0;
   if (!id || !entry) throw new Error(`unknown data source "${name ?? ""}"; configured: ${Object.keys(cfg.sources).join(", ") || "(none)"}${Object.keys(cfg.sources).length ? "" : " \u2014 connect one with: nexus-ontology connect --sqlite <file> | --stdb <database>"}`);
-  const stale = typeof entry.reviewed === "boolean" && entry.ontology ? await (await import("./setup-MAWYZM7F.js")).refreshStaleDraft(id, entry, { env: o.env ?? process.env, ...o.cwd ? { cwd: o.cwd } : {} }) : {};
+  const stale = typeof entry.reviewed === "boolean" && entry.ontology ? await (await import("./setup-MSNHMJOA.js")).refreshStaleDraft(id, entry, { env: o.env ?? process.env, ...o.cwd ? { cwd: o.cwd } : {} }) : {};
   const src = await openSource(entry.source);
   const ontology = o.ontology ?? (entry.ontology ? loadOntology(entry.ontology) : src.ontology);
   if (!ontology) throw new Error(`source "${id}" needs an "ontology" file`);
@@ -6490,4 +6767,4 @@ export {
   plannerFromConfig,
   openEngine
 };
-//# sourceMappingURL=chunk-ERQINWPP.js.map
+//# sourceMappingURL=chunk-HVTQI2O6.js.map

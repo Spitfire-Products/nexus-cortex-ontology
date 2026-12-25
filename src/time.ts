@@ -6,7 +6,11 @@ import { addDaysIso, isoDate, ymd } from './util.js';
 
 const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
 const NUM_WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
-const MONTH_RE = `(${MONTHS.map((m) => m.slice(0, 3)).join('|')})[a-z]*`;
+/**
+ * 0.2.10: a month is its name, its three-letter abbreviation or "sept", with or without a dot, and nothing that only starts like one ("Marx", "Mars", "Junk",
+ * "Decor" were read as March, June and December). "may be", "may have", "may need" are the verb.
+ */
+const MONTH_RE = `(${[...MONTHS, 'sept', ...MONTHS.map((m) => m.slice(0, 3))].join('|')})(?![\\p{L}\\p{M}\\p{N}])(?<!\\bmay(?=\\s+(?:be|have|need)\\b))(?:\\.(?![\\p{L}\\p{N}]))?`;
 export interface TimeMatch { range: TimeRange; matched: string; }
 
 function quarterStart(now: Date, kind: 'calendar' | 'fiscal', fyStart: number, offset: number): { y: number; m: number } {
@@ -74,8 +78,8 @@ export function parseTime(q: string, cfg: TimeCfg | undefined, now: Date): TimeM
   if ((m = /\btoday\b/.exec(q))) return { matched: m[0], range: { from: today, to: today, kind: 'day', label: today } };
 
   // "in march 2026", "in march"
-  if ((m = new RegExp(`\\b(?:in|during|for|of)\\s+${MONTH_RE}(?:\\s+(\\d{4}))?\\b`).exec(q))) {
-    const mi = MONTHS.findIndex((x) => x.startsWith(m![1]!)); let y = m[2] ? Number(m[2]) : now.getUTCFullYear(); if (!m[2] && new Date(Date.UTC(y, mi, 1)) > now) y -= 1;
+  if ((m = new RegExp(`\\b(?:in|during|for|of)\\s+${MONTH_RE}(?:\\s+(\\d{4})(?![\\p{L}\\p{N}]))?`, 'u').exec(q))) {
+    const mi = MONTHS.findIndex((x) => x.startsWith(m![1]!.slice(0, 3))); let y = m[2] ? Number(m[2]) : now.getUTCFullYear(); if (!m[2] && new Date(Date.UTC(y, mi, 1)) > now) y -= 1;
     return { matched: m[0], range: { from: ymd(y, mi, 1), to: ymd(y, mi + 1, 0), kind: 'calendar_month', label: `month ${monthName(y, mi)}` } };
   }
   if ((m = /\b(?:in|during|for)\s+((?:19|20)\d{2})\b/.exec(q))) { const y = Number(m[1]); return { matched: m[0], range: { from: ymd(y, 0, 1), to: ymd(y, 12, 0), kind: 'calendar_year', label: `calendar year ${y}` } }; }

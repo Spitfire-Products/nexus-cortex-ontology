@@ -8,6 +8,7 @@ import { checkRefusal, resolve, type Resolution } from './resolver.js';
 import { causeWords, howTo, knownList, notACount, rewordings } from './refusal.js';
 import { conditionAfterColumn, identityColumns, numberColumns, orderColumns, parseOrdering, type OrderAsk } from './ordering.js';
 import { account, kindsNeeded, type Verdict } from './accounting.js';
+import { readSymbols, type SymbolReading } from './symbols.js';
 import { RulePlanner, validateSemanticQuery, type Planner } from './planner.js';
 import { PlanRefusal, allSteps, compile, validatePlan } from './compiler.js';
 import { defaultZone, isUtc, isZone, storedDay, wallClock } from './time.js';
@@ -55,7 +56,16 @@ export function formatValue(v: number | null, unit?: string): string {
 }
 
 /** how one question is being answered */
-interface Context { choices?: Record<string, string>; allowPartial?: boolean; kind?: 'ask' | 'query' }
+interface Context { choices?: Record<string, string>; allowPartial?: boolean; kind?: 'ask' | 'query';
+  /** 0.2.10: symbols of the question were written in words: the question as asked, the text that was read, what was written */ symbols?: { asked: string; text: string; read: SymbolReading['read'] } }
+/** 0.2.10: what is wrong with a `choices` value given by a caller (a page can send anything); undefined = nothing */
+function badChoices(choices: unknown): string | undefined {
+  if (choices === undefined || choices === null) return undefined;
+  const form = 'give the id of one reading, for example {"time": "<dimension id>"}';
+  if (typeof choices !== 'object' || Array.isArray(choices)) return `\`choices\` is not an object of strings: ${form}`;
+  const bad = Object.entries(choices).find(([, v]) => typeof v !== 'string');
+  return bad ? `the value of the choice "${bad[0]}" is not a string: ${form}` : undefined;
+}
 /** 0.2.9: the sentence of a refusal for a failure of the engine itself */
 export const INTERNAL_ERROR = 'the engine failed on this question; no figure is given';
 /** 0.2.8: a question for what something says, not for a figure */
@@ -104,6 +114,8 @@ export class OntologyEngine {
     this.ontology = o.ontology; this.guarded = new GuardedSource(o.source, o.ontology); this.linker = new Linker(o.ontology); this.planner = o.planner ?? new RulePlanner();
   }
   private nowOverride: Date | undefined;
+  /** 0.2.10: answers to a question with symbols: no rewording is offered (one that drops a symbol can ask the opposite) */
+  private readonly noRewording = new WeakSet<Answer>();
   /** pin `now` (golden cases carry their own clock); undefined restores the configured one */
   setNow(d: Date | undefined): void { this.nowOverride = d; }
   private now(): Date { if (this.nowOverride) return this.nowOverride; const n = this.o.now; return typeof n === 'function' ? n() : n ?? new Date(); }
@@ -123,6 +135,12 @@ export class OntologyEngine {
     return undefined;
   }
   private record(question: string | null, a: Answer, ctx: Context & { sources?: AnswerSources } = {}): Answer {
+    if (ctx.symbols) {
+      const { asked, text, read } = ctx.symbols; if (read.length) this.noRewording.add(a);
+      question = asked; a.question = asked;
+      a.interpretation = [...new Set([...read.map((x) => `"${x.symbol}" -> read as "${x.as}"`), ...a.interpretation])];
+      if (read.length && a.status !== 'ok') { const w = a.words ?? causeWords(text, a, this.ontology, this.linker, this.wall()); a.words = a.status === 'ambiguous' ? w : { ...w, unsupported: [...new Set([...w.unsupported, ...read.map((x) => x.symbol)])] }; }
+    }
     if (this.o.unreviewed) { const w = unreviewedWarning(this.o.unreviewed.source); a.warnings = [w, ...a.warnings.filter((x) => x !== w)]; a.unreviewed = true; }
     const extra = [...(this.o.notices ?? []), ...this.pendingOnce.splice(0)]; if (extra.length) a.warnings = [...a.warnings, ...extra.filter((x) => !a.warnings.includes(x))];
     // 0.2.0: trust per definition, the citation, the lowest level
@@ -309,6 +327,9 @@ export class OntologyEngine {
     try { return this.record(typeof question === 'string' ? question : null, a(), { kind }); } catch { return a(); }
   }
   private async asked(question: string, opts: { choices?: Record<string, string>; allowPartial?: boolean; try?: boolean; tryBudgetMs?: number }): Promise<Answer> {
+    // 0.2.10: a choice that is no string is the caller's mistake, named, not a failure of the engine
+    const wrong = badChoices(opts.choices);
+    if (wrong) return this.record(question, { ...empty(), question, status: 'refused', reason: 'invalid_choice', missing: [wrong], words: { unknown: [], unsupported: [], ambiguous: [] }, summary: `Refused: ${wrong}. No figure is given.` }, { kind: 'ask' });
     // (caught inside the scope: the audit line of a failure holds the statements the call had made)
     const a = await this.guarded.scoped([], () => this.answer(question, opts).catch((e) => this.failed(e, question, 'ask')));
     // 0.2.8: a refusal as fields. Nothing below changes the status or gives a figure
@@ -316,7 +337,7 @@ export class OntologyEngine {
     a.words ??= causeWords(question, a, this.ontology, this.linker, this.wall());
     if (a.status === 'ambiguous' || a.reason === 'not_a_count' || a.reason === 'write_or_ddl') return a;
     if (a.status === 'unanswerable') a.known = knownList(a, this.ontology);
-    if (opts.try ?? this.o.try ?? true) { const tried = await this.checked(question, a.words, opts.tryBudgetMs ?? this.o.tryBudgetMs ?? 250); if (tried.length) a.try = tried; }
+    if (!this.noRewording.has(a) && a.reason !== 'symbol_not_read' && (opts.try ?? this.o.try ?? true)) { const tried = await this.checked(question, a.words, opts.tryBudgetMs ?? this.o.tryBudgetMs ?? 250); if (tried.length) a.try = tried; }
     return a;
   }
   private wall(): Date { return wallClock(this.now(), this.zone); }
@@ -341,6 +362,7 @@ export class OntologyEngine {
   private async wouldAnswer(question: string, spent: () => boolean): Promise<string | undefined> {
     const ont = this.ontology;
     try {
+      const sym = readSymbols(question, ont, this.linker); if (sym.unread.length) return undefined; question = sym.question;
       if (parseOrdering(question, ont) || howTo(question, ont, this.wall())) return undefined;
       const r = await this.read(question, undefined, spent);
       if (spent() || r.status !== 'resolved' || !r.query || r.ignored.length || r.need?.length || r.probe?.length) return undefined;
@@ -356,6 +378,9 @@ export class OntologyEngine {
     const cx: Context = { ...(opts.choices ? { choices: opts.choices } : {}), ...(opts.allowPartial ? { allowPartial: true } : {}), kind: 'ask' as const };
     try { await this.init(); } catch (e) { return this.record(question, { ...empty(), status: 'refused', question, reason: 'source_error', summary: `Could not read the data source: ${(e as Error).message}` }, cx); }
     this.linker.forget(true);
+    // 0.2.10: every symbol is read with its meaning, or the question is refused and the symbol named
+    const sym = checkRefusal(question, this.ontology) ? undefined : readSymbols(question, this.ontology, this.linker);
+    if (sym && !sym.unread.length && sym.question !== question) { cx.symbols = { asked: question, text: sym.question, read: sym.read }; question = sym.question; }
     // 0.2.9: "how do I …" asks how something is done. Decided before anything is read: a word of it that is also a stored value gives no figure
     const opening = checkRefusal(question, this.ontology) ? undefined : howTo(question, this.ontology, this.wall());
     if (opening) {
@@ -363,6 +388,13 @@ export class OntologyEngine {
       return this.record(question, { ...empty(), question, ...(unknown ? { ...notACountAnswer(unknown), unmatchedWords: unknown } : {
         status: 'unanswerable' as const, reason: 'not_a_count', missing: ['a question for a figure'], words: { unknown: [], unsupported: opening, ambiguous: [] },
         summary: 'This asks how something is done, not for a count. No figure is given. A text search can look for it.' }) }, cx);
+    }
+    if (sym?.unread.length) {
+      const content = notACount(question, this.ontology, this.linker, this.wall());
+      if (content) return this.record(question, { ...empty(), question, ...notACountAnswer(content), unmatchedWords: content }, cx);
+      const missing = sym.why ?? [];
+      return this.record(question, { ...empty(), question, status: 'unanswerable', reason: 'symbol_not_read', missing, droppedWords: [...sym.unread], partial: true, ignored: [...sym.unread],
+        words: { unknown: [], unsupported: [...sym.unread], ambiguous: [] }, summary: `Cannot answer: ${missing.join('; ')}. No figure is given, because it would answer a different question.` }, cx);
     }
     const ordered = await this.ordering(question, opts.choices ?? {}, cx);
     if (ordered) return ordered;
@@ -550,9 +582,11 @@ export class OntologyEngine {
         groups = kept.slice(0, most).map((x) => x.g);
         if (unranked) left = ` ${unranked} row(s) have no ${label} and are not ordered.`;
       }
-      base.columns = [...gdims.map((d) => ({ name: d, ...(ont.dimensions[d]!.unit ? { unit: ont.dimensions[d]!.unit! } : {}) })), { name: sq.metric, ...(unit ? { unit } : {}) }];
+      // 0.2.10: in a list of rows (an ordering) a count that is 1 in every row says nothing: its column is left out
+      const listed = !!order && groups.every((g) => g.value === 1);
+      base.columns = [...gdims.map((d) => ({ name: d, ...(ont.dimensions[d]!.unit ? { unit: ont.dimensions[d]!.unit! } : {}) })), ...(listed ? [] : [{ name: sq.metric, ...(unit ? { unit } : {}) }])];
       for (const c of base.columns) if (c.unit) base.units[c.name] = c.unit;
-      base.rows = groups.map((g): Row => { const o: Row = {}; gdims.forEach((d, i) => { o[d] = g.key[i]; }); o[sq.metric] = g.value; return o; });
+      base.rows = groups.map((g): Row => { const o: Row = {}; gdims.forEach((d, i) => { o[d] = g.key[i]; }); if (!listed) o[sq.metric] = g.value; return o; });
       if (sq.time) base.interpretedTime = { from: sq.time.from, to: sq.time.to, kind: sq.time.kind, label: sq.time.label, ...(sq.time.zone ? { zone: sq.time.zone } : {}) };
       const sayFilter = (f: SemanticFilter): string => {
         if (f.op === 'any') return `(${(f.value as SemanticFilter[]).map(sayFilter).join(' or ')})`;

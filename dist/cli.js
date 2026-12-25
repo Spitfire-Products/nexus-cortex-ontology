@@ -11,14 +11,14 @@ import {
   replay,
   runEval,
   uncertify
-} from "./chunk-WXULFVV7.js";
+} from "./chunk-AWLHDJUG.js";
 import {
   acceptAll,
   formatProposals,
   formatReview,
   listProposals,
   reviewProposal
-} from "./chunk-4YJMGK3W.js";
+} from "./chunk-X635EB4K.js";
 import {
   SetupError,
   approveDraft,
@@ -32,10 +32,10 @@ import {
   isReadOnly,
   listSources,
   removeSource
-} from "./chunk-S6FU2JAN.js";
+} from "./chunk-WCTPS4R2.js";
 import {
   VERSION
-} from "./chunk-43KD6K6H.js";
+} from "./chunk-7Q7AYLRO.js";
 import {
   StdbHttpSource,
   formatValue,
@@ -43,7 +43,7 @@ import {
   openEngine,
   ownEntry,
   unreviewedWarning
-} from "./chunk-ERQINWPP.js";
+} from "./chunk-HVTQI2O6.js";
 
 // src/cli.ts
 import fs from "node:fs";
@@ -264,8 +264,8 @@ try {
     const id = flag("--source") ?? cfg.default ?? Object.keys(cfg.sources)[0];
     const entry = id ? ownEntry(cfg.sources, id) : void 0;
     if (!id || !entry) throw new Error("no data source configured for introspect");
-    const { introspect, schemaFromSource } = await import("./introspect-RWCYK4DV.js");
-    const { openSource } = await import("./config-O5A2OMGE.js");
+    const { introspect, schemaFromSource } = await import("./introspect-QTIQIXNN.js");
+    const { openSource } = await import("./config-S27T4PBE.js");
     const { ontology, report } = introspect(await schemaFromSource((await openSource(entry.source)).source), { name: flag("--name") ?? flag("--source") ?? "draft" });
     const out = flag("--out");
     if (out) fs.writeFileSync(out, JSON.stringify(ontology, null, 2) + "\n");

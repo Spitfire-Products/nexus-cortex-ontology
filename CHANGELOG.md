@@ -2,6 +2,20 @@
 
 Releases before 0.2.0 were described in the git log of the monorepo and in the harness's changelogs; this file starts with 0.2.0.
 
+## 0.2.10
+
+Three wrong figures that are on npm, and two small points. Ontology files and configs load unchanged.
+
+**Behaviour changes.** A symbol in a question is read with its meaning or the question is refused (`symbol_not_read`); before, it was dropped, also where some questions were then answered correctly by accident ("open | held", "$500" are refused now: say them in words). A word that only resembles a month is no longer a period. A polite lead-in before "how to" is `not_a_count`. An ordering answer has no count column when it would be 1 in every row (a golden case or a page that read it has to drop it).
+
+- Fixed (on npm): a negation written as a symbol was dropped and the OPPOSITE was answered: "how many jobs != open" counted the open jobs (also `≠`, `!open`, `~open`, `-open`). It is now read as "not open". README "Symbols" says which characters are read, which say nothing and which are refused.
+- Fixed (on npm): "in Marx", "in Mars", "in Marc" were March, "Junk" June, "Decor" December; an emoji or a sign ("how many jobs in 😀") counted everything.
+- Fixed: "can you tell me how to open a job" and the other polite lead-ins (README) are `not_a_count`, not a count of the open jobs.
+- Fixed (library): a `choices` value that is not a string is `refused`, reason `invalid_choice`, not `internal_error`.
+- An ordering answer leaves out the count column when it is 1 in every row.
+- A question with round brackets AND a connective ("and", "or", "nor", "but", `&`, `+`, a comma between conditions) or a negation anywhere in it is refused; brackets in any other question say nothing ("how many (open) jobs").
+- Known: as under 0.2.9 ("approved" read as the column `approved_on`; "how can I get open jobs by customer" and "where do I have open jobs" are `not_a_count`). A dangling "in" at the end ("how many jobs in ?") still counts all jobs, as before. "/" between two values is refused ("north/web"): say "north and web". Two sentences in one question are refused.
+
 ## 0.2.9
 
 A crash on an ordinary word, and the small points of the 0.2.8 validation pass. Ontology files and configs load unchanged.

@@ -36,7 +36,12 @@ export function vocabulary(ont: Ontology, linker: Linker): Vocabulary {
 }
 
 /** 0.2.9: the openings that ask how something is done, or whom to ask */
-const HOW_TO = /^[\s"'“‘(]*(?:(?:please|so|ok|okay|hi|hello|hey)[\s,!:]+)*(how do i|how to|how can i|how should|what is the procedure|what['’]s the procedure|where do i|who do i)(?![a-z0-9])/;
+const OPENINGS = "how do i|how to|how can i|how should|what is the procedure|what['’]s the procedure|where do i|who do i";
+/** 0.2.10: the polite lead-ins an opening may follow (the README lists them): only ones a counting question is answered after too */
+const LEAD_INS = "(?:can|could|would|will) you (?:please )?(?:tell|show) (?:me|us)|(?:tell|show) (?:me|us)|do you know|i (?:need|want) to know|let me know";
+/** 0.2.10: the word order an opening takes after a lead-in ("... how I open a job") */
+const INDIRECT = 'how i|what the procedure is|(?:where|who) i (?:can|should|need to|have to)';
+const HOW_TO = new RegExp(`^[\\s"'“‘(]*(?:(?:please|so|ok|okay|hi|hello|hey)[\\s,!:]+)*(?:(?:${LEAD_INS})[\\s,:]+(?:please[\\s,]+)?(${OPENINGS}|${INDIRECT})|(${OPENINGS}))(?![a-z0-9])`);
 /** the words that ask for a figure after all ("how do I find the number of open jobs") */
 const COUNTING = /(?<![a-z0-9])(?:how many|how much|number of|count|counts|total|totals|sum|average|avg|mean|median|percent|percentage|ratio|share of|amount of|quantity of)(?![a-z0-9])/;
 /**
@@ -45,7 +50,7 @@ const COUNTING = /(?<![a-z0-9])(?:how many|how much|number of|count|counts|total
  */
 export function howTo(question: string, ont: Ontology, now: Date): string[] | undefined {
   const s = preprocess(question); const m = HOW_TO.exec(s);
-  return m && !COUNTING.test(s) && !findCodes(s).length && !parseTime(s, ont.time, now) ? wordsOfQuestion(m[1]!) : undefined;
+  return m && !COUNTING.test(s) && !findCodes(s).length && !parseTime(s, ont.time, now) ? wordsOfQuestion((m[1] ?? m[2])!) : undefined;
 }
 
 /** the question's words, lower-cased, a code kept whole */

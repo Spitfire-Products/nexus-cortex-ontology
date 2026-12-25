@@ -18,6 +18,7 @@ import { defaultZone, isUtc, wallClock } from './time.js';
 import { EXCLUDING, LIMITERS, NEGATORS, NOT_VALUE, codeKey, cuePhrases, dateColumnWords, dimLabel, dimWords, entityWordsOf, escRe, findCodes, groupWords, humanize, namePhrases, negationsIn, skippable, tokOffsets, verbRoot, complementOf, type Tok } from './language.js';
 import { nearest } from './nearest.js';
 import { readGrammar } from './grammar.js';
+import { readSymbols } from './symbols.js';
 
 export interface Resolution {
   status: 'resolved' | 'ambiguous' | 'unanswerable' | 'refused';
@@ -32,7 +33,8 @@ export interface Resolution {
   /** 0.2.8: the governance term that refused the question */ term?: string;
 }
 export interface ResolveOptions { now: Date; /** 0.2.3: the time zone whose days the question's time words mean */ zone?: string; /** mention text -> chosen interpretation id (answers an earlier clarification) */ choices?: Record<string, string>;
-  /** 0.2.0: the level of a definition that carries no `trust` mark (reviewed, or draft in an unapproved source). Only used to break ties between candidates of unequal trust. */ defaultTrust?: Trust; }
+  /** 0.2.0: the level of a definition that carries no `trust` mark (reviewed, or draft in an unapproved source). Only used to break ties between candidates of unequal trust. */ defaultTrust?: Trust;
+  /** 0.2.10: the text is one this module built from a question whose symbols were read already */ symbolsRead?: boolean; }
 
 // ───────────── refusal ─────────────
 const WRITE_PATTERNS: RegExp[] = [
@@ -128,7 +130,7 @@ export function nounCount(text: string, start: number, end: number, entity: stri
   const inside = nouns.filter((n) => n.a >= start && n.b <= end).sort((x, y) => y.b - x.b || x.a - y.a)[0];
   const noun = inside ? text.slice(inside.a, inside.b) : e.synonyms?.find((x) => x.endsWith('s')) ?? humanize(entity);
   const read = (q: string): ReturnType<typeof nounCount> => {
-    const r = resolve(q, ont, linker, opts);
+    const r = resolve(q, ont, linker, { ...opts, symbolsRead: true });
     const more = { ...(r.need ? { need: r.need } : {}), ...(r.probe ? { probe: r.probe } : {}) };
     if (r.query?.exists) return more;   // ("with a ..." is more than a count of this table: no base)
     const metric = r.query?.metric ?? r.definitions.find((d) => d.kind === 'metric')?.id;
@@ -145,6 +147,12 @@ export function nounCount(text: string, start: number, end: number, entity: stri
 export function resolve(question: string, ont: Ontology, linker: Linker, opts: ResolveOptions): Resolution {
   const out: Resolution = { status: 'resolved', clarifications: [], missing: [], interpretation: [], definitions: [], ignored: [] };
   const ref = checkRefusal(question, ont); if (ref) return { ...out, status: 'refused', reason: ref.reason, interpretation: [ref.detail], ...(ref.term ? { term: ref.term } : {}) };
+  // 0.2.10: a symbol is read with its meaning or the question is refused, before any reader that keeps letters and digits only
+  if (!opts.symbolsRead) {
+    const sym = readSymbols(question, ont, linker);
+    if (sym.unread.length) { const missing = sym.why ?? []; return { ...out, status: 'unanswerable', reason: 'symbol_not_read', missing, ignored: [...sym.unread], problems: missing.map((message) => ({ kind: 'operator' as const, message })) }; }
+    question = sym.question;
+  }
   const s = preprocess(question); const mask = new Array<boolean>(s.length).fill(false);
   const consume = (a: number, b: number): void => { for (let i = Math.max(0, a); i < Math.min(s.length, b); i++) mask[i] = true; };
   // by UTF-16 unit, so that offsets stay the same for every script
