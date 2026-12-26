@@ -221,12 +221,13 @@ const library2 = (rows: Array<Record<string, Cell>>, more: (o: Ontology) => void
 const plainRows = (): Array<Record<string, Cell>> => DOCS.map((d, i) => Object.fromEntries([['document_id', i + 1], ...COLUMNS.map((c, k) => [c, d[k]!] as [string, Cell])]));
 
 describe.skipIf(!sqlite)('not revised in the last two years', () => {
-  const before = `revised_on < '2024-01-01'`; const none = 'revised_on IS NULL';
+  /* 0.2.12: "the last two years" runs from the same day two years ago to today */
+  const before = `revised_on < '2024-03-18'`; const none = 'revised_on IS NULL';
   it('with rows that have no date there are two readings: asked, never a figure, and each question offered gives its own figure', async () => {
     expect(n('documents', none)).toBeGreaterThan(0);
     for (const q of ['which documents were not revised in the last two years', 'how many documents were not revised in the last two years', 'documents not revised in the last 2 years', "which documents weren't revised in the last two years", 'documents that have not been revised in the last two years?']) {
       const a = await docs.ask(q); expect([a.status, a.reason, a.rows], show(a)).toEqual(['ambiguous', 'ambiguous_value', []]);
-      const c = a.clarifications![0]!; expect(c.question).toContain(`${n('documents', none)} rows counted here have no revised date (column documents.revised_on)`);
+      const c = a.clarifications![0]!; expect(c.question).toContain(`${n('documents', none)} rows counted here have no revised date.`);
       expect(c.interpretations.map((i) => i.id)).toEqual(['counted', 'left_out']);
       for (const i of c.interpretations) {
         const want = i.id === 'counted' ? n('documents', `${none} OR ${before}`) : n('documents', before);
@@ -240,12 +241,12 @@ describe.skipIf(!sqlite)('not revised in the last two years', () => {
   });
   it('with no empty date among the rows counted there is one reading: the figure', async () => {
     expect(n('documents', 'published_on IS NULL')).toBe(0);
-    await figure(docs, 'documents not published in the last 3 years', n('documents', `published_on < '2023-01-01'`));
+    await figure(docs, 'documents not published in the last 3 years', n('documents', `published_on < '2023-03-18'`));
   });
   it('a date the file calls "last revised" is its definition, and is read before the column', async () => {
     const rows = plainRows().map((r) => ({ ...r, changed_on: r['revised_on'] ?? r['published_on']! }));
     const e = library2(rows, (o) => { o.dimensions['document.changed_on'] = { entity: 'document', column: 'changed_on', type: 'date', synonyms: ['last revised'] }; });
-    const a = await figure(e, 'which documents were not revised in the last two years', n('documents', `COALESCE(revised_on, published_on) < '2024-01-01'`));
+    const a = await figure(e, 'which documents were not revised in the last two years', n('documents', `COALESCE(revised_on, published_on) < '2024-03-18'`));
     expect(a.definitionsUsed.map((d) => d.id)).toContain('document.changed_on');
   });
 });
@@ -282,7 +283,7 @@ describe.skipIf(!sqlite)('who published the most: what the verb counts', () => {
     const e = library2(plainRows(), (o) => { o.metrics['document_published_count'] = metric(['published', 'published documents']); o.metrics['document_not_published_count'] = metric(['not published'], 'draft'); });
     for (const q of ['who published the most', 'who published the most documents', 'which publisher published the most']) {
       const a = await e.ask(q); expect(got(a, 'document_published_count'), show(a)).toEqual(own(`status='released'`));
-      expect(a.summary).toContain('Counted with the definition document_published_count');
+      expect(a.summary).toContain('Counted with the definition "published"');
     }
     const onlyNot = library2(plainRows(), (o) => { o.metrics['document_not_published_count'] = metric(['not published'], 'draft'); });
     await refused(onlyNot, 'who published the most', 'dropped_words');

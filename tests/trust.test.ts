@@ -98,6 +98,11 @@ describe('a 0.1.x ontology file answers exactly as before', () => {
       for (const c of legacy.variants[variant]!) { const got = await e.ask(c.question, c.choices ? { choices: c.choices } : {}); // (0.2.8: the list of what can be asked left `summary`; it is still in `interpretation`, which is compared as it was)
         const now = strip(got) as { explain: string[] };
         // (0.2.11: the statements quote every table and column name, which 0.1.4 did not; nothing else of the line may differ)
+        // (0.2.12: the summary names the kind of a period in words, "calendar quarter"; the field `interpretedTime.kind` is what it was)
+        const worded = now as unknown as { summary: string }; worded.summary = worded.summary.replace(/\(((?:calendar|fiscal) [a-z ]+)\)/g, (_, w: string) => `(${w.replace(/ /g, '_')})`);
+        // (0.2.12: every choice carries an `ask`; 0.1.4 had none)
+        const asked = now as unknown as { clarifications?: Array<{ interpretations: Array<{ ask?: string }> }> };
+        if (asked.clarifications) asked.clarifications = asked.clarifications.map((x) => ({ ...x, interpretations: x.interpretations.map(({ ask: _a, ...i }) => i) }));
         now.explain = now.explain.map((l) => (l.includes('[pushed down] SELECT') ? l.replace(/"([A-Za-z_]\w*)"/g, '$1') : l));
         expect(now, c.question).toEqual({ ...c.answer, summary: c.answer.summary.replace(/ (?:Known metrics|Definitions on [^:]+): .*$/, '') }); }
     });

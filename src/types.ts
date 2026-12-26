@@ -116,6 +116,8 @@ export interface Answer {
   interpretedTime?: { from: string; to: string; kind: string; label?: string; /** 0.2.3 */ zone?: string };
   interpretation: string[]; summary: string; warnings: string[];
   clarifications?: Clarification[]; missing?: string[]; reason?: string; semanticQuery?: SemanticQuery;
+  /** 0.2.12: one sentence for each given `choices` entry that this question never offered and that changed nothing; the answer is the one without it */
+  choicesNotApplied?: string[];
   /** true when the source's ontology is an auto-drafted one nobody has approved yet (config entry `reviewed: false`); `warnings` then carries the fixed sentence. Absent for every other source. */
   unreviewed?: true;
   /** true when words of the question were not used by any definition (they may have been a filter): the figure answers the question WITHOUT them. `ignored` lists them; `warnings` says so. */

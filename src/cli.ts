@@ -126,7 +126,7 @@ try {
     else if (cmd === 'ask') {
       const q = positional.join(' '); if (!q) usage(); // split at the FIRST "=": the key is the word or phrase of the question, everything after it is the reading's id (which may hold "=" itself)
       const choices = Object.fromEntries(flags('--choose').map((c) => { const i = c.indexOf('='); return [c.slice(0, i), c.slice(i + 1)]; }));
-      const a = await engine.ask(q, { choices, ...(has('--allow-partial') ? { allowPartial: true } : {}) }); console.log(has('--json') ? JSON.stringify(a, null, 2) : show(a)); process.exitCode = a.status === 'ok' ? 0 : 1;
+      const a = await engine.ask(q, { choices, ...(has('--allow-partial') ? { allowPartial: true } : {}) }); for (const line of a.choicesNotApplied ?? []) console.error(line); console.log(has('--json') ? JSON.stringify(a, null, 2) : show(a)); process.exitCode = a.status === 'ok' ? 0 : 1;
     } else if (cmd === 'query') {
       const f = positional[0]; if (!f) usage(); const a = await engine.run(JSON.parse(fs.readFileSync(f!, 'utf8'))); console.log(has('--json') ? JSON.stringify(a, null, 2) : show(a)); process.exitCode = a.status === 'ok' ? 0 : 1;
     } else {

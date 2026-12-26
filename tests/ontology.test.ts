@@ -32,7 +32,8 @@ describe('time resolution (by code, relative to an injected now)', () => {
   it('calendar quarters, last/this/previous and counted', () => {
     expect(t('last quarter')).toMatchObject({ from: '2026-07-01', to: '2026-09-30', kind: 'calendar_quarter' });
     expect(t('this quarter')).toMatchObject({ from: '2026-10-01', to: '2026-12-31' });
-    expect(t('last 2 quarters')).toMatchObject({ from: '2026-04-01', to: '2026-09-30' });
+    // (0.2.12: with a number the period runs from the same day N units ago to today; the previous two are the whole quarters)
+    expect(t('last 2 quarters')).toMatchObject({ from: '2026-06-06', to: '2026-12-06', kind: 'rolling_quarters' }); expect(t('previous 2 quarters')).toMatchObject({ from: '2026-04-01', to: '2026-09-30' });
     expect(t('Q1 2026')).toMatchObject({ from: '2026-01-01', to: '2026-03-31' }); expect(t('in q3')).toMatchObject({ from: '2026-07-01' });
   });
   it('fiscal quarters follow the fiscal year start month, and differ from calendar ones', () => {

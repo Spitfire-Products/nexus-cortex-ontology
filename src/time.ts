@@ -31,6 +31,20 @@ function yearRange(now: Date, kind: 'calendar' | 'fiscal', fyStart: number, offs
 }
 function weekRange(now: Date, offset: number): TimeRange { const dow = (now.getUTCDay() + 6) % 7; const mon = addDaysIso(isoDate(now), -dow + 7 * offset); return { from: mon, to: addDaysIso(mon, 6), kind: 'calendar_week', label: `week of ${mon} (Mon-Sun)` }; }
 
+/** 0.2.12: the calendar day `n` units before `day`: the same day of the month, or the last day of a month that has no such day */
+export function unitsBefore(day: string, unit: 'week' | 'month' | 'quarter' | 'year', n: number): string {
+  const [y, m, d] = day.split('-').map(Number) as [number, number, number];
+  if (unit === 'week') { const back = addDaysIsoSafe(day, -7 * n); return back < EARLIEST ? EARLIEST : back; }
+  const months = y * 12 + (m - 1) - n * (unit === 'month' ? 1 : unit === 'quarter' ? 3 : 12); const year = Math.floor(months / 12); const month = months - year * 12;
+  if (year < 100) return EARLIEST;
+  return ymd(year, month, Math.min(d, Number(ymd(year, month + 1, 0).slice(8))));
+}
+const EARLIEST = '0100-01-01';
+const addDaysIsoSafe = (day: string, n: number): string => (Math.abs(n) > 700_000 ? EARLIEST : addDaysIso(day, n));
+
+/** 0.2.12: the period's kind as words for a person (the kind itself stays in `interpretedTime`) */
+export const periodWords = (kind: string): string => (kind.startsWith('rolling_') ? 'today included' : kind === 'previous_days' ? 'today not included' : kind.endsWith('_ytd') ? `${kind.slice(0, -4)} year to date` : kind.replace(/_/g, ' '));
+
 /** a count no calendar holds, or none at all, is not a period; "last day" / "past day" with no number has no one meaning (yesterday, today, the last 24 hours) and is left for the resolver to refuse */
 function readable(rel: RegExpExecArray): boolean {
   const [, , dir, count, , unit] = rel; if (dir === 'this' || dir === 'current') return true;
@@ -63,6 +77,12 @@ export function parseTime(q: string, cfg: TimeCfg | undefined, now: Date): TimeM
   if (rel && readable(rel)) {
     const dir = rel[2]!; const n = rel[3] ? (NUM_WORDS[rel[3]] ?? Number(rel[3])) : 1; const unit = rel[5]!; const k = qual(rel[1], rel[4]); const cur = dir === 'this' || dir === 'current';
     const off = cur ? 0 : -1; let range: TimeRange | undefined;
+    // 0.2.12: "last / past N weeks | months | quarters | years", with a number: from the same calendar day N units ago up to and including today. Without a number, with
+    // "previous" / "prior", or with "fiscal" / "calendar": whole periods before the current one, as before
+    if ((dir === 'last' || dir === 'past') && rel[3] && unit !== 'day' && !rel[1] && !rel[4]) {
+      const from = unitsBefore(today, unit as 'week' | 'month' | 'quarter' | 'year', n);
+      return { matched: rel[0], range: { from, to: today, kind: `rolling_${unit}s`, label: `last ${n} ${unit}${n === 1 ? '' : 's'} (${from} to ${today}, today included)` } };
+    }
     if (unit === 'quarter') range = n === 1 || cur ? quarterRange(now, k, fyStart, off) : (() => { const a = quarterRange(now, k, fyStart, -n); const b = quarterRange(now, k, fyStart, -1); return { from: a.from, to: b.to, kind: `${k}_quarters`, label: `last ${n} ${k} quarters (${a.from} to ${b.to})` }; })();
     else if (unit === 'month') range = n === 1 || cur ? monthRange(now, off) : (() => { const a = monthRange(now, -n); const b = monthRange(now, -1); return { from: a.from, to: b.to, kind: 'calendar_months', label: `last ${n} months (${a.from} to ${b.to})` }; })();
     else if (unit === 'year') range = n === 1 || cur ? yearRange(now, k, fyStart, off) : (() => { const a = yearRange(now, k, fyStart, -n); const b = yearRange(now, k, fyStart, -1); return { from: a.from, to: b.to, kind: `${k}_years`, label: `last ${n} ${k} years (${a.from} to ${b.to})` }; })();

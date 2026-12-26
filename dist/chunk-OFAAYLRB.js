@@ -5,14 +5,14 @@ import {
   proposalsFile,
   propose,
   readProposals
-} from "./chunk-MNISHQGN.js";
+} from "./chunk-YAIXCJL5.js";
 import {
   SetupError,
   defaultWho,
   mutateOntology,
   needWritable,
   resolveSource
-} from "./chunk-GSLWR4SS.js";
+} from "./chunk-G26Z5T4M.js";
 import {
   FILLER,
   OPERATOR_WORDS,
@@ -30,7 +30,7 @@ import {
   revisionsDir,
   stem,
   validateOntology
-} from "./chunk-K4J2NN6B.js";
+} from "./chunk-DHRRFXQR.js";
 
 // src/eval.ts
 import fs from "node:fs";
@@ -83,6 +83,11 @@ function checkCase(c, a) {
 async function runEval(engine, cases, oracle) {
   const rep = { lineage: { pass: 0, of: 0 }, cases: cases.length, execution: { pass: 0, of: 0 }, ambiguity: { pass: 0, of: 0 }, unanswerable: { pass: 0, of: 0 }, refusal: { pass: 0, of: 0 }, results: [] };
   for (const c of cases) {
+    if (!c || typeof c.question !== "string" || !c.expect || typeof c.expect !== "object") {
+      rep.execution.of++;
+      rep.results.push({ question: String(c?.question ?? "(no question)"), pass: false, category: "execution", got: "refused", why: 'malformed golden case: it needs a "question" and an "expect" with a "status"; it was not run' });
+      continue;
+    }
     engine.setNow(c.now ? new Date(c.now) : void 0);
     const before = engine.guarded.log.length;
     const a = await engine.ask(c.question, c.choices ? { choices: c.choices } : {});
@@ -401,4 +406,4 @@ export {
   replay,
   formatReplay
 };
-//# sourceMappingURL=chunk-V2NJKGDU.js.map
+//# sourceMappingURL=chunk-OFAAYLRB.js.map

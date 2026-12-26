@@ -8,14 +8,14 @@
  */
 import type { Clarification, DefinitionUsed, Ontology, SemanticFilter, SemanticQuery, Trust } from './types.js';
 import { trustOf, trustRank } from './trust.js';
-import type { Cluster, Linker } from './linker.js';
+import { asTyped, type Cluster, type Linker } from './linker.js';
 import { ownJoins, reachableDimensions, reachableEntities } from './graph.js';
 import { exprRefs, metricText } from './ontology.js';
 import { parseTime } from './time.js';
 import { FILLER, STOP, contentTokens, ownEntry, preprocess, stem, stripInvisible, tokenize } from './util.js';
 import { operatorsIn } from './operators.js';
 import { defaultZone, isUtc, wallClock } from './time.js';
-import { CMP, EXCLUDING, LIMITERS, NEGATORS, NOT_VALUE, codeKey, cuePhrases, dateColumnWords, dimLabel, dimWords, entityWordsOf, escRe, findCodes, groupWords, humanize, namePhrases, negationsIn, skippable, tokOffsets, verbRoot, complementOf, type Tok } from './language.js';
+import { CMP, EXCLUDING, LIMITERS, NEGATORS, NOT_VALUE, hasFlagName, codeKey, cuePhrases, dateColumnWords, dimLabel, dimWords, entityWordsOf, escRe, findCodes, groupWords, humanize, namePhrases, negationsIn, skippable, tokOffsets, verbRoot, complementOf, type Tok } from './language.js';
 import { nearest } from './nearest.js';
 import { readGrammar } from './grammar.js';
 import { ASKS, readSymbols, symbolValues } from './symbols.js';
@@ -672,6 +672,30 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
   for (const i of chosen.idx) consume(toks0[i]!.start, toks0[i]!.end);
   for (const [a, b] of negs0) if (a !== b && chosen.idx.includes(b)) consume(toks0[a]!.start, toks0[a]!.end);   // "don't" read as "not": both halves are used
   if (exists) consume(subject!.start, subject!.end);
+  // 2c. (0.2.12) "total <number column>" asks for the column added up, never for a number of rows. A sum your definitions already have over that column, with the
+  // count's own conditions, is used and named; with none the word "total" is not read and there is no figure
+  let unsummed: { start: number; end: number; message: string } | undefined;
+  if ((metric.agg === 'count' || metric.agg === 'count_distinct') && !howMuchAsked) {
+    const nums = reachableDimensions(ont, metricId).filter((id) => ont.dimensions[id]!.type === 'number' && !hasFlagName(ont.dimensions[id]!));
+    const nounWords = new Set(Object.entries(ont.entities).flatMap(([id, e]) => [humanize(id), ...(e.synonyms ?? [])].map((x) => x.toLowerCase())));
+    const words = [...new Set(nums.flatMap((id) => dimWords(ont, id)))].filter((w) => !nounWords.has(w)).sort((a, b) => b.length - a.length);
+    const W = words.map(escRe).join('|');
+    const found = words.length ? new RegExp(`(?<![a-z0-9])(?:(?:total|sum)(?:\\s+(?:of|for))?(?:\\s+(?:the|all|our|their|a|an))?\\s+(${W})|(${W})\\s+(?:total|sum))(?![a-z0-9])`).exec(view()) : null;
+    // ("how many jobs with a total offset under 5": the words describe the column of a condition, and the rows are what is counted)
+    if (found && !(counting && /^\s*(?:is\s+)?(?:(?:over|under|above|below|between|at least|at most|more than|less than)(?![a-z])|[=]|-?\d)/.test(view().slice(found.index + found[0].length)))) {
+      const word = found[1] ?? found[2]!; const dims = nums.filter((id) => dimWords(ont, id).includes(word));
+      const same = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
+      const sums = dims.length === 1 ? Object.entries(ont.metrics).filter(([, m]) => m.agg === 'sum' && m.base === metric.base && m.expr === `${ont.dimensions[dims[0]!]!.entity}.${ont.dimensions[dims[0]!]!.column}` && same(m.where, metric.where) && same(m.joins, metric.joins)).map(([id]) => id) : [];
+      const sum = sums.find((id) => /_total$/.test(id)) ?? (sums.length === 1 ? sums[0] : undefined);
+      const column = ont.dimensions[dims[0]!]!.column;
+      // (a count the person chose is not exchanged for another: that choice then has no figure)
+      if (sum && !exists && !picked) {
+        out.interpretation.push(`"${found[0]}" asks for the column added up: ${sum} (${metricText(ont, sum)}) instead of the row count ${metricId}`);
+        (out.reads ??= []).push(`"${found[0]}" is the sum of ${column}.`);
+        metricId = sum; metric = ont.metrics[sum]!;
+      } else unsummed = { start: found.index, end: found.index + found[0].length, message: `"total" is not read: no definition here sums ${dimLabel(ont, dims[0]!)} for what this question counts, and a number of rows is not that total` };
+    }
+  }
   let metricToks = chosen.idx.map((i) => toks0[i]!);
   // (0.2.7) "not procedures", "documents that are not procedure documents": the negation stands right before the exact words of a filtered count, so the
   // rows of the count the question's noun names are counted but those (`nounCount`, `complementOf`)
@@ -742,6 +766,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
   const problem = (kind: NonNullable<Resolution['problems']>[number]['kind'], message: string, a: number, b: number): void => { problems.push({ kind, message }); lose(a, b); };
   let whereSpan: [number, number] | undefined;
   if (noRest) problem('negation', noRest.message, noRest.start, noRest.end);
+  if (unsummed) { loose.push({ start: unsummed.start, word: 'total' }); problem('operator', unsummed.message, unsummed.start, unsummed.end); }
   if (whereGroup) { groupBy.push(whereGroup); const wi = s.search(/(?<![a-z0-9])where(?![a-z0-9])/); if (wi >= 0) { consume(wi, wi + 5); whereSpan = [wi, wi + 5]; } out.interpretation.push(`"where" -> grouped by ${whereGroup}`); out.definitions.push({ id: whereGroup, kind: 'dimension', definition: `${dimOf(whereGroup).entity}.${dimOf(whereGroup).column}` }); }
 
   // 3. time needs a time dimension
@@ -767,7 +792,7 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
     time = { ...time, dimension: timeDim };
     out.definitions.push({ id: 'time', kind: 'time', definition: `${time.label}: ${time.from} to ${time.to} inclusive on ${timeDim}` });
     // a range of days says how many, whether today is one of them and, in the same line, its zone (every other period keeps its line, and the zone line below)
-    const days = time.kind === 'rolling_days' ? `, ${(Date.parse(time.to) - Date.parse(time.from)) / 86_400_000 + 1} calendar day(s), today included) in time zone ${zone}` : time.kind === 'previous_days' ? `, today not included) in time zone ${zone}` : ')';
+    const days = time.kind === 'rolling_days' ? `, ${(Date.parse(time.to) - Date.parse(time.from)) / 86_400_000 + 1} calendar day(s), today included) in time zone ${zone}` : time.kind === 'previous_days' ? `, today not included) in time zone ${zone}` : time.kind.startsWith('rolling_') ? ', today included)' : ')';
     out.interpretation.push(`time "${time.kind}" -> ${time.from}..${time.to} (inclusive${days}, resolved by code from now=${localNow.toISOString().slice(0, 10)}${ont.time?.defaultQuarter ? `; quarters default to ${ont.time.defaultQuarter}` : ''}`);
     if (!isUtc(zone) || /day|week/.test(time.kind)) out.interpretation.push(`time zone ${zone}: ${time.from}..${time.to} are calendar days there`);
   }
@@ -902,7 +927,10 @@ export function resolve(question: string, ont: Ontology, linker: Linker, opts: R
   const siblings = (dims: string[]): string[] => linkedAll.filter((x) => !dims.includes(x) && dims.some((d) => tiedBy(d, x)));
   const otherSpellings = (cl: Cluster): string => ([...cl.raws].filter((r) => r !== cl.label).length ? ` (also stored as: ${[...cl.raws].filter((r) => r !== cl.label).slice(0, 6).join(', ')})` : '');
   /** one value, from the hits of an exact (or whole-code) lookup */
-  const addExact = (hits: Hit[], text: string, start: number, end: number, cueStart?: number): Mention | undefined => {
+  const addExact = (found: Hit[], text: string, start: number, end: number, cueStart?: number): Mention | undefined => {
+    // 0.2.12: within one column, the value written as the question writes it ("pre-approved") is the one meant: the others differ in punctuation only
+    const typed = asTyped(s.slice(start, end)); const written = (h: Hit): boolean => [h.cl.label, ...h.cl.raws].some((r) => asTyped(r) === typed);
+    const hits = found.length < 2 || ownEntry(choices, text) !== undefined ? found : found.filter((h) => written(h) || !found.some((x) => x.d === h.d && written(x)));
     const pick = hits.length === 1 ? hits[0] : hits.find((h) => `${h.d}=${h.cl.label}` === ownEntry(choices, text));
     if (!pick) { out.clarifications.push({ kind: 'value', mention: text, question: `"${text}" matches more than one value. Which do you mean?`, interpretations: hits.map((h) => ({ id: `${h.d}=${h.cl.label}`, label: `${h.cl.label} (${h.d})` })) }); return undefined; }
     const note = `"${text}" -> ${pick.d} = ${pick.cl.label}${otherSpellings(pick.cl)}`; out.interpretation.push(note);

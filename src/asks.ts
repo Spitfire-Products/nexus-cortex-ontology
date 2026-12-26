@@ -7,6 +7,7 @@
  *  - a negated period: "documents not revised in the last two years"
  *  - what needs something: "how many documents need review this month"
  *  - one record's cell: "who wrote AB-1", "when is the next review of AB-1", "is AB-1 current"
+ * 0.2.12: and where "no." means number (`numberWords`), which column points at another record, and the one-word negations.
  */
 import type { Ontology } from './types.js';
 import { NEGATORS, dateColumnWords, dimLabel, dimWords, findCodes, humanize, verbRoot } from './language.js';
@@ -208,3 +209,62 @@ export function parseCell(question: string, ont: Ontology): CellAsk | undefined 
   if ((m = /^(?:(?:what is|what's) )?(?:the )?(.+?) (?:of|for) @$/.exec(q))) { const dims = columnsNamed(ont, m[1]!); return dims.length ? column(m[1]!, dims) : undefined; }
   return undefined;
 }
+
+// ───────────── "no." that means number (0.2.12) ─────────────
+export interface NumberWord {
+  /** where the word stands in the question */ start: number; end: number;
+  /** the word as written with what follows it ("no. AB-1") */ mention: string;
+  /** the question with the word taken out: "form AB-1" */ without: string;
+  /** the question with "not" in its place */ negated: string;
+  /** the words before it are a column that could be negated ("grade no 5"), or a column of the counted table holds what follows: both readings are possible */ both: boolean;
+  /** a bare number straight after a table's noun ("jobs no 5"): no column says which number, so there is no reading at all */ unread?: true;
+}
+/** after the number: a unit or a span makes it a quantity, not a record's number */
+const UNIT_AFTER = /^\s*(?:(?:mm|cm|ft|inch|inches|days?|weeks?|months?|quarters?|years?|hours?|minutes?|times|percent)(?![\p{L}\p{N}])|%|or\s+(?:more|less|fewer)(?![\p{L}]))/iu;
+/**
+ * "no", "no.", "nr", "nr." and "#" mean NUMBER where they directly follow an entity noun or a column's word and stand directly before a token with a digit ("form no. AB-1",
+ * "code # 17"). Read as a negation before, "forms no. AB-1" counted every OTHER form. `holds` = does this column hold the token; `written` = is a stored value
+ * spelled like this, spaces and dots aside ("No 5")?
+ */
+export function numberWords(question: string, ont: Ontology, holds: (dim: string, token: string) => boolean, written: (spelling: string) => boolean): NumberWord[] {
+  const lower = question.toLowerCase(); if (lower.length !== question.length) return [];
+  const out: NumberWord[] = [];
+  const ending = (head: string, phrase: string): boolean => head.endsWith(phrase) && !/[\p{L}\p{N}_]/u.test(head[head.length - phrase.length - 1] ?? '');
+  for (const m of lower.matchAll(/(?:(?<![\p{L}\p{N}_])(?:no|nr)(?![\p{L}\p{N}_])\.?|#)\s*/gu)) {
+    const start = m.index!; const end = start + m[0].length;
+    const token = /^[\p{L}\p{N}]+(?:[-_/.][\p{L}\p{N}]+)*/u.exec(lower.slice(end))?.[0];
+    if (!token || !/\p{N}/u.test(token) || /^\d{4}-\d{2}(?:-\d{2})?$/.test(token) || UNIT_AFTER.test(lower.slice(end + token.length)) || UNIT_AFTER.test(token.replace(/^\d+[-]?/, ''))) continue;
+    const word = m[0].trim().replace(/\.$/, '');
+    // a stored value may itself be written so ("No 5")
+    if (written(`${m[0]}${token}`)) continue;
+    const head = lower.slice(0, start).replace(/\s+/g, ' ').trimEnd();
+    const nouns = Object.keys(ont.entities).filter((e) => nounsOf(ont, e).some((n) => ending(head, n)));
+    const columns = Object.keys(ont.dimensions).filter((id) => dimWords(ont, id).some((w) => ending(head, w) || (w.endsWith(' number') && ending(head, w.slice(0, -7)))));
+    if (!nouns.length && !columns.length) continue;
+    // the negation could be meant: of a column named before the word, or of a column of the named table that holds the token (a column that points at a record is not one)
+    const named = columns.filter((id) => { const d = ont.dimensions[id]!; return !identifierKind(ont, id) && (d.type === 'number' || holds(id, token)); });
+    const held = columns.length ? [] : Object.keys(ont.dimensions).filter((id) => { const d = ont.dimensions[id]!; return nouns.includes(d.entity) && d.type === 'string' && !identifierKind(ont, id) && !pointsElsewhere(ont, id) && holds(id, token); });
+    // a BARE number is no code: without the word it would be read as any stored "5". After "<words> number" of a record's own number column it is that column's
+    // value; after another column's name it is that column's; after a table's noun alone there is nothing it can name
+    let put = ''; let unread = false;
+    if (/^\d+(?:\.\d+)?$/.test(token)) {
+      if (Object.keys(ont.dimensions).some((id) => identifierKind(ont, id) && dimWords(ont, id).some((w) => w.endsWith(' number') && ending(head, w.slice(0, -7))))) put = 'number ';
+      else if (!columns.length) { if (word === '#') continue; unread = true; }   // ("#5" is refused as a symbol already)
+    }
+    const tail = question.slice(end); const lead = question.slice(0, start).replace(/\s*$/, ' ');
+    out.push({ start, end, mention: question.slice(start, end + token.length).trim(), without: `${lead}${put}${tail}`, negated: `${lead}not ${tail}`, both: !put && named.length + held.length > 0, ...(unread ? { unread: true as const } : {}) });
+  }
+  return out;
+}
+
+// ───────────── a column that holds text, or points at another record (0.2.12) ─────────────
+const POINTING = new Set([...NEVER_OWN, 'replacement', 'linked', 'link', 'links', 'refers', 'references', 'referenced', 'obsoletes', 'predecessor', 'successor', 'child', 'children', 'cites', 'mentions']);
+export const pointsElsewhere = (ont: Ontology, id: string): boolean => columnTokens(ont.dimensions[id]!.column).some((t) => POINTING.has(t));
+
+/** 0.2.12: one word that carries its negation as a prefix, and the word without it (printed in the README): "is AB-3 unapproved" is asked back as "not approved" is */
+export const PREFIXED: Readonly<Record<string, string>> = Object.fromEntries([
+  ...['approved', 'signed', 'verified', 'confirmed', 'resolved', 'reviewed', 'published', 'released', 'checked', 'available', 'acceptable', 'satisfactory', 'safe', 'controlled', 'paid', 'assigned', 'completed', 'current', 'authorised', 'authorized'].map((w) => [`un${w}`, w]),
+  ...['active', 'complete', 'valid', 'correct', 'accurate', 'effective'].map((w) => [`in${w}`, w]),
+  ...['approved', 'allowed', 'qualified', 'continued'].map((w) => [`dis${w}`, w]),
+  ...['conforming', 'compliant', 'conformant', 'active', 'current', 'approved'].map((w) => [`non${w}`, w]),
+]);

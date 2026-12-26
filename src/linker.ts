@@ -9,7 +9,9 @@ import { cell, normKey, tokenize } from './util.js';
 import { maxRows } from './ontology.js';
 import { codeKey, hasFlagName, isFlagNamed } from './language.js';
 
-export interface Cluster { dimension: string; label: string; raws: Set<string>; }
+export interface Cluster { dimension: string; label: string; raws: Set<string>; /** 0.2.12: the file's own value list: its spellings are one value by its word */ declared?: true; }
+/** 0.2.12: a value as typed, the case and the spacing aside: punctuation counts */
+export const asTyped = (v: unknown): string => String(v).toLowerCase().replace(/\s+/g, ' ').trim();
 /** what a column holds, for "with X" / "no X" (0.2.2) */
 export type ColumnKind =
   | { kind: 'yesno'; yes: unknown[]; no: unknown[]; /** a "no" value is stored somewhere */ noStored: boolean; hasBlank: boolean }
@@ -35,7 +37,7 @@ export class Linker {
   private seed(dim: string, canon: Record<string, string[]>, strip: string[]): DimIndex {
     const ix: DimIndex = { strip, byKey: new Map(), clusters: [], sampled: false };
     for (const [label, aliases] of Object.entries(canon)) {
-      const c: Cluster = { dimension: dim, label, raws: new Set([label, ...aliases]) }; ix.clusters.push(c);
+      const c: Cluster = { dimension: dim, label, raws: new Set([label, ...aliases]), declared: true }; ix.clusters.push(c);
       for (const a of [label, ...aliases]) { const k = normKey(a, strip); if (!k) continue; const arr = ix.byKey.get(k) ?? []; if (!arr.includes(c)) arr.push(c); ix.byKey.set(k, arr); }
     }
     return ix;
@@ -51,8 +53,11 @@ export class Linker {
           const k = normKey(raw, ix.strip); const hit = ix.byKey.get(k);
           // 0.2.11: "x>y" and "x<y" are two values, not two spellings of one (their letters are the same)
           const alike = hit?.filter((c) => c.raws.has(raw) || [...c.raws].some((r) => comparing(r) === comparing(raw)));
-          if (alike?.length === 1) alike[0]!.raws.add(raw);
-          else if (!hit || !alike!.length) { const c: Cluster = { dimension: id, label: raw, raws: new Set([raw]) }; ix.clusters.push(c); if (k) ix.byKey.set(k, [...(hit ?? []), c]); }
+          // 0.2.12: two stored values that differ by punctuation ("A-5", "A5") are two values. One value: the same text (case, spacing and the file's strip words aside), or a spelling of a value the file declares
+          const bare = (x: string): string => asTyped(ix.strip.reduce((t, w) => t.replace(new RegExp(`(?<![\\p{L}\\p{N}])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'giu'), ' '), x));
+          const same = alike?.filter((c) => c.declared || [...c.raws].some((r) => bare(r) === bare(raw)));
+          if (same?.length === 1) same[0]!.raws.add(raw);
+          else if (!hit || !same!.length) { const c: Cluster = { dimension: id, label: raw, raws: new Set([raw]) }; ix.clusters.push(c); if (k) ix.byKey.set(k, [...(hit ?? []), c]); }
         }
         ix.sampled = true;
       } catch (e) { this.problems.push(`value sampling skipped for ${id}: ${(e as Error).message}`); }
@@ -61,7 +66,11 @@ export class Linker {
   has(dim: string): boolean { return this.idx.has(dim); }
   clusters(dim: string): Cluster[] { return this.idx.get(dim)?.clusters ?? []; }
   /** clusters whose normalised key equals the normalised mention (may be 2+ = value ambiguity) */
-  lookup(dim: string, mention: string): Cluster[] { const ix = this.idx.get(dim); if (!ix) return []; const k = normKey(mention, ix.strip); return k ? ix.byKey.get(k) ?? [] : []; }
+  lookup(dim: string, mention: string): Cluster[] { const ix = this.idx.get(dim); if (!ix) return []; const k = normKey(mention, ix.strip); return k ? this.exactly(ix.byKey.get(k) ?? [], mention) : []; }
+  /** 0.2.12: of several values that fold to the same letters and digits, the ONE written as the mention is; where none or several are, all of them (asked back) */
+  private exactly(found: Cluster[], mention: string): Cluster[] {
+    if (found.length < 2) return found; const want = asTyped(mention); const own = found.filter((c) => [c.label, ...c.raws].some((r) => asTyped(r) === want)); return own.length === 1 ? own : found;
+  }
   /** Clusters one of whose spellings CONTAINS every word of the mention ("304 tube" -> "304 tube 2.0x0.083", "304 tube 1.5x0.065"). Only used when no spelling equals the mention; empty when it would be too vague (more than 25 clusters). */
   lookupPartial(dim: string, mention: string): Cluster[] {
     const ix = this.idx.get(dim); if (!ix) return [];
@@ -72,7 +81,11 @@ export class Linker {
   }
   /** clusters with a spelling that is the WHOLE code (the same letter / digit groups in order; separators and case do not matter), never a part of one */
   lookupCode(dim: string, code: string): Cluster[] {
-    const want = codeKey(code); return want ? this.clusters(dim).filter((c) => [c.label, ...c.raws].some((r) => codeKey(r) === want)) : [];
+    const want = codeKey(code); const found = want ? this.clusters(dim).filter((c) => [c.label, ...c.raws].some((r) => codeKey(r) === want)) : [];
+    if (!found.length) return found;
+    // 0.2.12: "A-5" is the stored "A-5". Only where no value is so written, the values that differ from it in punctuation alone are all of them ("A5" too)
+    const typed = asTyped(code); const own = found.filter((c) => [c.label, ...c.raws].some((r) => asTyped(r) === typed)); if (own.length === 1) return own;
+    const folded = new Set([...found, ...found.flatMap((c) => this.idx.get(dim)!.byKey.get(normKey(c.label, this.idx.get(dim)!.strip)) ?? [])]); return [...folded];
   }
   /** the dimensions without a value list that hold this word; undefined = not asked yet */
   holders(word: string): string[] | undefined { return this.held.get(word); }
@@ -136,7 +149,7 @@ export class Linker {
   /** canonical label of a stored raw value (grouping) */
   canonical(dim: string, raw: unknown): string {
     const ix = this.idx.get(dim); if (!ix || raw === null || raw === undefined) return String(raw);
-    const hit = ix.byKey.get(normKey(String(raw), ix.strip)); return hit?.length === 1 ? hit[0]!.label : String(raw);
+    const hit = ix.byKey.get(normKey(String(raw), ix.strip)); return hit?.length === 1 ? hit[0]!.label : hit?.find((c) => c.raws.has(String(raw)))?.label ?? String(raw);
   }
   /** normaliser used by joins that compare keys across tables with different spellings */
   normalizer(dim: string): (v: unknown) => string { return (v) => this.canonical(dim, v); }

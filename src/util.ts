@@ -49,7 +49,8 @@ export function normKey(raw: string, strip: readonly string[] = []): string {
 }
 /** The one sentence every answer from a not-yet-approved, auto-drafted ontology carries (config entry `reviewed: false`). */
 export const unreviewedWarning = (source: string): string => `These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve ${source}).`;
-export const ident = (s: string): string => { if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(s)) throw new Error(`unsafe identifier: ${s}`); return s; };
+/** 0.2.12: a name may hold single spaces between its words: every identifier is quoted where it is written */
+export const ident = (s: string): string => { if (!/^[A-Za-z_](?: ?[A-Za-z0-9_])*$/.test(s)) throw new Error(`unsafe identifier: ${s}`); return s; };
 
 /** 0.2.11: an identifier as it stands in SQL text, quoted: a table or column may be named with a reserved word ("then", "order", "group") */
 export const quoted = (s: string): string => `"${ident(s)}"`;

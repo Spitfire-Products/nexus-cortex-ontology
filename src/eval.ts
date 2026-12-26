@@ -50,6 +50,10 @@ export type Oracle = (name: string) => Promise<{ value?: number; rows?: Row[] }>
 export async function runEval(engine: OntologyEngine, cases: GoldenCase[], oracle?: Oracle): Promise<EvalReport> {
   const rep: EvalReport = { lineage: { pass: 0, of: 0 }, cases: cases.length, execution: { pass: 0, of: 0 }, ambiguity: { pass: 0, of: 0 }, unanswerable: { pass: 0, of: 0 }, refusal: { pass: 0, of: 0 }, results: [] };
   for (const c of cases) {
+    // 0.2.12: a case that says nothing to expect is its own error line; the others still run
+    if (!c || typeof c.question !== 'string' || !c.expect || typeof c.expect !== 'object') {
+      rep.execution.of++; rep.results.push({ question: String(c?.question ?? '(no question)'), pass: false, category: 'execution', got: 'refused', why: 'malformed golden case: it needs a "question" and an "expect" with a "status"; it was not run' }); continue;
+    }
     engine.setNow(c.now ? new Date(c.now) : undefined);
     const before = engine.guarded.log.length; const a = await engine.ask(c.question, c.choices ? { choices: c.choices } : {}); const lin = sourcesMatchGuard(a, engine.guarded.log.slice(before));
     let cc = c; let expected: unknown;

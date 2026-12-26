@@ -11,14 +11,14 @@ import {
   replay,
   runEval,
   uncertify
-} from "./chunk-V2NJKGDU.js";
+} from "./chunk-OFAAYLRB.js";
 import {
   acceptAll,
   formatProposals,
   formatReview,
   listProposals,
   reviewProposal
-} from "./chunk-MNISHQGN.js";
+} from "./chunk-YAIXCJL5.js";
 import {
   SetupError,
   approveDraft,
@@ -32,10 +32,10 @@ import {
   isReadOnly,
   listSources,
   removeSource
-} from "./chunk-GSLWR4SS.js";
+} from "./chunk-G26Z5T4M.js";
 import {
   VERSION
-} from "./chunk-7TO5OKDT.js";
+} from "./chunk-N33X7GUT.js";
 import {
   StdbHttpSource,
   formatValue,
@@ -44,7 +44,7 @@ import {
   ownEntry,
   renderSelect,
   unreviewedWarning
-} from "./chunk-K4J2NN6B.js";
+} from "./chunk-DHRRFXQR.js";
 
 // src/cli.ts
 import fs from "node:fs";
@@ -266,8 +266,8 @@ try {
     const id = flag("--source") ?? cfg.default ?? Object.keys(cfg.sources)[0];
     const entry = id ? ownEntry(cfg.sources, id) : void 0;
     if (!id || !entry) throw new Error("no data source configured for introspect");
-    const { introspect, schemaFromSource } = await import("./introspect-DBQPDNLO.js");
-    const { openSource } = await import("./config-DO7WVM4T.js");
+    const { introspect, schemaFromSource } = await import("./introspect-PVGZVQH6.js");
+    const { openSource } = await import("./config-77KLR23W.js");
     const { ontology, report } = introspect(await schemaFromSource((await openSource(entry.source)).source), { name: flag("--name") ?? flag("--source") ?? "draft" });
     const out = flag("--out");
     if (out) fs.writeFileSync(out, JSON.stringify(ontology, null, 2) + "\n");
@@ -304,6 +304,7 @@ REVIEW NOTES:
           return [c.slice(0, i), c.slice(i + 1)];
         }));
         const a = await engine.ask(q, { choices, ...has("--allow-partial") ? { allowPartial: true } : {} });
+        for (const line of a.choicesNotApplied ?? []) console.error(line);
         console.log(has("--json") ? JSON.stringify(a, null, 2) : show(a));
         process.exitCode = a.status === "ok" ? 0 : 1;
       } else if (cmd === "query") {

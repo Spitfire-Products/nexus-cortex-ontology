@@ -519,12 +519,14 @@ describe.runIf(sqlite)('invariants over "the last N days / weeks / months"', () 
         add('t-today', `how many parcels ${verb} yesterday`, count(verb, day(-1), day(-1)));
         const monday = -((new Date(`${today}T00:00:00Z`).getUTCDay() + 6) % 7);
         add('t-weeks', `how many parcels ${verb} last week`, count(verb, day(monday - 7), day(monday - 1)));
-        for (const n of [1, 2, 3]) for (const lead of ['in the last', 'in the past']) add('t-weeks', `how many parcels ${verb} ${lead} ${n} weeks`, count(verb, day(monday - 7 * n), day(monday - 1)));
+        // (0.2.12: a numbered period runs from the same day N units ago to today; the previous N are whole weeks)
+        for (const n of [1, 2, 3]) { for (const lead of ['in the last', 'in the past']) add('t-weeks', `how many parcels ${verb} ${lead} ${n} weeks`, count(verb, day(-7 * n), day(0))); add('t-weeks', `how many parcels ${verb} in the previous ${n} weeks`, count(verb, day(monday - 7 * n), day(monday - 1))); }
       }
       const month = (o: number): string => new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 1 + o, 1)).toISOString().slice(0, 10);
       const before = new Date(Date.parse(`${month(0)}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
       add('t-months', 'how many parcels packed last month', count('packed', month(-1), before));
-      for (const n of [1, 2, 3]) for (const lead of ['in the last', 'in the past']) add('t-months', `how many parcels packed ${lead} ${n} months`, count('packed', month(-n), before));
+      const sameDay = (n: number): string => { const first = month(-n); const last = new Date(Date.parse(`${month(1 - n)}T00:00:00Z`) - 86400000).getUTCDate(); return `${first.slice(0, 8)}${String(Math.min(Number(today.slice(8)), last)).padStart(2, '0')}`; };
+      for (const n of [1, 2, 3]) { for (const lead of ['in the last', 'in the past']) add('t-months', `how many parcels packed ${lead} ${n} months`, count('packed', sameDay(n), today)); add('t-months', `how many parcels packed in the previous ${n} months`, count('packed', month(-n), before)); }
       add('t-huge', 'how many parcels packed in the last 999999999 days', null);
       // a day named in the question, on the date column and on the column of date-times
       for (const verb of ['packed', 'sent']) {

@@ -174,7 +174,7 @@ describe.runIf(sqlite)('F46: a word an object inherits is a word like any other'
     const env = { PATH: process.env['PATH'] ?? '', HOME: home, CORTEX_HOME: home, TZ: 'UTC', NODE_NO_WARNINGS: '1' };
     const go = (args: string[]) => spawnSync(process.execPath, [cli, ...args, '--config', config], { cwd: dir, env, encoding: 'utf8', timeout: 30000 });
     for (const args of [['ask', 'how many jobs by constructor'], ['ask', 'how many jobs by constructor', '--choose', 'constructor=job.status'], ['ask', 'newest job', '--choose', 'newest=toString'], ['ask', 'how many constructor', '--choose', '__proto__=x', '--json']]) {
-      const r = go(args); expect(r.status, args.join(' ')).toBe(1); expect(r.stderr).toBe(''); expect(r.stdout).toMatch(/unanswerable|ambiguous/); expect(r.stdout).not.toContain('internal_error');
+      const r = go(args); expect(r.status, args.join(' ')).toBe(1); expect(r.stderr.split('\n').filter((l) => l && !l.includes('was not applied'))).toEqual([]);   // (0.2.12: a choice that was never offered is said there) expect(r.stdout).toMatch(/unanswerable|ambiguous/); expect(r.stdout).not.toContain('internal_error');
     }
     const src = go(['ask', 'how many jobs', '--source', 'constructor']); expect(src.status).toBe(1); expect(src.stderr).toContain('unknown data source "constructor"');
   }, 60000);
@@ -305,7 +305,8 @@ describe.runIf(sqlite)('try: false and the date choices', () => {
     const on = await ask({}); const off = await ask({ try: false });
     expect(off.a.status).toBe('ambiguous'); expect(off.a.clarifications![0]!.interpretations.map((i) => i.id)).toEqual(on.a.clarifications![0]!.interpretations.map((i) => i.id));
     expect(on.a.clarifications![0]!.interpretations.every((i) => !!i.ask)).toBe(true);
-    expect(off.a.clarifications![0]!.interpretations.map((i) => [i.ask, i.label])).toEqual([[undefined, 'opened date'], [undefined, 'due date']]);
+    // (0.2.12: every choice has an `ask`; with no wording checked it is the question with the reading named, which costs no statement)
+    expect(off.a.clarifications![0]!.interpretations.map((i) => [i.ask, i.label])).toEqual([['how many jobs last month, reading "time" as opened date', 'opened date'], ['how many jobs last month, reading "time" as due date', 'due date']]);
     // exactly what the 0.2.7 sources made for this question on a database and definitions of this shape: for each of the two choices, proven countable,
     // the schema (the tables, the columns of one table) and the read of the date column that says whether its text starts with the day
     const tally = (calls: string[]): Record<string, number> => calls.reduce<Record<string, number>>((t, c) => ({ ...t, [c]: (t[c] ?? 0) + 1 }), {});

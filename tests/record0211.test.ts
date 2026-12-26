@@ -129,7 +129,7 @@ describe('the verbs of a top place', () => {
   });
   it('authorship with a definition of the verb: the definition', async () => {
     const def = { document_written_count: { base: 'document', agg: 'count', synonyms: ['written documents', 'wrote'], where: [{ dimension: 'document.status', op: 'eq', value: 'published' }] } };
-    const a = await top(e(def), 'who wrote the most', 'author', 'Bo', 2, 'document_written_count'); expect(a.summary).toContain('document_written_count');
+    const a = await top(e(def), 'who wrote the most', 'author', 'Bo', 2, 'document_written_count'); expect(a.summary).toContain('Counted with the definition "written documents"'); expect(a.definitionsUsed[0]?.id).toBe('document_written_count');   // (0.2.12: named by its words, the id stays a field)
   });
   it('status verbs: the definition, else a stored status that is the verb, else refused; a verb of neither list is refused', async () => {
     await top(e(), 'who published the most', 'publisher', 'Mia', 3);
